@@ -79,7 +79,7 @@ private val MINI_PLAYER_ROUTES = setOf("home", "browse", "serverbrowse", "search
 @Composable
 fun TvRoot(
     miniPlayerShortcut: kotlinx.coroutines.flow.SharedFlow<Unit>? = null,
-    voiceSearchShortcut: kotlinx.coroutines.flow.SharedFlow<Unit>? = null,
+    voiceSearchShortcut: MutableSharedFlow<Unit>? = null,
     viewModel: TvRootViewModel = hiltViewModel()
 ) {
     val connection by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -127,6 +127,9 @@ fun TvRoot(
             if (voiceSearchShortcut != null) {
                 LaunchedEffect(voiceSearchShortcut) {
                     voiceSearchShortcut.collect {
+                        // Acted on: a replayed launch request must not fire again on the next
+                        // collector, after a configuration change for one.
+                        voiceSearchShortcut.resetReplayCache()
                         voiceRequested = true
                         if (nav.currentBackStackEntry?.destination?.route != "search") nav.navigate("search")
                     }
