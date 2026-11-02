@@ -1,6 +1,7 @@
 package net.asksakis.massdroidv2.tv.ui
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -38,8 +39,12 @@ class TvMainActivity : ComponentActivity() {
     /** Long-press BACK anywhere jumps to the mini player bar (10-foot shortcut). */
     private val miniPlayerShortcut = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
-    /** The remote's microphone or search key anywhere opens Search and listens. */
-    private val voiceSearchShortcut = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /**
+     * The remote's microphone or search key anywhere opens Search and listens. Replayed once,
+     * because it is also raised from the launch intent, before the screens are composed to
+     * collect it; the collector clears the replay once it has acted.
+     */
+    private val voiceSearchShortcut = MutableSharedFlow<Unit>(replay = 1)
 
     @Inject lateinit var playerRepository: PlayerRepository
     @Inject lateinit var settingsRepository: SettingsRepository
@@ -56,12 +61,23 @@ class TvMainActivity : ComponentActivity() {
         // start is allowed).
         TvPlaybackService.start(this)
         lifecycleScope.launch { settingsRepository.sendspinClientId.collect { sendspinClientId = it } }
+        if (intent?.getBooleanExtra(EXTRA_VOICE_SEARCH, false) == true) voiceSearchShortcut.tryEmit(Unit)
         setContent {
             MassDroidTvTheme {
                 TvRoot(miniPlayerShortcut = miniPlayerShortcut, voiceSearchShortcut = voiceSearchShortcut)
                 DevBuildBadge()
             }
         }
+    }
+
+    /**
+     * A launcher that holds the remote's assistant key (Android never gives that key to an
+     * app) can send the listener here with [EXTRA_VOICE_SEARCH], and Search opens listening.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_VOICE_SEARCH, false)) voiceSearchShortcut.tryEmit(Unit)
     }
 
     /**
@@ -167,6 +183,9 @@ class TvMainActivity : ComponentActivity() {
  * name and version. It sits in the margin right of the Home Settings button and is not
  * focusable, so the D-pad never lands on it. No-op on release.
  */
+/** Boolean extra on the launch intent: open Search and listen, for a launcher that holds the assistant key. */
+const val EXTRA_VOICE_SEARCH = "net.asksakis.massdroidv2.tv.VOICE_SEARCH"
+
 @Composable
 private fun DevBuildBadge() {
     if (!net.asksakis.massdroidv2.tv.BuildConfig.DEBUG) return

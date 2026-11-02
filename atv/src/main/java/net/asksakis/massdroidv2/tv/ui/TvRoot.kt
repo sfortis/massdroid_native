@@ -82,7 +82,7 @@ private val MINI_PLAYER_PAGES = listOf("artist/", "album/")
 @Composable
 fun TvRoot(
     miniPlayerShortcut: kotlinx.coroutines.flow.SharedFlow<Unit>? = null,
-    voiceSearchShortcut: kotlinx.coroutines.flow.SharedFlow<Unit>? = null,
+    voiceSearchShortcut: MutableSharedFlow<Unit>? = null,
     viewModel: TvRootViewModel = hiltViewModel()
 ) {
     val connection by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -151,6 +151,9 @@ fun TvRoot(
             if (voiceSearchShortcut != null) {
                 LaunchedEffect(voiceSearchShortcut) {
                     voiceSearchShortcut.collect {
+                        // Acted on: a replayed launch request must not fire again on the next
+                        // collector, after a configuration change for one.
+                        voiceSearchShortcut.resetReplayCache()
                         voiceRequested = true
                         // Back to the search the listener came from, so the key pressed on an
                         // artist opened from Search does not stack a second one. The pop answers
