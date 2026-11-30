@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import net.asksakis.massdroidv2.domain.info.AboutText
 import net.asksakis.massdroidv2.ui.shared.FadingAutoScrollText
@@ -19,6 +20,7 @@ import net.asksakis.massdroidv2.ui.screens.nowplaying.components.AboutSheet
 import net.asksakis.massdroidv2.ui.screens.nowplaying.components.NowPlayingSize
 import net.asksakis.massdroidv2.ui.screens.nowplaying.components.artworkBottomInsetPx
 import net.asksakis.massdroidv2.ui.screens.nowplaying.components.artworkEdgePx
+import net.asksakis.massdroidv2.ui.screens.nowplaying.components.portraitArtSurfaceHeightPx
 import net.asksakis.massdroidv2.ui.components.MdIconButton
 
 import android.graphics.Bitmap
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.isSystemInDarkTheme
 import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.blue
@@ -794,6 +797,35 @@ private fun NowPlayingPortrait(
     val liftPx = aboutBlockHeight.coerceAtMost(coverLiftLimitPx)
     val fromMiddlePx = aboutBlockHeight - liftPx
     val shownTopGapPx = topGapPx - liftPx
+    // The cover is as large as the full width allows, unless the column is too short for it and
+    // the controls together, as on the inner screen of a foldable (#93). Then it takes what the
+    // controls and PORTRAIT_MIN_FREE_SPACE leave over, so the controls stay on screen.
+    //
+    // The cap is worked out from the window, not from the column. The player sheet measures
+    // this screen at its animated size on every frame of an open or a close, so a cap taken
+    // from the column shrank the cover to nothing and back on each one. Once the sheet is open
+    // it fills the window, so the window less this screen's own padding is the column's height.
+    //
+    // The free space it leaves covers the navigation bar twice, because the bottom gap is half
+    // of it and this column runs under the bar: so the transport clears a taskbar, like the
+    // one on a Galaxy Fold's inner screen, by PORTRAIT_MIN_FREE_SPACE / 2.
+    //
+    // The cap never goes below half the full-width cover. A window shorter than that, such as
+    // a small split screen, lets the controls run off the bottom as before instead of losing
+    // the cover.
+    val windowSize = LocalWindowInfo.current.containerSize
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val coverMaxHeight = if (controlsHeight > 0 && windowSize.height > 0) {
+        with(density) {
+            val openColumnPx = windowSize.height -
+                (paddingValues.calculateTopPadding() + paddingValues.calculateBottomPadding()).roundToPx()
+            val floorPx = portraitArtSurfaceHeightPx(windowSize.width) / 2
+            val minFreePx = PORTRAIT_MIN_FREE_SPACE.roundToPx() + 2 * navBarBottomPx
+            (openColumnPx - controlsHeight - minFreePx).coerceAtLeast(floorPx).toDp()
+        }
+    } else {
+        Dp.Unspecified
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -820,6 +852,7 @@ private fun NowPlayingPortrait(
             canSwipePrevious = controlsEnabled && (queueState?.currentIndex ?: 0) > 0,
             canSwipeNext = controlsEnabled && queueState.skipAvailability().next,
             onHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+            portraitMaxHeight = coverMaxHeight,
             // A negative top gap lifts the cover into its surface's own top band.
             modifier = Modifier
                 .overlapAbove((-shownTopGapPx).coerceAtLeast(0))
@@ -845,10 +878,14 @@ private fun NowPlayingPortrait(
 
         // Everything under the artwork carries the screen margin that the column
         // used to apply to all of its children, the artwork included.
+        //
+        // Measured without a height limit, so the cover's cap above comes from the controls'
+        // full height even in a pass where the cover left them too little room.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
+                .wrapContentHeight(align = Alignment.Top, unbounded = true)
                 .onSizeChanged { controlsHeight = it.height },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -993,6 +1030,12 @@ private val COVER_TOP_CLEARANCE = 12.dp
 
 /** Free space the about text leaves for the gaps around the cover, so they never close up. */
 private val ABOUT_MIN_SPARE = 16.dp
+
+/**
+ * The least free space a portrait screen keeps for the gaps around the cover and under the
+ * controls when the cover has to shrink to fit (#93), on top of what the navigation bar takes.
+ */
+private val PORTRAIT_MIN_FREE_SPACE = 48.dp
 
 /** One resize, cover and text together, as on the TV player. */
 private const val ABOUT_RESIZE_MS = 600
