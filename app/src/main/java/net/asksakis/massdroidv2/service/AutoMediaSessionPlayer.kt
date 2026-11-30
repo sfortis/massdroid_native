@@ -92,6 +92,9 @@ data class AutoPlaybackSnapshot(
     // there is nothing to open, see CarNowPlayingLinks.
     val albumLinkId: String? = null,
     val artistLinkId: String? = null,
+    // True while an external next or previous on the current item is a seek (#94). The session
+    // then reports REPEAT_MODE_ALL, see RemoteControlPlayer.getState.
+    val externalSeekMode: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -112,6 +115,7 @@ data class AutoPlaybackSnapshot(
             chapters == other.chapters &&
             albumLinkId == other.albumLinkId &&
             artistLinkId == other.artistLinkId &&
+            externalSeekMode == other.externalSeekMode &&
             ((artworkData == null && other.artworkData == null) ||
                 (artworkData != null && other.artworkData != null &&
                     artworkData.contentEquals(other.artworkData)))
@@ -135,6 +139,7 @@ data class AutoPlaybackSnapshot(
         r = 31 * r + chapters.hashCode()
         r = 31 * r + (albumLinkId?.hashCode() ?: 0)
         r = 31 * r + (artistLinkId?.hashCode() ?: 0)
+        r = 31 * r + externalSeekMode.hashCode()
         return r
     }
 
@@ -304,6 +309,14 @@ class RemoteControlPlayer(
             .setPlaylist(playlist)
             .setPlaylistMetadata(playlistMetadata)
             .setCurrentMediaItemIndex(effectiveIndex)
+            // Media3's BasePlayer drops next on the last item and previous on the first one when
+            // the repeat mode is OFF, so the command never reaches handleSeek. While an external
+            // press is a seek (#94) the session reports ALL, which makes BasePlayer wrap the
+            // index and still send COMMAND_SEEK_TO_NEXT_MEDIA_ITEM or ..._PREVIOUS_..., and
+            // handleSeek acts on the command, not on the index. ONE does not work: BasePlayer
+            // treats it as OFF for navigation. COMMAND_SET_REPEAT_MODE is not advertised, and the
+            // value is never written to the MA queue.
+            .setRepeatMode(if (playback.externalSeekMode) REPEAT_MODE_ALL else REPEAT_MODE_OFF)
             // The grid Android draws its volume bar on, and it has to be the grid
             // the hardware keys move in: the system treats one key press as one
             // unit of THIS scale. Advertising the MA scale (0..100) while a press

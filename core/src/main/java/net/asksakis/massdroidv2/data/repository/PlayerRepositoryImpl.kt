@@ -6,6 +6,8 @@ import androidx.annotation.VisibleForTesting
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import net.asksakis.massdroidv2.data.websocket.*
 import net.asksakis.massdroidv2.data.database.PlayOrigin
@@ -14,6 +16,9 @@ import net.asksakis.massdroidv2.domain.model.*
 import net.asksakis.massdroidv2.data.musicbrainz.MusicBrainzGenreResolver
 import net.asksakis.massdroidv2.data.repository.queue.QueueItemsCoordinator
 import net.asksakis.massdroidv2.domain.model.QueueItemsSnapshot
+import net.asksakis.massdroidv2.domain.player.clampSeekPosition
+import net.asksakis.massdroidv2.domain.player.ExternalSkipAction
+import net.asksakis.massdroidv2.domain.player.externalSkipAction
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.domain.recommendation.distinctGenres
 import net.asksakis.massdroidv2.domain.recommendation.genreKey
@@ -103,6 +108,10 @@ class PlayerRepositoryImpl @Inject constructor(
         // Tolerance so a position sampled exactly at a chapter boundary resolves
         // to that chapter, not the one before it.
         private const val CHAPTER_BOUNDARY_EPSILON_S = 0.001
+        // A seek target counts as the base of the next external press for this long, or until
+        // the reported position comes within PENDING_SEEK_CAUGHT_UP_S of it (#94).
+        private const val PENDING_SEEK_TTL_MS = 3_000L
+        private const val PENDING_SEEK_CAUGHT_UP_S = 1.5
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -1883,13 +1892,96 @@ class PlayerRepositoryImpl @Inject constructor(
     }
 
     /**
+     * The last seek sent, whose position the server may not have reported yet. Every seek records
+     * it, so an external press counts from the slider, a quick-skip button, a car scrub or an
+     * earlier press rather than from a position that is about to change (#94).
+     */
+    private data class PendingSeek(
+        val playerId: String,
+        val queueItemId: String?,
+        val targetSeconds: Double,
+        val atMs: Long,
+    )
+
+    @Volatile private var pendingSeek: PendingSeek? = null
+
+    /** One external press at a time, so each one counts from the target of the one before. */
+    private val externalSkipMutex = Mutex()
+
+    override suspend fun externalSkip(playerId: String, forward: Boolean) {
+        externalSkipMutex.withLock { externalSkipLocked(playerId, forward) }
+    }
+
+    private suspend fun externalSkipLocked(playerId: String, forward: Boolean) {
+        val mode = settingsRepository.externalSkipMode.first()
+        // The queue, the position and the duration held here belong to the selected player, and
+        // only once its own queue answer has arrived. A press for another player (Sendspin routed
+        // while a remote player is selected), or one in the moment after a switch, cannot be
+        // measured against them, so it keeps the usual next or previous.
+        val item = currentItemOfPlayer(playerId)
+        val action = externalSkipAction(
+            mediaType = item?.track?.mediaType,
+            mode = mode,
+            forward = forward,
+            baseSeconds = externalSeekBase(playerId, item?.queueItemId),
+            durationSeconds = currentTrackDurationFor(playerId),
+        )
+        val direction = if (forward) "next" else "previous"
+        when (action) {
+            ExternalSkipAction.QueueSkip -> if (forward) next(playerId) else previous(playerId)
+            ExternalSkipAction.Ignore ->
+                Log.d("sendspindbg", "external $direction ignored: seek mode with an unknown duration")
+            is ExternalSkipAction.Seek -> {
+                // A seek, never a queue command: on an audiobook a queue next wedges the Sendspin
+                // gate (see audiobookChapterSkip), and seek() stops short of the end.
+                Log.d(
+                    "sendspindbg",
+                    "external $direction on ${item?.track?.mediaType} ($mode) -> seek ${action.positionSeconds}s"
+                )
+                sendSeek(playerId, action.positionSeconds)
+            }
+        }
+    }
+
+    override fun currentItemOfPlayer(playerId: String): QueueItem? {
+        if (playerId != selectedPlayerId) return null
+        val queue = _queueState.value ?: return null
+        // Right after a switch the held queue is still the previous player's until the new
+        // queue answer arrives. The player's own queue is its active source or group, as for
+        // the other queue commands, so a grouped Sendspin child still matches its leader's queue.
+        if (queue.queueId != effectiveQueueId(playerId)) return null
+        return queue.currentItem
+    }
+
+    /**
+     * Where an external press counts from: the target of the last seek while it has not landed,
+     * otherwise the reported position. Without this, three quick presses at 100 s all asked for
+     * 130 s, and a press right after a slider drag counted from before the drag.
+     */
+    private fun externalSeekBase(playerId: String, queueItemId: String?): Double {
+        val elapsed = _elapsedTime.value
+        val pending = pendingSeek ?: return elapsed
+        val fresh = pending.playerId == playerId &&
+            pending.queueItemId == queueItemId &&
+            System.currentTimeMillis() - pending.atMs < PENDING_SEEK_TTL_MS
+        val caughtUp = kotlin.math.abs(elapsed - pending.targetSeconds) <= PENDING_SEEK_CAUGHT_UP_S
+        if (!fresh || caughtUp) {
+            pendingSeek = null
+            return elapsed
+        }
+        return pending.targetSeconds
+    }
+
+    /**
      * An audiobook is ONE queue item; chapters are seek targets within it. A
      * queue next/previous on it has no next item, so MA never opens a fresh
      * stream and the Sendspin gate ([awaitingFreshStream]) wedges -> frozen
      * playback. External transport controls (Android Auto, MediaSession, AVRCP,
-     * watch, voice) call next()/previous() directly, so route them to a chapter
-     * seek here, matching the in-app NowPlaying behavior. The in-app screen
-     * already calls its own chapter navigation, so it never reaches this path.
+     * watch, voice) reach next()/previous() through [externalSkip] when its seek
+     * mode does not apply, and the mini player and the Players screen call them
+     * directly, so route them to a chapter seek here, matching the in-app
+     * NowPlaying behavior. The Now Playing screen calls its own chapter
+     * navigation, so it never reaches this path.
      *
      * Returns true when the current item is an audiobook (handled here; caller
      * must NOT fall through to the queue command). A skip past the last chapter
@@ -1923,6 +2015,13 @@ class PlayerRepositoryImpl @Inject constructor(
     }
 
     override suspend fun seek(playerId: String, position: Double) {
+        sendSeek(playerId, position)
+    }
+
+    /** Sends a clamped seek and records it as [pendingSeek] once it went out. */
+    private suspend fun sendSeek(playerId: String, position: Double) {
+        // Cleared first, so a send that fails after its retry leaves no target behind.
+        pendingSeek = null
         // Clamp to [0, duration - SEEK_END_MARGIN_S]. The MA server treats a
         // position at or past the track end as "end of track" and advances to
         // the next item instead of issuing a stream/clear — exactly what the
@@ -1933,8 +2032,7 @@ class PlayerRepositoryImpl @Inject constructor(
         // alone is unreliable. Doing it here protects every caller (now-
         // playing slider, lyrics jump, AA, MediaSession, voice commands).
         val durationSec = currentTrackDurationFor(playerId)
-        val maxAllowed = if (durationSec > 0.0) (durationSec - SEEK_END_MARGIN_S).coerceAtLeast(0.0) else position
-        val clamped = position.coerceIn(0.0, maxAllowed)
+        val clamped = clampSeekPosition(position, durationSec, SEEK_END_MARGIN_S)
         if (clamped != position) {
             Log.d("sendspindbg", "seek clamp: $position → $clamped (duration=$durationSec)")
         }
@@ -1943,6 +2041,12 @@ class PlayerRepositoryImpl @Inject constructor(
         sendPlayerCommandWithRetry(
             MaCommands.Players.CMD_SEEK,
             SeekArgs(playerId = playerId, position = clamped)
+        )
+        pendingSeek = PendingSeek(
+            playerId = playerId,
+            queueItemId = currentItemOfPlayer(playerId)?.queueItemId,
+            targetSeconds = clamped,
+            atMs = System.currentTimeMillis(),
         )
     }
 

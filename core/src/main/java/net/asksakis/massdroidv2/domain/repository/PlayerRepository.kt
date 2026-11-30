@@ -211,6 +211,24 @@ interface PlayerRepository {
      */
     suspend fun skipWithoutSignal(playerId: String)
     suspend fun previous(playerId: String)
+
+    /**
+     * Next ([forward]) or previous from an external control: the media session (headphones, lock
+     * screen, watch, widget, Android Auto, the car) or a Sendspin-routed media key. On an audiobook
+     * or a podcast episode it follows the user's external skip setting, which can turn it into a
+     * seek within the item. The seek applies only to the selected player, whose queue and
+     * position the repository holds; for any other player it is [next] or [previous], as it is
+     * whenever the setting does not apply. The app's own buttons call [next] and [previous]
+     * directly and are not affected by the setting.
+     */
+    suspend fun externalSkip(playerId: String, forward: Boolean)
+
+    /**
+     * The current item of [playerId]'s queue, or null when the queue the repository holds is not
+     * that player's: another player is selected, or the selection just moved and the new queue
+     * has not arrived yet.
+     */
+    fun currentItemOfPlayer(playerId: String): QueueItem?
     suspend fun seek(playerId: String, position: Double)
     /**
      * Synchronous optimistic volume update. Suppresses server echoes until the

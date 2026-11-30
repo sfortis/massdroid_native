@@ -24,6 +24,7 @@ import net.asksakis.massdroidv2.domain.connection.sameServer
 import net.asksakis.massdroidv2.domain.model.LibraryDisplayMode
 import net.asksakis.massdroidv2.domain.model.LibraryTabKey
 import net.asksakis.massdroidv2.domain.model.SendspinAudioFormat
+import net.asksakis.massdroidv2.domain.player.ExternalSkipMode
 import net.asksakis.massdroidv2.domain.model.ServerAccount
 import net.asksakis.massdroidv2.domain.model.SortOption
 import kotlinx.serialization.json.Json
@@ -171,6 +172,7 @@ class SettingsRepositoryImpl @Inject constructor(
         private val KEY_PLAYLIST_SORT_DESC = booleanPreferencesKey("playlist_sort_desc")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_SENDSPIN_AUDIO_FORMAT = stringPreferencesKey("sendspin_audio_format")
+        private val KEY_EXTERNAL_SKIP_MODE = stringPreferencesKey("external_skip_mode")
         private val KEY_SENDSPIN_SYNC_SYSTEM_VOLUME = stringPreferencesKey("sendspin_sync_system_volume")
         private val KEY_SENDSPIN_COMPRESSOR_LEVEL = stringPreferencesKey("sendspin_compressor_level")
         private val KEY_SENDSPIN_DITHER = stringPreferencesKey("sendspin_dither")
@@ -608,6 +610,14 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setSendspinAudioFormat(format: String) {
         context.dataStore.edit { it[KEY_SENDSPIN_AUDIO_FORMAT] = format }
+    }
+
+    override val externalSkipMode: Flow<ExternalSkipMode> = safeData.map { prefs ->
+        ExternalSkipMode.fromStored(prefs[KEY_EXTERNAL_SKIP_MODE])
+    }
+
+    override suspend fun setExternalSkipMode(mode: ExternalSkipMode) {
+        context.dataStore.edit { it[KEY_EXTERNAL_SKIP_MODE] = mode.name }
     }
 
     override val sendspinClockOffsetUs: Flow<Long> = deviceData.map { prefs ->

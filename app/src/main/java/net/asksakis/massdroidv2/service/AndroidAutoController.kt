@@ -39,6 +39,8 @@ import net.asksakis.massdroidv2.data.sendspin.SyncState
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.domain.model.MediaType
+import net.asksakis.massdroidv2.domain.player.ExternalSkipMode
+import net.asksakis.massdroidv2.domain.player.externalSeekModeApplies
 import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlaybackIntentCause
@@ -77,6 +79,8 @@ class AndroidAutoController(
     private val signedOut: Flow<Boolean> = flowOf(false),
     /** Car only: called on a sign out, after the session shows the Sign in prompt. */
     private val onSignedOut: () -> Unit = {},
+    /** The external skip setting (#94), for the repeat mode the session reports. */
+    private val externalSkipMode: Flow<ExternalSkipMode> = flowOf(ExternalSkipMode.DEFAULT),
 ) {
     private val carSignInPrompt = if (net.asksakis.massdroidv2.BuildConfig.IS_AUTOMOTIVE) CarSignInPrompt(service) else null
     private var session: MediaLibraryService.MediaLibrarySession? = null
@@ -330,12 +334,12 @@ class AndroidAutoController(
             TransportCommand.NEXT -> {
                 if (sendspin != null) return sendspin.handleNext()
                 val id = activePlayerId() ?: return
-                transport("next") { playerRepository.next(id) }
+                transport("next") { playerRepository.externalSkip(id, forward = true) }
             }
             TransportCommand.PREVIOUS -> {
                 if (sendspin != null) return sendspin.handlePrev()
                 val id = activePlayerId() ?: return
-                transport("previous") { playerRepository.previous(id) }
+                transport("previous") { playerRepository.externalSkip(id, forward = false) }
             }
         }
     }
@@ -526,6 +530,7 @@ class AndroidAutoController(
                 sendspinManager.streamActive,
                 sendspinManager.localPausePending,
                 shownSignedOut,
+                externalSkipMode.distinctUntilChanged(),
             ) { values: Array<*> ->
                 // Signed out, the car shows nothing playing. A missing player alone keeps the
                 // last state instead, because it is also missing for a moment on every connect.
@@ -541,6 +546,7 @@ class AndroidAutoController(
                     volumeOv = values[6] as Pair<Int, Long>?,
                     ssStreamActive = values[7] as Boolean,
                     localPausePending = values[8] as Boolean,
+                    skipMode = values[10] as ExternalSkipMode,
                 )
             }
                 .filterNotNull()
@@ -569,6 +575,7 @@ class AndroidAutoController(
         volumeOv: Pair<Int, Long>?,
         ssStreamActive: Boolean,
         localPausePending: Boolean,
+        skipMode: ExternalSkipMode,
     ): AaCompleteState? {
         player ?: return null
         val currentTrack = queue?.currentItem?.track
@@ -630,6 +637,15 @@ class AndroidAutoController(
             chapters = if (currentTrack?.mediaType == MediaType.AUDIOBOOK) currentTrack.chapters else emptyList(),
             albumLinkId = links.albumMediaId,
             artistLinkId = links.artistMediaId,
+            // Whether a session next or previous will seek. externalSkip seeks only on the
+            // selected player once its own queue has arrived, so the same gate applies here. On
+            // the routeToSendspin path the press goes to the Sendspin player instead; when that
+            // is not the selected player, externalSkip falls back to next or previous, and ALL
+            // reported here only lets that press through on the last item.
+            externalSeekMode = externalSeekModeApplies(
+                playerRepository.currentItemOfPlayer(player.playerId)?.track?.mediaType,
+                skipMode,
+            ),
         )
         return AaCompleteState(
             playback = playback,
