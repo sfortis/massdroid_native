@@ -296,6 +296,14 @@ class MixEngine @Inject constructor() {
      * cross-provider per-artist cap, per-album cap, and the anti-clustering
      * interleave. This is what keeps a coherent seed-track pool from collapsing
      * into the same artist back-to-back.
+     *
+     * The listener's own loved tracks ([CandidateSource.OWN_LOVED]) are placed, not drawn:
+     * each one is in the mix, inside [target], as long as the per-artist and per-album caps
+     * allow it. The caller decides how many to offer. The discovery draw fills the rest of
+     * the target, so the loved share follows the mix length and not the other candidates.
+     * Half of the loved tracks, rounded up and at most [MAX_LOVED_IN_TAIL], are drawn at random
+     * to close the mix (the Autoplay tail), and the rest are spread through the body (see
+     * [spreadThrough]).
      */
     fun buildFromCandidates(
         candidates: List<CandidateTrack>,
@@ -327,7 +335,12 @@ class MixEngine @Inject constructor() {
                     source = c.source
                 )
             }
-            .sortedByDescending { it.score }
+            // A loved track wins its identity over a discovery copy of the same recording,
+            // so it is placed as loved; the rest stay in score order.
+            .sortedWith(
+                compareByDescending<ScoredTrack> { it.source == CandidateSource.OWN_LOVED }
+                    .thenByDescending { it.score }
+            )
             // Two passes: by name, then by the resolved URI. The name key alone
             // let the same recording in twice when two candidates spelled
             // it differently ("Wicked Games" and "Wicked Games (feat. Anna
@@ -337,6 +350,8 @@ class MixEngine @Inject constructor() {
             .distinctBy { trackDedupeKey(it.track) }
             .distinctBy { it.track.uri }
         if (deduped.isEmpty()) return emptyList()
+        val loved = deduped.filter { it.source == CandidateSource.OWN_LOVED }
+        val discoveryDeduped = deduped.filterNot { it.source == CandidateSource.OWN_LOVED }
         // HARD ceiling on off-family material, before any sampling.
         //
         // Scaling an off-family candidate's score (the previous approach) is not
@@ -353,12 +368,12 @@ class MixEngine @Inject constructor() {
         // mix, which the caller's min-tracks floor may then reject outright, and a
         // short honest mix is the better failure.
         val offFamilyCap = ceil(target * OFF_FAMILY_MAX_SHARE).toInt()
-        val onFamily = deduped.filter { it.verified }
-        val offFamily = deduped.filterNot { it.verified }
+        val onFamily = discoveryDeduped.filter { it.verified }
+        val offFamily = discoveryDeduped.filterNot { it.verified }
         val pool = if (offFamily.size <= offFamilyCap) {
-            deduped
+            discoveryDeduped
         } else {
-            // `deduped` is score-ordered, so this keeps the best off-family ones.
+            // `discoveryDeduped` is score-ordered, so this keeps the best off-family ones.
             Log.d(
                 TAG,
                 "unverified (off-family and inherited) capped: ${offFamily.size} -> $offFamilyCap " +
@@ -368,21 +383,31 @@ class MixEngine @Inject constructor() {
         }
         val scored = discoveryWeightedOrder(pool, discovery, random)
 
-        val usableArtists = scored.map { it.artistKey }.distinct().size
+        val usableArtists = (loved + scored).map { it.artistKey }.distinct().size
         val maxPerArtist = dynamicMaxPerArtist(target, usableArtists)
         val byArtistCount = mutableMapOf<String, Int>()
         val byAlbumCount = mutableMapOf<String, Int>()
-        val capped = mutableListOf<ScoredTrack>()
-        for (c in scored) {
-            if ((byArtistCount[c.artistKey] ?: 0) >= maxPerArtist) continue
+        fun admits(c: ScoredTrack): Boolean {
+            if ((byArtistCount[c.artistKey] ?: 0) >= maxPerArtist) return false
             val albumKey = MediaIdentity.canonicalAlbumKey(c.track.albumItemId, c.track.albumUri)
-            if (!albumKey.isNullOrBlank() && (byAlbumCount[albumKey] ?: 0) >= MAX_PER_ALBUM) continue
-            capped += c
+            if (!albumKey.isNullOrBlank() && (byAlbumCount[albumKey] ?: 0) >= MAX_PER_ALBUM) return false
             byArtistCount[c.artistKey] = (byArtistCount[c.artistKey] ?: 0) + 1
             if (!albumKey.isNullOrBlank()) {
                 byAlbumCount[albumKey] = (byAlbumCount[albumKey] ?: 0) + 1
             }
-            if (capped.size >= target * 2) break
+            return true
+        }
+        // The loved tracks take their places first, so the caps count them before any discovery.
+        val placedLoved = mutableListOf<ScoredTrack>()
+        for (c in loved) {
+            if (placedLoved.size >= target) break
+            if (admits(c)) placedLoved += c
+        }
+        val discoveryTarget = target - placedLoved.size
+        val capped = mutableListOf<ScoredTrack>()
+        for (c in scored) {
+            if (capped.size >= discoveryTarget * 2) break
+            if (admits(c)) capped += c
         }
 
         val artistPriority = capped.withIndex()
@@ -396,26 +421,52 @@ class MixEngine @Inject constructor() {
         // track is what "the first song is always something random" refers to.
         // Everything after it is untouched, so variety is unaffected.
         val opener = capped.firstOrNull { it.verified }?.artistKey
-        val minArtistGap = minOf(12, (usableArtists - 1).coerceAtLeast(0))
+        // The interleave sees only the discovery tracks, so its spacing is judged by their artists.
+        // Counted on the drawn pool, as before the loved tracks were placed, so a mix without
+        // loved tracks comes out exactly as it did.
+        val discoveryArtists = scored.map { it.artistKey }.distinct().size
+        val minArtistGap = minOf(12, (discoveryArtists - 1).coerceAtLeast(0))
         val interleaved = interleaveByArtist(
             scoredTracks = capped,
-            limit = target,
+            limit = discoveryTarget,
             random = random,
             artistPriority = if (opener == null) artistPriority
             else artistPriority + (opener to Int.MIN_VALUE),
-            firstPassUniqueArtists = minOf(20, usableArtists),
+            firstPassUniqueArtists = minOf(20, discoveryArtists),
             minArtistGap = minArtistGap
         )
-        Log.d(TAG, "buildFromCandidates: ${interleaved.size}/${target} from ${candidates.size} candidates, $usableArtists artists, cap=$maxPerArtist")
-        return withTrustedTail(interleaved, capped, minArtistGap)
+        // Half of the loved tracks, drawn with the mix's own Random so they rotate, are kept
+        // for the Autoplay tail; the rest are spread through the body. With no loved tracks
+        // nothing is drawn, so such a mix comes out exactly as before.
+        val tailLoved = if (placedLoved.isEmpty()) {
+            emptyList()
+        } else {
+            placedLoved.shuffled(random).take(minOf((placedLoved.size + 1) / 2, MAX_LOVED_IN_TAIL))
+        }
+        val tailLovedUris = tailLoved.mapTo(HashSet()) { it.track.uri }
+        val bodyLoved = placedLoved.filterNot { it.track.uri in tailLovedUris }
+        val mix = spreadThrough(interleaved, bodyLoved.map { it.track }, random) + tailLoved.map { it.track }
+        Log.d(
+            TAG,
+            "buildFromCandidates: ${mix.size}/$target from ${candidates.size} candidates " +
+                "(${placedLoved.size}/${loved.size} loved placed, ${tailLoved.size} kept for the tail), " +
+                "$usableArtists artists, cap=$maxPerArtist"
+        )
+        return withTrustedTail(mix, capped + placedLoved, minArtistGap, tailLovedUris)
     }
 
     /**
-     * Closes the mix with the tracks Music Assistant should continue from: the listener's own
-     * loved tracks first, up to half the tail, then the best-scored candidates that fit the
-     * mix's family. An off-family candidate never seeds Autoplay. See [orderAutoplaySeedTail].
+     * Closes the mix with the tracks Music Assistant should continue from: the loved tracks
+     * kept for the tail ([tailLovedUris]) first, then the best-scored candidates that fit the
+     * mix's family. A loved track spread through the body stays there, and an off-family
+     * candidate never seeds Autoplay. See [orderAutoplaySeedTail].
      */
-    private fun withTrustedTail(mix: List<Track>, scored: List<ScoredTrack>, artistGap: Int): List<Track> {
+    private fun withTrustedTail(
+        mix: List<Track>,
+        scored: List<ScoredTrack>,
+        artistGap: Int,
+        tailLovedUris: Set<String>
+    ): List<Track> {
         val byUri = scored.associateBy { it.track.uri }
         val entries = mix.mapNotNull { byUri[it.uri] }
         // Every mix track comes from `scored`; if one ever did not, keep the order as built.
@@ -423,9 +474,9 @@ class MixEngine @Inject constructor() {
         val ordered = orderAutoplaySeedTail(
             mix = entries,
             artistKeyOf = { it.artistKey },
-            isEligible = { it.source == CandidateSource.OWN_LOVED || it.verified },
-            isLoved = { it.source == CandidateSource.OWN_LOVED },
-            trustOrder = compareByDescending<ScoredTrack> { it.source == CandidateSource.OWN_LOVED }
+            isEligible = { it.track.uri in tailLovedUris || (it.verified && it.source != CandidateSource.OWN_LOVED) },
+            isLoved = { it.track.uri in tailLovedUris },
+            trustOrder = compareByDescending<ScoredTrack> { it.track.uri in tailLovedUris }
                 .thenByDescending { it.score },
             artistGap = artistGap
         )
@@ -790,4 +841,21 @@ class MixEngine @Inject constructor() {
     companion object {
         private const val SM_FAV_ARTIST_BONUS = 0.8
     }
+}
+
+/**
+ * Spreads [loved] through [body], each one at a random point of its own equal share of the
+ * body, so the loved tracks neither crowd the start of a mix nor cluster together. The body
+ * keeps its order and its first track stays first. In a Smart Mix these are the loved tracks
+ * not kept for the Autoplay tail. Artist spacing is restored afterwards by
+ * [orderAutoplaySeedTail], which re-spaces the whole mix.
+ */
+internal fun <T> spreadThrough(body: List<T>, loved: List<T>, random: Random): List<T> {
+    if (loved.isEmpty()) return body
+    if (body.isEmpty()) return loved
+    val share = body.size.toDouble() / loved.size
+    val keyed = body.mapIndexed { index, item -> index.toDouble() to item } +
+        loved.mapIndexed { index, item -> (index + random.nextDouble()) * share to item }
+    // A stable sort keeps a body track ahead of a loved one on the same key, so the opener stays first.
+    return keyed.sortedBy { it.first }.map { it.second }
 }

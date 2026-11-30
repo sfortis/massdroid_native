@@ -272,19 +272,17 @@ private const val STRICTNESS_MAX_SCORE = 0.5
 // If the strict score filter leaves too small a pool, relax to score >= 0 so a
 // mix can still be built (cold-start / lightly-rated libraries).
 private const val SEED_POOL_RELAX_MIN = 6
-// Loved-track injection (comfort anchor). Discovery drives the share, with NO
-// ceiling: at Discovery=0 up to MAX_FRACTION of the mix may be the user's own
-// loved tracks, and at high Discovery it tapers to zero (pure discovery). The
-// score floor for what qualifies is derived from the Strictness slider (see
-// lovedInjection), so a low Discovery no longer fills the mix with weakly-liked
-// filler.
-private const val OWN_INJECT_MAX_FRACTION = 0.30
+// Loved-track injection (comfort anchor). Discovery sets the share of the mix that is
+// the user's own loved tracks: OWN_INJECT_MAX_FRACTION of the target at Discovery 0,
+// 10% at Discovery 0.5, and none at Discovery 1 (owner, 2026-11-29). Every loved track
+// that qualifies is placed in the mix (MixEngine.buildFromCandidates), so the share
+// follows the mix length. The score floor for what qualifies comes from the Strictness
+// slider (see lovedInjection), so a low Discovery does not fill the mix with
+// weakly-liked filler.
+private const val OWN_INJECT_MAX_FRACTION = 0.20
 private const val LOVED_INJECT_POOL_LIMIT = 600
-// Injected loved tracks enter with a MID-PACK relevance so they COMPETE with the
-// discoveries instead of dominating the front of the mix. A top score (1.0) made
-// every mix front-loaded with familiar songs and killed the discovery feel; at
-// 0.5 they sit mid-distribution (candidate scores span ~0..1), surfacing some
-// comfort without burying the discoveries.
+// The score an injected loved track carries. The engine places loved tracks instead of
+// ranking them, so it only orders them among themselves in the Autoplay tail.
 private const val OWN_INJECT_SCORE = 0.5
 // Rediscovery bias applied to the loved-injection pool (see rediscoveryOrder).
 private const val MILLIS_PER_DAY = 24L * 60 * 60 * 1000
@@ -292,10 +290,11 @@ private const val REDISCOVERY_JITTER_MIN = 0.5
 private const val REDISCOVERY_JITTER_SPAN = 1.0
 
 /**
- * Loved-track injection quota: Discovery tapers the share of the mix reserved
- * for the user's own loved tracks. At Discovery=0 up to [OWN_INJECT_MAX_FRACTION]
- * of [target]; at Discovery>=1 it is 0 (pure discovery). NO floor (the old
- * always-4 floor made high-Discovery mixes never fully fresh). Never negative.
+ * Loved-track injection quota: how many of the user's own loved tracks a mix of [target]
+ * tracks gets. Discovery tapers it from [OWN_INJECT_MAX_FRACTION] of [target] at
+ * Discovery 0 to none at Discovery 1, so a 40-track mix gets twice as many as a 20-track
+ * one. There is no floor (the old always-4 floor made high-Discovery mixes never fully
+ * fresh), and it is never negative.
  */
 @VisibleForTesting
 internal fun seedTrackInjectCount(discovery: Double, target: Int): Int =
@@ -987,6 +986,17 @@ internal fun lovedInjectionTrack(seed: SeedTrack): Track {
 }
 
 /**
+ * Orders loved tracks so that artists from fewer of the recent mixes ([windows]) come first.
+ * The sort is stable, so tracks whose artists share a count keep the order they came in.
+ */
+internal fun lovedByArtistCooldown(rows: List<SeedTrack>, windows: List<Set<String>>): List<SeedTrack> =
+    if (windows.isEmpty()) {
+        rows
+    } else {
+        rows.sortedBy { recentArtistCount(trackArtistCooldownLookupKeys(lovedInjectionTrack(it)), windows) }
+    }
+
+/**
  * How many of the recent mixes an artist appeared in: the [windows] (one key
  * set per mix) that hold any of its [lookupKeys]. Counting per window counts
  * an artist once per mix, whichever of its keys that mix recorded.
@@ -1297,14 +1307,14 @@ class SeedTrackMixGenerator @Inject constructor(
         )
         if (candidates.isEmpty()) return BuiltMix.EMPTY
 
-        // Loved-track injection (comfort anchor): low Discovery reserves a slice
-        // of the mix for the user's OWN loved tracks (not similars), genre-
-        // coherent with the seeds so it never reintroduces off-genre bleed. High
-        // Discovery tapers it to ZERO (pure discovery) — there is no floor. The
-        // injected tracks carry a mid-pack score so they COMPETE with the
-        // similars (no longer guaranteed/front-loaded), sampled per run so
-        // favourites rotate. The ones that make the cut close the mix, so Music
-        // Assistant's Autoplay continues from them (see orderAutoplaySeedTail).
+        // Loved-track injection (comfort anchor): Discovery sets a share of the mix
+        // for the user's OWN loved tracks (not similars), genre-coherent with the
+        // seeds so it never reintroduces off-genre bleed. High Discovery tapers it
+        // to zero, and there is no floor. Every loved track that qualifies is placed
+        // inside the target; when fewer qualify, the mix gets fewer and nothing fills
+        // the gap. They are sampled per run so favourites rotate. Half of them, at most
+        // MAX_LOVED_IN_TAIL, close the mix so Music Assistant's Autoplay continues from
+        // them (see orderAutoplaySeedTail), and the rest are spread through the body.
         val injectCount = seedTrackInjectCount(tuning.discovery, target)
         val injected = if (injectCount > 0) {
             lovedInjection(coherentGenres, coreFamilies, injectCount, mixSeed, recency, tuning.strictness)
@@ -1315,6 +1325,13 @@ class SeedTrackMixGenerator @Inject constructor(
 
         val mix = mixEngine.buildFromCandidates(allCandidates, target, mixSeed, tuning.discovery)
         Log.d(TAG, "built ${mix.size} tracks (target $target) from ${candidates.size} discovery + ${injected.size} loved-injected")
+        val injectedUris = injected.mapTo(HashSet()) { it.track.uri }
+        Log.d(
+            TAG,
+            "loved share: wanted $injectCount, qualified ${injected.size}, " +
+                "placed ${mix.count { it.uri in injectedUris }}, " +
+                "in tail ${mix.takeLast(MA_AUTOPLAY_SEED_WINDOW).count { it.uri in injectedUris }}"
+        )
         // The first candidate of a uri wins, the same order the engine dedupes in.
         val originByUri = HashMap<String, String>(allCandidates.size)
         for (c in allCandidates) originByUri.putIfAbsent(c.track.uri, c.origin)
@@ -1861,11 +1878,11 @@ class SeedTrackMixGenerator @Inject constructor(
     }
 
 
-    // The user's OWN loved tracks (score >= LOVED_INJECT_MIN_SCORE) that are
+    // The user's OWN loved tracks (score at least the Strictness floor) that are
     // genre-coherent with the mix, sampled and capped to [count]. These are real
-    // played URIs, injected directly (not via similars) as comfort anchors with a
-    // mid-pack score so they compete with (not dominate) the similars. Excludes
-    // recent-mix tracks so the anchors rotate.
+    // played URIs, injected directly (not via similars) as comfort anchors, and the
+    // engine places every one of them in the mix. Excludes recent-mix tracks so the
+    // anchors rotate.
     @Suppress("LongParameterList")
     private suspend fun lovedInjection(
         coherentGenres: Set<String>,
@@ -1900,7 +1917,13 @@ class SeedTrackMixGenerator @Inject constructor(
         // jazz, which put a soul ballad in a french-electro mix.
         val envelopeTokens = genreTokens(coherentGenres)
         val envelopeFamilies = withAdjacentFamilies(coreFamilies)
-        val shuffled = rediscoveryOrder(dedupeByArtist(notRecent), kotlin.random.Random(mixSeed))
+        // The engine places every loved track it is given, so the artists of the last mixes
+        // go to the back of the queue here; otherwise the same few would return in every mix
+        // of a genre. They are not excluded, only tried last.
+        val shuffled = lovedByArtistCooldown(
+            rediscoveryOrder(dedupeByArtist(notRecent), kotlin.random.Random(mixSeed)),
+            recency.recentArtistWindows
+        )
         val picked = mutableListOf<SeedTrack>()
         var scanned = 0
         for (row in shuffled) {

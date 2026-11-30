@@ -4,7 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import net.asksakis.massdroidv2.domain.repository.SeedTrack
 import org.junit.Test
 
-/** Pins the softened loved-track injection quota (no floor, Discovery-tapered). */
+/** Pins the loved-track injection quota (no floor, Discovery-tapered, a share of the mix length). */
 class SeedTrackInjectCountTest {
 
     @Test
@@ -14,16 +14,16 @@ class SeedTrackInjectCountTest {
 
     @Test
     fun `zero discovery reserves up to the max fraction`() {
-        // (1 - 0) * 0.30 * 40 = 12
-        assertThat(seedTrackInjectCount(discovery = 0.0, target = 40)).isEqualTo(12)
+        // (1 - 0) * 0.20 * 40 = 8
+        assertThat(seedTrackInjectCount(discovery = 0.0, target = 40)).isEqualTo(8)
     }
 
     @Test
-    fun `mid discovery reserves a proportional slice`() {
-        // (1 - 0.5) * 0.30 * 40 = 6
-        assertThat(seedTrackInjectCount(discovery = 0.5, target = 40)).isEqualTo(6)
-        // (1 - 0.875) * 0.30 * 40 = 1.5 -> 2
-        assertThat(seedTrackInjectCount(discovery = 0.875, target = 40)).isEqualTo(2)
+    fun `the quota follows the mix length at the owner's three settings`() {
+        // Discovery 0.5 gives 10% of the mix.
+        assertThat(listOf(20, 40, 60).map { seedTrackInjectCount(0.5, it) }).containsExactly(2, 4, 6).inOrder()
+        assertThat(listOf(20, 40, 60).map { seedTrackInjectCount(0.2, it) }).containsExactly(3, 6, 10).inOrder()
+        assertThat(listOf(20, 40, 60).map { seedTrackInjectCount(0.8, it) }).containsExactly(1, 2, 2).inOrder()
     }
 
     @Test
