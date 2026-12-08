@@ -1,0 +1,340 @@
+package net.asksakis.massdroidv2.domain.recommendation.ai
+
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CompletableDeferred
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.slot
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import net.asksakis.massdroidv2.data.ai.AiClientException
+import net.asksakis.massdroidv2.data.ai.AiError
+import net.asksakis.massdroidv2.data.ai.AiMixSettings
+import net.asksakis.massdroidv2.data.ai.AiMixSettingsStore
+import net.asksakis.massdroidv2.data.ai.AiProviderPreset
+import net.asksakis.massdroidv2.data.ai.AiReasoningEffort
+import net.asksakis.massdroidv2.data.ai.OpenAiCompatClient
+import net.asksakis.massdroidv2.data.ai.db.AiCacheDao
+import net.asksakis.massdroidv2.data.ai.db.AiMixLogEntity
+import net.asksakis.massdroidv2.domain.recommendation.seedTrackInjectCount
+import net.asksakis.massdroidv2.domain.repository.MusicRepository
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import java.time.LocalDateTime
+import kotlin.random.Random
+
+class AiMixGeneratorTest {
+
+    private val now = 1_800_000_000_000L
+    private val store = mockk<AiMixSettingsStore>()
+    private val client = mockk<OpenAiCompatClient>()
+    private val materialBuilder = mockk<AiMixMaterialBuilder>()
+    private val resolver = mockk<AiTrackResolver>()
+    private val music = mockk<MusicRepository>()
+    private val dao = mockk<AiCacheDao>(relaxed = true)
+    private val generator = AiMixGenerator(store, client, materialBuilder, resolver, music, dao, Json { ignoreUnknownKeys = true })
+
+    private val material = AiMixMaterial(
+        tracks = (1..7).map { materialTrack("$it") } + materialTrack("played", MaterialSource.PLAYED),
+        dislikedArtists = emptyList(),
+        recentMixes = emptyList(),
+    )
+
+    private fun settings(enabled: Boolean = true) =
+        AiMixSettings(enabled, AiProviderPreset.OPENAI, "https://api.example/v1", "model-x", AiReasoningEffort.LOW, hasApiKey = true)
+
+    private fun pick(artist: String, title: String = "Song of $artist") = """{"artist": "$artist", "title": "$title"}"""
+
+    private fun answer(lines: Flow<String>) {
+        every { client.streamText(any(), any()) } returns lines
+    }
+
+    private fun build(discovery: Double = 0.5) =
+        generator.build(AiMixRequest(discovery, recency(), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1)))
+
+    private fun events(discovery: Double = 0.5) = runBlocking { withTimeout(10_000) { build(discovery).toList() } }
+
+    private fun List<AiMixEvent>.titles() = filterIsInstance<AiMixEvent.TrackReady>().map { it.track.name }
+
+    @Before
+    fun setUp() {
+        every { store.settings } returns flowOf(settings())
+        coEvery { store.apiKey() } returns "key"
+        every { music.serverId() } returns "s1"
+        coEvery { materialBuilder.build(any(), any(), any(), any()) } returns material
+        coEvery { resolver.resolve(any(), any(), any(), any(), any()) } answers { mixTrack(secondArg(), thirdArg()) }
+    }
+
+    @Test
+    fun `the call, the theme and the tracks come out in the model's order, and building logs nothing`() {
+        answer(flowOf("```json", """{"theme": "late night synths"}""", pick("A"), "some prose", pick("B"), pick("C"), "```"))
+
+        val events = events()
+
+        assertEquals(AiMixEvent.Call("s1", "model-x"), events.first())
+        assertEquals(AiMixEvent.Theme("late night synths"), events[1])
+        assertEquals(listOf("Song of A", "Song of B", "Song of C"), events.titles())
+        assertEquals(AiMixEvent.Finished(delivered = 3, complete = true), events.last())
+        // The log is written by whoever puts the tracks on a queue, with what the queue took.
+        coVerify(exactly = 0) { dao.logMix(any(), any()) }
+    }
+
+    private fun mixLog(serverId: String? = "s1", tracks: List<String> = listOf("A", "B", "A")) =
+        AiMixLog(serverId, "model-x", "late night synths", tracks.map { mixTrack(it, "Song of $it", uri = "u/$it") }, 4_200L, now)
+
+    @Test
+    fun `a mix put on a queue is logged with its tracks, and expired search results are removed`() {
+        val logged = slot<AiMixLogEntity>()
+        coEvery { dao.logMix(capture(logged), any()) } returns Unit
+
+        runBlocking { generator.logMix(mixLog()) }
+
+        assertEquals("s1", logged.captured.serverId)
+        assertEquals("model-x", logged.captured.model)
+        assertEquals("late night synths", logged.captured.theme)
+        assertEquals(listOf("A", "B"), logged.captured.artists)
+        assertEquals(listOf("u/A", "u/B", "u/A"), logged.captured.uris)
+        assertEquals(4_200L, logged.captured.callMs)
+        coVerify(exactly = 1) { dao.deleteExpiredResolutions(any(), any()) }
+    }
+
+    @Test
+    fun `nothing is logged with no tracks, with no known server, or after the app moved to another server`() {
+        runBlocking {
+            generator.logMix(mixLog(tracks = emptyList()))
+            generator.logMix(mixLog(serverId = null))
+            every { music.serverId() } returns "s2"
+            generator.logMix(mixLog())
+        }
+        coVerify(exactly = 0) { dao.logMix(any(), any()) }
+    }
+
+    @Test
+    fun `a mix that ended while the app was disconnected is still logged`() {
+        every { music.serverId() } returns null
+        runBlocking { generator.logMix(mixLog()) }
+        coVerify(exactly = 1) { dao.logMix(match { it.serverId == "s1" }, any()) }
+    }
+
+    @Test
+    fun `a mix log that cannot be written does not fail the caller`() {
+        coEvery { dao.logMix(any(), any()) } throws IllegalStateException("db")
+        runBlocking { generator.logMix(mixLog()) }
+    }
+
+    @Test
+    fun `the mix ends at its length and the model call is cancelled`() {
+        // The answer never ends by itself, so the test returns only if the call is cancelled.
+        var sent = 0
+        answer(flow { while (true) emit(pick("Act ${sent++}")) })
+        val events = events()
+        assertEquals(AiMixGenerator.MIX_LENGTH, events.titles().size)
+        assertEquals(AiMixEvent.Finished(AiMixGenerator.MIX_LENGTH, complete = true), events.last())
+        // Past the last track: two picks in the buffer, one being waited for and one being handed over.
+        assertTrue("only a few lines are read ahead, read $sent", sent <= AiMixGenerator.MIX_LENGTH + 5)
+    }
+
+    @Test
+    fun `tracks that are not found or not allowed leave no gap`() {
+        coEvery { resolver.resolve(any(), "Missing", any(), any(), any()) } returns null
+        answer(flowOf(pick("A"), pick("Missing"), pick("A", "Second by A"), pick("B")))
+        assertEquals(listOf("Song of A", "Song of B"), events().titles())
+    }
+
+    @Test
+    fun `a slow search does not change the order`() {
+        coEvery { resolver.resolve(any(), "Slow", any(), any(), any()) } coAnswers {
+            delay(200)
+            mixTrack("Slow", "Song of Slow")
+        }
+        answer(flowOf(pick("Slow"), pick("B"), pick("C")))
+        assertEquals(listOf("Song of Slow", "Song of B", "Song of C"), events().titles())
+    }
+
+    @Test
+    fun `an own track is used without a search, up to the share Discovery allows`() {
+        answer(flowOf(pick("Own 1", "Song 1"), pick("Own 2", "Song 2"), pick("Own 3", "Song 3"), pick("Own 4", "Song 4"), pick("B")))
+        val allowed = seedTrackInjectCount(0.0, AiMixGenerator.MIX_LENGTH)
+        assertTrue("the test needs a share below four", allowed in 1..3)
+
+        val tracks = events(discovery = 0.0).filterIsInstance<AiMixEvent.TrackReady>().map { it.track }
+
+        assertEquals((1..allowed).map { "library://track/own-$it" } + "library://track/B/Song of B", tracks.map { it.uri })
+        coVerify(exactly = 0) { resolver.resolve(any(), match { it.startsWith("Own") }, any(), any(), any()) }
+    }
+
+    @Test
+    fun `at full Discovery no own track is used, and a taste-only track never is`() {
+        answer(flowOf(pick("Own 1", "Song 1"), pick("Own played", "Song played"), pick("B")))
+        assertEquals(listOf("Song of B"), events(discovery = 1.0).titles())
+    }
+
+    @Test
+    fun `a call that fails before any track fails the mix`() {
+        answer(flow { throw AiClientException(AiError.Http(401, null)) })
+        try {
+            events()
+            fail("expected the failure of the call")
+        } catch (e: AiClientException) {
+            assertEquals(AiError.Http(401, null), e.error)
+        }
+    }
+
+    @Test
+    fun `an answer that breaks after some tracks ends the mix with them`() {
+        answer(
+            flow {
+                emit(pick("A"))
+                emit(pick("B"))
+                throw AiClientException(AiError.Http(500, null))
+            },
+        )
+        val events = events()
+        assertEquals(listOf("Song of A", "Song of B"), events.titles())
+        assertEquals(AiMixEvent.Finished(delivered = 2, complete = false), events.last())
+    }
+
+    @Test
+    fun `with no known server the mix is still built`() {
+        every { music.serverId() } returns null
+        answer(flowOf(pick("A")))
+        val events = events()
+        assertEquals(AiMixEvent.Call(null, "model-x"), events.first())
+        assertEquals(listOf("Song of A"), events.titles())
+    }
+
+    @Test
+    fun `a disabled engine makes no call`() {
+        every { store.settings } returns flowOf(settings(enabled = false))
+        assertEquals(listOf(AiMixEvent.Unavailable(AiMixUnavailable.NOT_CONFIGURED)), events())
+        coVerify(exactly = 0) { materialBuilder.build(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `thin material is filled from the server's favorites`() {
+        val thin = material.copy(tracks = material.tracks.take(3))
+        val extra = slot<List<MaterialCandidate>>()
+        coEvery { materialBuilder.build(any(), any(), any(), emptyList()) } returns thin
+        coEvery { materialBuilder.build(any(), any(), any(), capture(extra)) } answers {
+            if (extra.captured.isEmpty()) thin else material
+        }
+        coEvery { music.getTracks(limit = 50, orderBy = "random", favoriteOnly = true) } returns listOf(mixTrack("Fav", "Loved"))
+        answer(flowOf(pick("A")))
+
+        assertEquals(listOf("Song of A"), events().titles())
+        assertEquals(listOf("Loved"), extra.captured.map { it.title })
+        assertEquals(MaterialSource.LIKED, extra.captured.single().source)
+    }
+
+    @Test
+    fun `too little material even with the favorites makes no call`() {
+        coEvery { materialBuilder.build(any(), any(), any(), any()) } returns material.copy(tracks = material.tracks.take(3))
+        coEvery { music.getTracks(limit = 50, orderBy = "random", favoriteOnly = true) } returns emptyList()
+        assertEquals(listOf(AiMixEvent.Unavailable(AiMixUnavailable.NOT_ENOUGH_MATERIAL)), events())
+        assertFalse(events().any { it is AiMixEvent.TrackReady })
+    }
+
+    @Test
+    fun `a theme stated after the first tracks is still given out, once`() {
+        answer(flowOf(pick("A"), """{"theme": "late"}""", pick("B"), """{"theme": "second"}"""))
+        val events = events()
+        assertEquals(listOf(AiMixEvent.Theme("late")), events.filterIsInstance<AiMixEvent.Theme>())
+        assertEquals(listOf("Song of A", "Song of B"), events.titles())
+    }
+
+    @Test
+    fun `an answer sent as one array on one line gives its tracks in order`() {
+        answer(flowOf("[${pick("A")}, ${pick("B")}, ${pick("C")}]"))
+        assertEquals(listOf("Song of A", "Song of B", "Song of C"), events().titles())
+    }
+
+    @Test
+    fun `an answer with no playable track ends with nothing delivered`() {
+        coEvery { resolver.resolve(any(), any(), any(), any(), any()) } returns null
+        answer(flowOf(pick("A"), pick("B")))
+        assertEquals(listOf(AiMixEvent.Call("s1", "model-x"), AiMixEvent.Finished(delivered = 0, complete = true)), events())
+    }
+
+    @Test
+    fun `picks have a short budget until the start tracks are out, and none after`() {
+        val budgets = mutableListOf<Long?>()
+        coEvery { resolver.resolve(any(), any(), any(), any(), any()) } answers {
+            budgets += arg<Long?>(4)
+            mixTrack(secondArg(), thirdArg())
+        }
+        // Each line waits for the tracks before it, so the budget of a pick is decided on what is out.
+        answer(
+            flow {
+                for (act in 'A'..'H') {
+                    emit(pick("$act"))
+                    delay(100)
+                }
+            },
+        )
+        events()
+        val start = AiMixGenerator.START_TRACKS
+        assertEquals(List(start) { AiMixGenerator.START_PICK_BUDGET_MS }, budgets.take(start))
+        assertEquals(listOf<Long?>(null, null, null), budgets.takeLast(3))
+    }
+
+    @Test
+    fun `favorites join the material with every artist they credit`() {
+        val thin = material.copy(tracks = material.tracks.take(3))
+        val extra = slot<List<MaterialCandidate>>()
+        coEvery { materialBuilder.build(any(), any(), any(), capture(extra)) } answers { if (extra.captured.isEmpty()) thin else material }
+        val favorite = mixTrack("Main, Guest Act", "Loved").copy(
+            primaryArtistName = "Main",
+            artistUris = listOf("library://artist/1", "library://artist/2"),
+        )
+        coEvery { music.getTracks(limit = 50, orderBy = "random", favoriteOnly = true) } returns listOf(favorite)
+        answer(flowOf(pick("A")))
+        events()
+        assertEquals(listOf("Main", "Guest Act"), extra.captured.single().creditedNames)
+        assertEquals(listOf("library://artist/1", "library://artist/2"), extra.captured.single().creditedUris)
+    }
+
+    @Test
+    fun `a collector that leaves cancels the searches that are still running`() {
+        val slowStarted = CompletableDeferred<Unit>()
+        val slowEnded = CompletableDeferred<Unit>()
+        coEvery { resolver.resolve(any(), "A", any(), any(), any()) } coAnswers {
+            // The first track comes out only once the second search runs, so the collector leaves during it.
+            slowStarted.await()
+            mixTrack("A", "Song of A")
+        }
+        coEvery { resolver.resolve(any(), "Slow", any(), any(), any()) } coAnswers {
+            slowStarted.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                slowEnded.complete(Unit)
+            }
+        }
+        answer(
+            flow {
+                emit(pick("A"))
+                emit(pick("Slow"))
+                awaitCancellation()
+            },
+        )
+        runBlocking {
+            withTimeout(10_000) {
+                build().first { it is AiMixEvent.TrackReady }
+                slowEnded.await()
+            }
+        }
+    }
+}

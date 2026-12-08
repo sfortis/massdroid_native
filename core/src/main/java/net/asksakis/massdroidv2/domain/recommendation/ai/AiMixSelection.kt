@@ -1,0 +1,92 @@
+package net.asksakis.massdroidv2.domain.recommendation.ai
+
+import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.SeedTrackMixGenerator
+import net.asksakis.massdroidv2.domain.recommendation.isExcludedFromMixes
+import net.asksakis.massdroidv2.domain.recommendation.normalizeArtistKey
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
+import net.asksakis.massdroidv2.domain.recommendation.trackIdentityKey
+
+/** What a pick of the model is, before any search. */
+internal sealed interface PickKind {
+    /** A track of the material the model may reuse. It needs no search. */
+    data class Own(val track: MaterialTrack) : PickKind
+
+    /** A track of the material that was only shown as taste, or a track the local rules reject by name. */
+    data object Rejected : PickKind
+
+    /** Any other track: it has to be found on the server. */
+    data object Unknown : PickKind
+}
+
+/**
+ * The local rules for the tracks of one AI mix, applied in the order the model gave. The model's
+ * order is kept and a rejected track leaves no gap. The rules are the classic engine's
+ * ([SeedTrackMixGenerator.Recency]) plus the two the prompt states: one track per artist, and at
+ * most [ownCount] of the listener's own tracks.
+ *
+ * Two rules of the classic engine are not applied here, by decision for this version: the
+ * artist cooldown across mixes, and keeping the artists of the prompt's sample tracks out of the
+ * discovery part. The track cooldown and every exclusion are applied.
+ */
+internal class AiMixSelection(
+    material: List<MaterialTrack>,
+    private val ownCount: Int,
+    private val recency: SeedTrackMixGenerator.Recency,
+) {
+    private val materialByKey: Map<String, MaterialTrack> =
+        material.associateBy { trackIdentityKey(it.artist, it.title) }.filterKeys { it.isNotBlank() }
+
+    /** The material by uri, for a sample track the model spelled in a way the names do not match. */
+    private val materialByUri: Map<String, MaterialTrack> =
+        material.mapNotNull { track -> track.uri?.let { it to track } }.toMap()
+    private val tracks = HashSet<String>()
+    private val uris = HashSet<String>()
+    private val artists = HashSet<String>()
+    private var ownUsed = 0
+
+    /** Sorts a pick by its names alone. It keeps no state, so it may run for several picks at once. */
+    fun kindOf(artist: String, title: String): PickKind {
+        val own = materialByKey[trackIdentityKey(artist, title)]
+        return when {
+            own != null -> if (own.reusable && own.uri != null) PickKind.Own(own) else PickKind.Rejected
+            recency.blockedArtists.blocksArtist(null, artist) -> PickKind.Rejected
+            isExcludedRecording(artist, title) -> PickKind.Rejected
+            else -> PickKind.Unknown
+        }
+    }
+
+    /** Whether [track] joins the mix. Call it once per track, in the model's order. */
+    fun accept(track: Track, own: Boolean): Boolean {
+        val sample = materialByUri[track.uri]
+        if (sample != null && !sample.reusable) return false
+        val isOwn = own || sample != null
+        val artist = trackFirstArtistName(track)
+        val artistKey = normalizeArtistKey(artist)
+        val trackKey = trackIdentityKey(artist, track.name)
+        val rejected = artistKey.isEmpty() ||
+            (isOwn && ownUsed >= ownCount) ||
+            track.uri in uris || (trackKey.isNotBlank() && trackKey in tracks) || artistKey in artists ||
+            track.uri in recency.recentMixTrackUris ||
+            recency.blockedArtists.blocksAnyArtistOf(track) ||
+            isExcludedFromMixes(track.uri, artist, track.name, recency.excludedTrackUris, recency.excludedTrackKeys) ||
+            isExcludedRecording(artist, track.name)
+        if (rejected) return false
+        uris += track.uri
+        if (trackKey.isNotBlank()) tracks += trackKey
+        artists += artistKey
+        if (isOwn) ownUsed++
+        return true
+    }
+
+    /**
+     * Whether the recording is excluded under its title as written or under its plain title, so
+     * "Song (Remastered)" does not bring back a "Song" the listener rejected.
+     */
+    private fun isExcludedRecording(artist: String, title: String): Boolean {
+        val excluded = recency.excludedTrackKeys
+        if (excluded.isEmpty()) return false
+        return listOf(trackIdentityKey(artist, title), trackIdentityKey(artist, plainTitleKey(title)))
+            .any { it.isNotBlank() && it in excluded }
+    }
+}

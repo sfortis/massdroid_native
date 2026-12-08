@@ -109,6 +109,18 @@ interface MusicRepository {
         sortKey: PlaylistSortKey? = null
     ): List<Track>
 
+    /**
+     * The id of the connected Music Assistant server, or null while none is connected. Library
+     * ids are local to one server, so anything cached per item is keyed on this.
+     */
+    fun serverId(): String?
+
+    /**
+     * The track [uri] names on the server now, or null when the server says it has none. It
+     * throws when the server did not answer, which says nothing about the track.
+     */
+    suspend fun getTrackByUri(uri: String): Track?
+
     /** How the connected server orders a playlist it plays sorted. */
     fun playlistSortRules(): PlaylistSortRules
 

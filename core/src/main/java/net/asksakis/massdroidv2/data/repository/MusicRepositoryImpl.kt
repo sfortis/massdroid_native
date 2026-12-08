@@ -405,6 +405,20 @@ class MusicRepositoryImpl @Inject constructor(
         return parseMediaItems(result).mapNotNull { it.toTrack() }
     }
 
+    override fun serverId(): String? =
+        (wsClient.connectionState.value as? ConnectionState.Connected)?.serverInfo?.serverId?.takeIf { it.isNotBlank() }
+
+    override suspend fun getTrackByUri(uri: String): Track? {
+        val item = try {
+            wsClient.sendCommand(MaCommands.Music.ITEM_BY_URI, ItemByUriArgs(uri))
+        } catch (e: MaApiException) {
+            // Only "media not found" says the item is gone. Any other error says nothing about it.
+            if (!e.isMediaNotFound) throw e
+            return null
+        }
+        return (item as? JsonObject)?.let { parseMediaItems(JsonArray(listOf(it))).firstOrNull()?.toTrack() }
+    }
+
     override fun playlistSortRules(): PlaylistSortRules =
         playlistSortRulesFor(wsClient.serverSchemaVersion(), wsClient.serverVersion())
 
@@ -1006,8 +1020,31 @@ class MusicRepositoryImpl @Inject constructor(
         isPlayable = ! (mediaType == "folder") && isPlayable == true
     )
 
+    /**
+     * A cleared queue holds no generated list of any kind, so it is marked NORMAL: what is put
+     * on it next was chosen by the listener.
+     */
     override suspend fun clearQueue(queueId: String) {
-        wsClient.sendCommand(MaCommands.PlayerQueues.CLEAR, QueueIdArgs(queueId))
+        afterItRan(
+            command = { wsClient.sendCommand(MaCommands.PlayerQueues.CLEAR, QueueIdArgs(queueId)) },
+            mark = { playerRepository.get().setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL) },
+        )
+    }
+
+    /**
+     * Runs [command] and then [mark], which records that the command took the current list off
+     * a queue. The mark is set once the command has run or may have run (no answer), so a mix
+     * that is still being appended to stops at once and does not wait for the server's queue
+     * update. A refused command leaves the queue and its mark as they were.
+     */
+    private suspend fun afterItRan(command: suspend () -> Unit, mark: () -> Unit) {
+        try {
+            command()
+        } catch (e: MaApiException) {
+            if (e.mayHaveTakenEffect) mark()
+            throw e
+        }
+        mark()
     }
 
     override suspend fun saveQueueAsPlaylist(queueId: String, name: String) {
@@ -1020,10 +1057,20 @@ class MusicRepositoryImpl @Inject constructor(
         )
     }
 
+    /**
+     * Only an AI mix on the source queue is ended, because its appends would otherwise go on
+     * into the emptied queue. A classic Smart Mix or Genre Radio keeps its mode on the source,
+     * as before: Follow Me moves a mix away and back, and the mix must still be a mix then.
+     */
     override suspend fun transferQueue(sourceQueueId: String, targetQueueId: String) {
-        wsClient.sendCommand(
-            MaCommands.PlayerQueues.TRANSFER,
-            TransferQueueArgs(sourceQueueId = sourceQueueId, targetQueueId = targetQueueId, autoPlay = true)
+        afterItRan(
+            command = {
+                wsClient.sendCommand(
+                    MaCommands.PlayerQueues.TRANSFER,
+                    TransferQueueArgs(sourceQueueId = sourceQueueId, targetQueueId = targetQueueId, autoPlay = true)
+                )
+            },
+            mark = { playerRepository.get().endGeneratedQueue(sourceQueueId, PlayerRepository.QueueFilterMode.AI_GENERATED) },
         )
     }
 
