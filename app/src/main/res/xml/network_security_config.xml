@@ -6,4 +6,17 @@
             <certificates src="user" />
         </trust-anchors>
     </base-config>
+    <!--
+        The two AI Smart Mix preset providers receive the user's API key. For them plain HTTP is
+        refused and only the system CAs are trusted, so a CA the user or a device manager
+        installed cannot read the key. The Music Assistant connection and a custom AI server
+        on another host keep the rules above.
+    -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">api.openai.com</domain>
+        <domain includeSubdomains="false">openrouter.ai</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>
