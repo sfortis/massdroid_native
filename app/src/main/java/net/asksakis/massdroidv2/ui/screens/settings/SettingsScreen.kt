@@ -52,6 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Bluetooth
@@ -139,7 +140,7 @@ import net.asksakis.massdroidv2.domain.recommendation.smartMixTrackTargetFor
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
 
 enum class SettingsCategory {
-    CONNECTION, PHONE_AS_SPEAKER, HOME_SCREEN, RECOMMENDATIONS, PROXIMITY, NFC_TAGS, DIAGNOSTICS, ABOUT
+    CONNECTION, PHONE_AS_SPEAKER, HOME_SCREEN, RECOMMENDATIONS, AI_SMART_MIX, PROXIMITY, NFC_TAGS, DIAGNOSTICS, ABOUT
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -189,6 +190,7 @@ fun SettingsScreen(
                             SettingsCategory.PHONE_AS_SPEAKER -> "Phone as speaker"
                             SettingsCategory.HOME_SCREEN -> "Home screen"
                             SettingsCategory.RECOMMENDATIONS -> "Recommendations"
+                            SettingsCategory.AI_SMART_MIX -> "AI Smart Mix"
                             SettingsCategory.PROXIMITY -> "Follow Me"
                             SettingsCategory.NFC_TAGS -> "NFC tags"
                             SettingsCategory.DIAGNOSTICS -> "Diagnostics"
@@ -238,6 +240,9 @@ fun SettingsScreen(
                     viewModel = viewModel,
                     modifier = Modifier.padding(paddingValues),
                     onOpenInsights = onOpenRecommendationInsights
+                )
+                SettingsCategory.AI_SMART_MIX -> AiSmartMixSettingsScreen(
+                    modifier = Modifier.padding(paddingValues)
                 )
                 SettingsCategory.NFC_TAGS -> NfcTagsScreen(
                     modifier = Modifier.padding(paddingValues)
@@ -321,6 +326,15 @@ private fun CategoryList(
             supporting = "Personalized music discovery and genre enrichment",
             onClick = { onSelect(SettingsCategory.RECOMMENDATIONS) }
         )
+        // The car build keeps the classic engine: it has no place to enter a provider key.
+        if (!BuildConfig.IS_AUTOMOTIVE) {
+            SettingsNavigationRow(
+                title = "AI Smart Mix",
+                icon = Icons.Default.AutoAwesome,
+                supporting = "Let a language model build Smart Mix, with your own provider account",
+                onClick = { onSelect(SettingsCategory.AI_SMART_MIX) }
+            )
+        }
         SettingsSectionDivider()
         SettingsSectionHeader("App")
         ThemeRow(viewModel)
