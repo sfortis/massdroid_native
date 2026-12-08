@@ -52,6 +52,9 @@ class MixLauncher @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _activity = MutableStateFlow<Mix?>(null)
     val activity: StateFlow<Mix?> = _activity.asStateFlow()
+
+    /** True while the AI engine builds the start of the Smart Mix in [activity]. */
+    val aiBuilding: StateFlow<Boolean> get() = mixOrchestrator.aiBuilding
     private val _outcomes = MutableSharedFlow<Outcome>(extraBufferCapacity = 4)
     val outcomes: SharedFlow<Outcome> = _outcomes.asSharedFlow()
 

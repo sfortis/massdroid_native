@@ -85,6 +85,7 @@ class DiscoverViewModel @Inject constructor(
     val isBuildingSmartMix: StateFlow<Boolean> = ownActivity
         .map { it == MixLauncher.Mix.SmartMix }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val isAiBuildingSmartMix: StateFlow<Boolean> = mixLauncher.aiBuilding
     private val _smartMixMessage = MutableStateFlow<String?>(null)
     val smartMixMessage: StateFlow<String?> = _smartMixMessage.asStateFlow()
     val connectionState: StateFlow<ConnectionState> = wsClient.connectionState

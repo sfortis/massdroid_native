@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -12,13 +13,19 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import net.asksakis.massdroidv2.data.ai.AiMixSettingsStore
 import net.asksakis.massdroidv2.data.genre.GenreRepository
 import net.asksakis.massdroidv2.data.websocket.MaApiException
 import net.asksakis.massdroidv2.data.websocket.SessionEventBus
@@ -27,6 +34,11 @@ import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.model.QueueItem
 import net.asksakis.massdroidv2.data.musicbrainz.MusicBrainzGenreResolver
 import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixDelivery
+import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixRequest
+import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixRun
+import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixSession
+import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixStart
 import net.asksakis.massdroidv2.domain.repository.ArtistScore
 import net.asksakis.massdroidv2.domain.repository.GenreScore
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
@@ -34,6 +46,7 @@ import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
+import java.time.LocalDateTime
 import java.time.LocalTime
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -228,6 +241,8 @@ class MixPlaybackOrchestrator @Inject constructor(
     private val mixEngine: MixEngine,
     private val genreRepository: GenreRepository,
     private val sessionEventBus: SessionEventBus,
+    private val aiMixSettingsStore: AiMixSettingsStore,
+    private val aiMixDelivery: AiMixDelivery,
 ) {
 
     /**
@@ -250,7 +265,11 @@ class MixPlaybackOrchestrator @Inject constructor(
 
     sealed interface MixResult {
         /** Smart Mix or finite seed-track Genre Radio: the queue was replaced with [count] tracks. */
-        data class Played(val count: Int, val genre: String?) : MixResult
+        /** [afterAiFallback] is true when the AI engine was asked first and the classic engine built this mix. */
+        data class Played(val count: Int, val genre: String?, val afterAiFallback: Boolean = false) : MixResult
+
+        /** An AI mix plays its first tracks; the rest are appended while it plays. */
+        data object AiStarted : MixResult
         /** Genre Radio server-radio fallback was accepted and playback started (open-ended, no count). */
         data object Started : MixResult
         /** Smart Mix: too little listening data for a solid mix. */
@@ -336,6 +355,19 @@ class MixPlaybackOrchestrator @Inject constructor(
     // way the old DiscoverViewModel cancelled its radioStartJob on reset.
     @Volatile private var activeBuildJob: Job? = null
 
+    /**
+     * The AI mix whose tracks are still being appended, or that has not been settled yet. Its
+     * job runs on [scope], outside any build, and is ended by [settleAiMix] at the start of the
+     * next Smart Mix or Genre Radio, before that build touches the queue. It also ends by
+     * itself: at the last track, when the queue is no longer the AI mix, and after repeated
+     * failed appends, which is how a lost connection ends it.
+     */
+    @Volatile private var aiRun: AiMixRun? = null
+    private val _aiBuilding = MutableStateFlow(false)
+
+    /** True while the AI engine is building the start of a Smart Mix, for the text of an overlay. */
+    val aiBuilding: StateFlow<Boolean> = _aiBuilding.asStateFlow()
+
     init {
         scope.launch {
             sessionEventBus.resets.collect { resetForAccountSwitch() }
@@ -347,6 +379,12 @@ class MixPlaybackOrchestrator @Inject constructor(
         // Cancel AND join the in-flight build first so it cannot read these maps
         // mid-clear (or replace the new account's queue with the old account's mix).
         activeBuildJob?.cancelAndJoin()
+        // The old account's AI mix stops, and what it played says nothing about the new library.
+        aiRun?.let { run ->
+            run.session.settle()
+            run.job.cancelAndJoin()
+        }
+        aiRun = null
         expansionPrefetchJob?.cancel()
         artistByUri = emptyMap()
         genreArtists = emptyMap()
@@ -389,7 +427,13 @@ class MixPlaybackOrchestrator @Inject constructor(
         try {
             refreshTuning()
             hydrateCooldowns()
+            settleAiMix()
             refreshSmartFiltersForMix()
+            val aiFellBack = when (val ai = playAiMix(queueId)) {
+                AiAttempt.NotTried -> false
+                AiAttempt.FellBack -> true
+                is AiAttempt.Done -> return ai.result
+            }
             ensureContext(context)
             ensureBllArtistScoresLoaded()
             ensureArtistDecadesLoaded()
@@ -399,7 +443,7 @@ class MixPlaybackOrchestrator @Inject constructor(
                 queueId, mixResult.tracks, mixResult.genre, "smartMix", mixResult.clusterGenres,
                 origins = mixResult.origins.ifEmpty { mixResult.tracks.associate { it.uri to GENRE_ENGINE_ORIGIN } }
             )
-            return MixResult.Played(mixResult.tracks.size, mixResult.genre)
+            return MixResult.Played(mixResult.tracks.size, mixResult.genre, afterAiFallback = aiFellBack)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -419,6 +463,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         try {
             refreshTuning()
             hydrateCooldowns()
+            settleAiMix()
             refreshSmartFiltersForMix()
             ensureContext(context)
             ensureBllArtistScoresLoaded()
@@ -499,6 +544,141 @@ class MixPlaybackOrchestrator @Inject constructor(
             activeBuildJob = null
             buildMutex.unlock()
         }
+    }
+
+    // ---------------------------------------------------------------------------
+    // AI Smart Mix
+    // ---------------------------------------------------------------------------
+
+    private sealed interface AiAttempt {
+        /** The AI engine is off. */
+        data object NotTried : AiAttempt
+
+        /** The AI engine gave no mix and did not touch the queue: the classic engine builds one. */
+        data object FellBack : AiAttempt
+
+        /** The AI engine decided the outcome. */
+        data class Done(val result: MixResult) : AiAttempt
+    }
+
+    /**
+     * Builds the Smart Mix with the AI engine when the listener turned it on. The call returns
+     * when the first tracks play, and the rest of the mix is appended by [aiRun] afterwards.
+     * When nothing plays within [AI_MIX_START_TIMEOUT_MS], the run is given up and the classic
+     * engine takes over, unless the replace is already on the way: then its answer decides.
+     * The exclusions and the cooldown are the classic engine's ([currentRecency]), so both
+     * engines keep the same rules.
+     *
+     * A run is never left without an owner. Whatever ends the wait (the start, the timeout, a
+     * cancel of the caller in either window), the run is taken over by [adopt] in a section that
+     * cannot be cancelled. That section waits for the answer of a replace that is on the way, so
+     * it can last as long as one server command may take (about 30 s), and a Smart Mix or Genre
+     * Radio asked for meanwhile answers Busy.
+     */
+    private suspend fun playAiMix(queueId: String): AiAttempt {
+        if (!aiMixEnabled()) return AiAttempt.NotTried
+        _aiBuilding.value = true
+        try {
+            val run = aiMixDelivery.launch(scope, queueId, aiMixRequest())
+            val inTime = try {
+                withTimeoutOrNull(AI_MIX_START_TIMEOUT_MS) { run.start.await() }
+            } catch (e: CancellationException) {
+                // The caller left during the wait.
+                withContext(NonCancellable) { adopt(run, run.stopBeforeStart()) }
+                throw e
+            }
+            if (inTime == null) Log.d(AiMixDelivery.TAG, "AI mix not started within $AI_MIX_START_TIMEOUT_MS ms")
+            val start = withContext(NonCancellable) { (inTime ?: run.stopBeforeStart()).also { adopt(run, it) } }
+            return when (start) {
+                AiMixStart.Playing -> AiAttempt.Done(MixResult.AiStarted)
+                is AiMixStart.FellBack -> {
+                    Log.d(AiMixDelivery.TAG, "AI mix gave no mix (${start.reason}), building the classic mix")
+                    AiAttempt.FellBack
+                }
+                is AiMixStart.Failed -> AiAttempt.Done(MixResult.Failed("Failed to start the AI mix"))
+            }
+        } finally {
+            _aiBuilding.value = false
+        }
+    }
+
+    /**
+     * Takes over a run whose start is decided, under the build mutex. A mix that plays goes on
+     * appending. A start that got no answer may have put its tracks on the queue, so they enter
+     * the cooldown like played ones. A run that gave no mix has ended or is ended here.
+     */
+    private suspend fun adopt(run: AiMixRun, start: AiMixStart) {
+        when (start) {
+            AiMixStart.Playing -> keepAppending(run)
+            is AiMixStart.Failed -> {
+                run.job.cancelAndJoin()
+                commitAiMixCooldown(run.session)
+            }
+            is AiMixStart.FellBack -> run.job.cancelAndJoin()
+        }
+    }
+
+    /** Whether the AI engine is on. A settings read that fails must not fail the classic Smart Mix. */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun aiMixEnabled(): Boolean =
+        try {
+            aiMixSettingsStore.settings.first().enabled
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AiMixDelivery.TAG, "AI mix settings not read: ${e.javaClass.simpleName}")
+            false
+        }
+
+    private fun aiMixRequest() = AiMixRequest(
+        discovery = smartMixDiscovery,
+        recency = currentRecency(),
+        nowMs = System.currentTimeMillis(),
+        localNow = LocalDateTime.now(),
+        random = kotlin.random.Random.Default,
+    )
+
+    /**
+     * Lets a started run append its tracks after the build returned, and settles it when it
+     * ends by itself. The cooldown write runs under the build mutex, so a Smart Mix or Genre
+     * Radio asked for in that moment answers Busy.
+     */
+    private fun keepAppending(run: AiMixRun) {
+        aiRun = run
+        scope.launch {
+            run.job.join()
+            // The cooldown windows belong to whoever holds the build mutex.
+            buildMutex.withLock {
+                if (aiRun === run) aiRun = null
+                commitAiMixCooldown(run.session)
+            }
+        }
+    }
+
+    /**
+     * Stops the appends of the previous AI mix and records what it played. Called at the start
+     * of every build, under the build mutex and before the build touches the queue, so a new
+     * mix never races the appends of the old one. The appends stay stopped also when that build
+     * then replaces nothing (not enough data, a failure): the old mix keeps the tracks it has.
+     */
+    private suspend fun settleAiMix() {
+        val run = aiRun ?: return
+        aiRun = null
+        run.job.cancelAndJoin()
+        commitAiMixCooldown(run.session)
+    }
+
+    /**
+     * The tracks an AI mix put on the queue enter the track and artist cooldown windows, so a
+     * mix of either engine right after it does not repeat them. The seed-cluster rotation is
+     * the classic engine's alone.
+     */
+    private suspend fun commitAiMixCooldown(session: AiMixSession) {
+        if (!session.settle()) return
+        val tracks = session.tracks
+        if (tracks.isEmpty()) return
+        val accepted = QueueLoadResult(tracks.map { it.uri }, emptyList(), replacedQueue = true)
+        commitMixCooldowns(tracks, accepted, pickedGenre = null, clusterGenres = emptySet())
     }
 
     // ---------------------------------------------------------------------------
@@ -1999,6 +2179,12 @@ class MixPlaybackOrchestrator @Inject constructor(
     }
 
     companion object {
+        /**
+         * How long an AI mix may take until its first tracks play. After it the classic engine
+         * builds the mix, which has its own wait, and the car waits for both.
+         */
+        const val AI_MIX_START_TIMEOUT_MS = 20_000L
+
         private val GENRE_FAMILIES = listOf(
             setOf("folk", "indie folk", "folk rock", "americana", "acoustic",
                 "singer songwriter", "country", "alt country", "neofolk"),

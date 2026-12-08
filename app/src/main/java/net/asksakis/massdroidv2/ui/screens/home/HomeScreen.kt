@@ -131,6 +131,9 @@ private val radioStartPhrases = listOf(
     "Unleashing the rhythm..."
 )
 
+/** One fixed line while the AI engine works: the rotating phrases describe what the classic engine does. */
+private const val AI_MIX_PHRASE = "The AI is choosing your tracks..."
+
 private val smartMixPhrases = listOf(
     "Analyzing your taste...",
     "Picking your favorites...",
@@ -257,6 +260,7 @@ fun HomeScreen(
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val radioOverlayGenre by viewModel.radioOverlayGenre.collectAsStateWithLifecycle()
     val isBuildingSmartMix by viewModel.isBuildingSmartMix.collectAsStateWithLifecycle()
+    val isAiBuildingSmartMix by viewModel.isAiBuildingSmartMix.collectAsStateWithLifecycle()
     val smartMixMessage by viewModel.smartMixMessage.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val connectionProbe by viewModel.connectionProbe.collectAsStateWithLifecycle()
@@ -400,7 +404,7 @@ fun HomeScreen(
 
             // Smart mix overlay
             if (isBuildingSmartMix) {
-                SmartMixOverlay()
+                SmartMixOverlay(byAi = isAiBuildingSmartMix)
             }
         }
     }
@@ -875,7 +879,7 @@ private fun RadioStartOverlay(genre: String) {
 }
 
 @Composable
-private fun SmartMixOverlay() {
+private fun SmartMixOverlay(byAi: Boolean) {
     var phrase by remember { mutableStateOf(smartMixPhrases.random()) }
 
     LaunchedEffect(Unit) {
@@ -902,7 +906,7 @@ private fun SmartMixOverlay() {
             )
             Spacer(modifier = Modifier.height(20.dp))
             Text(
-                text = "Creating Smart Mix",
+                text = if (byAi) "Creating AI Smart Mix" else "Creating Smart Mix",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
@@ -910,7 +914,7 @@ private fun SmartMixOverlay() {
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = phrase,
+                text = if (byAi) AI_MIX_PHRASE else phrase,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
