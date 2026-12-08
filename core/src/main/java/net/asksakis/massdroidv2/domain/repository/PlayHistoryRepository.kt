@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.domain.repository
 
+import net.asksakis.massdroidv2.domain.recommendation.ai.MaterialPools
 import net.asksakis.massdroidv2.data.database.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.Track
 
@@ -248,6 +249,16 @@ interface PlayHistoryRepository {
     suspend fun resolveLibraryArtistUri(name: String): String?
     suspend fun getLibraryArtistUriMap(): Map<String, String>
     suspend fun enrichArtistGenres(artistName: String, genres: List<String>)
+
+    /**
+     * The candidates of the AI Smart Mix material at [nowMs]: liked, played and long-term
+     * favourite tracks, each named by its primary artist. Disliked tracks are left out here;
+     * blocked artists and the mix exclusions are the caller's to apply.
+     */
+    suspend fun getAiMaterialPools(nowMs: Long): MaterialPools
+
+    /** Primary artists of the most recent "Not for me" tracks, newest first. */
+    suspend fun getRecentlyDislikedArtistNames(limit: Int): List<String>
     suspend fun cleanup(retentionMonths: Int = 6)
     suspend fun clearRecommendationData()
 }

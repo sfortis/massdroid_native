@@ -116,3 +116,20 @@ fun storedTrackScoreFloor(minEffective: Double): Double =
  */
 fun isTrackScoreForgotten(stored: Double, updatedAt: Long, now: Long): Boolean =
     abs(effectiveTrackScore(stored, updatedAt, now)) < TRACK_SCORE_FORGET_THRESHOLD
+
+/**
+ * The share of a track's duration from which a listen counts as a full listen. It is the top
+ * tier of the listen signal and what brings a track back into mixes after a skip.
+ */
+const val FULL_LISTEN_RATIO = 0.75
+
+/**
+ * Whether a play of [listenedMs] of a track [durationSec] long was a full listen. A play of a
+ * track with no known duration is never one, because nothing shows how much of it was heard.
+ */
+fun isFullListen(listenedMs: Long?, durationSec: Double?): Boolean {
+    if (listenedMs == null || durationSec == null || durationSec <= 0.0) return false
+    return listenedMs / MILLIS_PER_SECOND / durationSec >= FULL_LISTEN_RATIO
+}
+
+private const val MILLIS_PER_SECOND = 1000.0

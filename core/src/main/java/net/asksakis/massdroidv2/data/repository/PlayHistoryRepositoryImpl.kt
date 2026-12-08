@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.data.repository
 
+import net.asksakis.massdroidv2.data.ai.db.AiCacheDao
+import net.asksakis.massdroidv2.domain.recommendation.ai.MaterialPools
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.room.withTransaction
@@ -42,6 +44,7 @@ import net.asksakis.massdroidv2.domain.repository.RecentAlbum
 import net.asksakis.massdroidv2.domain.repository.SeedTrack
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.time.Instant
@@ -55,7 +58,8 @@ class PlayHistoryRepositoryImpl @Inject constructor(
     private val dao: PlayHistoryDao,
     private val json: Json,
     private val appDatabase: AppDatabase,
-    private val genreSpellings: GenreSpellingResolver
+    private val genreSpellings: GenreSpellingResolver,
+    private val aiCacheDao: AiCacheDao
 ) : PlayHistoryRepository {
 
     companion object {
@@ -402,6 +406,19 @@ class PlayHistoryRepositoryImpl @Inject constructor(
             .take(limit.coerceAtLeast(0))
     }
 
+    override suspend fun getAiMaterialPools(nowMs: Long): MaterialPools {
+        val since = nowMs - AI_MATERIAL_WINDOW_MS
+        return aiMaterialPools(
+            liked = dao.getAiMaterialLiked(since),
+            played = dao.getAiMaterialPlayed(since),
+            longTerm = dao.getAiMaterialLongTerm(before = since),
+            nowMs = nowMs,
+        )
+    }
+
+    override suspend fun getRecentlyDislikedArtistNames(limit: Int): List<String> =
+        dao.getRecentlyDislikedArtistNames(limit.coerceAtLeast(0))
+
     override suspend fun getCachedMaSimilarArtists(
         artistUri: String,
         maxAgeMs: Long
@@ -646,6 +663,15 @@ class PlayHistoryRepositoryImpl @Inject constructor(
     override suspend fun clearRecommendationData() {
         dao.clearRecommendationData()
         adjacencyCache = null
+        // A separate database, so this runs after the main one and outside its transaction. The
+        // main data is gone by now, so a failure here must not report the whole reset as failed.
+        try {
+            aiCacheDao.clearAll()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "AI cache not cleared: ${e.javaClass.simpleName}")
+        }
         Log.w(TAG, "Recommendation DB data cleared by user action")
     }
 

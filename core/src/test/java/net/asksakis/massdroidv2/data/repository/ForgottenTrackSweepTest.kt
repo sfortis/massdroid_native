@@ -20,6 +20,7 @@ class ForgottenTrackSweepTest {
         json = Json { ignoreUnknownKeys = true },
         appDatabase = mockk(relaxed = true),
         genreSpellings = mockk(relaxed = true),
+        aiCacheDao = mockk(relaxed = true),
     )
 
     @Test
