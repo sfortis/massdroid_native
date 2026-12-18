@@ -75,8 +75,9 @@ class MixLauncher @Inject constructor(
     /**
      * Builds a Smart Mix and plays it on [queueId]. Returns false when the press was ignored
      * because another mix is building; true when it started or its outcome is already published.
+     * With [request], what the listener asked to hear, the AI engine builds the mix to it.
      */
-    fun startSmartMix(queueId: String): Boolean = start(queueId, Mix.SmartMix)
+    fun startSmartMix(queueId: String, request: String? = null): Boolean = start(queueId, Mix.SmartMix, request)
 
     /**
      * Builds a radio for [genre] and plays it on [queueId]. Returns false when the press was
@@ -94,7 +95,7 @@ class MixLauncher @Inject constructor(
         return start(queueId, Mix.GenreRadio(genre))
     }
 
-    private fun start(queueId: String, mix: Mix): Boolean {
+    private fun start(queueId: String, mix: Mix, request: String? = null): Boolean {
         if (queueId.isBlank()) {
             Log.d(TAG, "$mix refused: no player")
             _outcomes.tryEmit(Outcome(mix, MixResult.NoPlayer))
@@ -115,7 +116,7 @@ class MixLauncher @Inject constructor(
                 lastRadioAtMs = now
             }
             // Created before it runs, so the job can tell whether it is still the current one.
-            val started = scope.launch(start = CoroutineStart.LAZY) { build(queueId, mix) }
+            val started = scope.launch(start = CoroutineStart.LAZY) { build(queueId, mix, request) }
             job = started
             _activity.value = mix
             started.start()
@@ -123,12 +124,12 @@ class MixLauncher @Inject constructor(
         return true
     }
 
-    private suspend fun build(queueId: String, mix: Mix) {
+    private suspend fun build(queueId: String, mix: Mix, request: String?) {
         val self = currentCoroutineContext()[Job]
         try {
             val context = feedStore.libraryContext()
             val result = when (mix) {
-                Mix.SmartMix -> mixOrchestrator.playSmartMix(queueId, context)
+                Mix.SmartMix -> mixOrchestrator.playSmartMix(queueId, context, request)
                 is Mix.GenreRadio -> mixOrchestrator.playGenreRadio(queueId, mix.genre, context)
             }
             Log.d(TAG, "$mix on $queueId -> $result")

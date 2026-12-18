@@ -1,6 +1,8 @@
 package net.asksakis.massdroidv2.di
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.room.Room
@@ -15,7 +17,9 @@ import net.asksakis.massdroidv2.data.ai.androidKeystoreAesKey
 import net.asksakis.massdroidv2.data.ai.deleteAndroidKeystoreKey
 import net.asksakis.massdroidv2.data.ai.db.AiCacheDao
 import net.asksakis.massdroidv2.data.ai.db.AiCacheDatabase
+import net.asksakis.massdroidv2.domain.recommendation.ai.AiTrackResolver
 import java.io.File
+import javax.inject.Named
 import javax.inject.Singleton
 
 /** Wiring of the AI Smart Mix storage. Nothing here is backed up; see the two providers. */
@@ -53,4 +57,14 @@ object AiModule {
 
     @Provides
     fun provideAiCacheDao(db: AiCacheDatabase): AiCacheDao = db.aiCacheDao()
+
+    /** The versionCode of the running app, or 0 when the platform does not answer. */
+    @Provides
+    @Named(AiTrackResolver.APP_VERSION_CODE)
+    fun provideAppVersionCode(@ApplicationContext context: Context): Long = try {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+    } catch (_: PackageManager.NameNotFoundException) {
+        0L
+    }
 }

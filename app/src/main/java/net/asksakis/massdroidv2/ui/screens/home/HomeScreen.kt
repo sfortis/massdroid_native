@@ -115,6 +115,19 @@ import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
 import net.asksakis.massdroidv2.ui.components.formatAlbumTypeYear
 import net.asksakis.massdroidv2.ui.components.EqualizerBars
 import net.asksakis.massdroidv2.ui.components.MediaArtwork
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import net.asksakis.massdroidv2.domain.recommendation.ai.MAX_MIX_REQUEST_CHARS
+import net.asksakis.massdroidv2.domain.recommendation.ai.cutWhole
+import net.asksakis.massdroidv2.domain.recommendation.ai.sanitizeMixRequest
 
 private val radioStartPhrases = listOf(
     "Tuning the airwaves...",
@@ -133,6 +146,9 @@ private val radioStartPhrases = listOf(
 
 /** One fixed line while the AI engine works: the rotating phrases describe what the classic engine does. */
 private const val AI_MIX_PHRASE = "The AI is choosing your tracks..."
+
+/** The line under the name of an AI mix that has just started. */
+private const val AI_MIX_STARTED_PHRASE = "Your AI mix is playing"
 
 private val smartMixPhrases = listOf(
     "Analyzing your taste...",
@@ -262,6 +278,10 @@ fun HomeScreen(
     val isBuildingSmartMix by viewModel.isBuildingSmartMix.collectAsStateWithLifecycle()
     val isAiBuildingSmartMix by viewModel.isAiBuildingSmartMix.collectAsStateWithLifecycle()
     val smartMixMessage by viewModel.smartMixMessage.collectAsStateWithLifecycle()
+    val canDescribeMix by viewModel.canDescribeMix.collectAsStateWithLifecycle()
+    val recentMixRequests by viewModel.recentMixRequests.collectAsStateWithLifecycle()
+    val startedMixName by viewModel.startedMixName.collectAsStateWithLifecycle()
+    var showDescribeMixDialog by rememberSaveable { mutableStateOf(false) }
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val connectionProbe by viewModel.connectionProbe.collectAsStateWithLifecycle()
     val pullToRefreshState = rememberPullToRefreshState()
@@ -279,6 +299,8 @@ fun HomeScreen(
                     message = smartMixMessage,
                     onMessageShown = { viewModel.clearSmartMixMessage() },
                     onClick = { guard { viewModel.makePlaylistForMe() } },
+                    // Only with the AI engine on: the classic engine cannot follow a description.
+                    onLongClick = if (canDescribeMix) ({ guard { showDescribeMixDialog = true } }) else null,
                     // Beside the centred player in landscape there is room for the icon
                     // only: the label, the margin and the camera cutout together need more
                     // than the space the player leaves, so the two used to touch.
@@ -403,10 +425,25 @@ fun HomeScreen(
             }
 
             // Smart mix overlay
-            if (isBuildingSmartMix) {
-                SmartMixOverlay(byAi = isAiBuildingSmartMix)
+            if (isBuildingSmartMix || startedMixName != null) {
+                SmartMixOverlay(
+                    byAi = isAiBuildingSmartMix,
+                    startedName = startedMixName.takeIf { !isBuildingSmartMix },
+                    onNameShown = viewModel::clearStartedMixName
+                )
             }
         }
+    }
+
+    if (showDescribeMixDialog) {
+        DescribeMixDialog(
+            recentRequests = recentMixRequests,
+            onDismiss = { showDescribeMixDialog = false },
+            onConfirm = { request ->
+                showDescribeMixDialog = false
+                viewModel.describeMix(request)
+            }
+        )
     }
 
     LaunchedEffect(showConnectionDialog) {
@@ -461,10 +498,53 @@ private fun SmartMixFab(
     message: String?,
     onMessageShown: () -> Unit,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
     compact: Boolean,
     modifier: Modifier = Modifier
 ) {
     val sparkleScale = remember { Animatable(1f) }
+    val idle = !isBusy && message.isNullOrBlank()
+
+    // The Material button takes a click only, so the long press is read from its interactions.
+    // A press held for the platform's long press time opens the dialog and marks the press, and
+    // the click that follows when the finger lifts is then dropped. A press that ends or is
+    // cancelled earlier (the finger left the button, a scroll took over) stops the wait, so it
+    // opens nothing. The mark is cleared by the click it drops, by a cancel (the dialog took
+    // over the press, so no click follows), or by the next press, not by the release, because
+    // the click of a press may arrive after its release. An accessibility click comes with no
+    // press, so it finds the mark cleared.
+    val interactions = remember { MutableInteractionSource() }
+    val longPressed = remember { mutableStateOf(false) }
+    val longPressMs = LocalViewConfiguration.current.longPressTimeoutMillis
+    val haptics = LocalHapticFeedback.current
+    val currentOnLongClick by rememberUpdatedState(onLongClick)
+    val currentIdle by rememberUpdatedState(idle)
+    LaunchedEffect(interactions) {
+        var waiting: Job? = null
+        interactions.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    longPressed.value = false
+                    waiting?.cancel()
+                    waiting = launch {
+                        delay(longPressMs)
+                        val open = currentOnLongClick
+                        if (open != null && currentIdle) {
+                            longPressed.value = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            open()
+                        }
+                    }
+                }
+                is PressInteraction.Release -> waiting?.cancel()
+                // A press the dialog took over ends with a cancel and no click, so its mark goes here.
+                is PressInteraction.Cancel -> {
+                    waiting?.cancel()
+                    longPressed.value = false
+                }
+            }
+        }
+    }
 
     // Keep the message visible in the FAB for a bit, then collapse back to "Smart Mix"
     // by asking the ViewModel to clear it. Calling onMessageShown BEFORE the delay would
@@ -503,7 +583,14 @@ private fun SmartMixFab(
     val expanded = !compact || displayMessage != null
 
     ExtendedFloatingActionButton(
-        onClick = { if (!isBusy && displayMessage == null) onClick() },
+        onClick = {
+            if (longPressed.value) {
+                longPressed.value = false
+            } else if (!isBusy && displayMessage == null) {
+                onClick()
+            }
+        },
+        interactionSource = interactions,
         // No animateContentSize here: it clips to the rectangular layout bounds,
         // which cuts the FAB's real elevation shadow at the rounded corners (ugly
         // in light mode). The label's AnimatedContent already animates the width
@@ -513,11 +600,18 @@ private fun SmartMixFab(
         // under a button that is nearly black, so it disappears. This one is drawn and
         // set by its own colour, and it lands on album art rather than on the background,
         // which is where a shadow has something to darken.
-        modifier = modifier.dropShadow(
-            shape = CircleShape,
-            color = FAB_SHADOW_COLOR,
-            blurRadius = FAB_SHADOW_BLUR
-        ),
+        modifier = modifier
+            .dropShadow(
+                shape = CircleShape,
+                color = FAB_SHADOW_COLOR,
+                blurRadius = FAB_SHADOW_BLUR
+            )
+            // The long press has no visible hint, so a screen reader gets it as an action.
+            .semantics {
+                if (onLongClick != null && idle) {
+                    customActions = listOf(CustomAccessibilityAction("Describe a mix") { onLongClick(); true })
+                }
+            },
         expanded = expanded,
         shape = CircleShape,
         containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
@@ -566,6 +660,67 @@ private fun SmartMixFab(
 }
 
 private const val SMART_MIX_MESSAGE_MS = 3_500L
+
+/**
+ * Asks what the listener wants to hear, for a described AI mix. The last requests that built a
+ * mix are offered below the field; a tap puts one into it.
+ */
+@Composable
+private fun DescribeMixDialog(
+    recentRequests: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var text by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Describe your mix") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = cutWhole(it, MAX_MIX_REQUEST_CHARS) },
+                    label = { Text("What do you want to hear?") },
+                    placeholder = { Text("Trip hop like Massive Attack and Tricky") },
+                    supportingText = { Text("${text.length} / $MAX_MIX_REQUEST_CHARS") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (recentRequests.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Recent",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    recentRequests.forEach { request ->
+                        Text(
+                            text = request,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { text = request }
+                                .padding(vertical = 8.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Your text is sent to the AI provider. The last five requests are kept on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            MdTextButton(onClick = { onConfirm(text) }, enabled = sanitizeMixRequest(text).isNotEmpty()) { Text("Create mix") }
+        },
+        dismissButton = { MdTextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
 
 /**
  * Connection indicator in the top bar.
@@ -878,8 +1033,13 @@ private fun RadioStartOverlay(genre: String) {
     }
 }
 
+/**
+ * The overlay of a Smart Mix that is being built. With [startedName], the name of an AI mix
+ * that has just started, it shows that name until the ViewModel clears it; a tap closes it at
+ * once through [onNameShown].
+ */
 @Composable
-private fun SmartMixOverlay(byAi: Boolean) {
+private fun SmartMixOverlay(byAi: Boolean, startedName: String? = null, onNameShown: () -> Unit = {}) {
     var phrase by remember { mutableStateOf(smartMixPhrases.random()) }
 
     LaunchedEffect(Unit) {
@@ -892,7 +1052,8 @@ private fun SmartMixOverlay(byAi: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)),
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+            .then(if (startedName != null) Modifier.clickable(onClick = onNameShown) else Modifier),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -906,7 +1067,7 @@ private fun SmartMixOverlay(byAi: Boolean) {
             )
             Spacer(modifier = Modifier.height(20.dp))
             Text(
-                text = if (byAi) "Creating AI Smart Mix" else "Creating Smart Mix",
+                text = startedName ?: if (byAi) "Creating AI Smart Mix" else "Creating Smart Mix",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
@@ -914,7 +1075,11 @@ private fun SmartMixOverlay(byAi: Boolean) {
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = if (byAi) AI_MIX_PHRASE else phrase,
+                text = when {
+                    startedName != null -> AI_MIX_STARTED_PHRASE
+                    byAi -> AI_MIX_PHRASE
+                    else -> phrase
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

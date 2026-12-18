@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.asksakis.massdroidv2.data.ai.AiMixSettings
 import net.asksakis.massdroidv2.data.ai.AiModel
 import net.asksakis.massdroidv2.data.ai.AiProviderPreset
+import net.asksakis.massdroidv2.data.ai.displayAiBaseUrl
 import net.asksakis.massdroidv2.data.ai.AiReasoningEffort
 import net.asksakis.massdroidv2.domain.model.QueueConfigOption
 import net.asksakis.massdroidv2.ui.components.MdTextButton
@@ -130,7 +131,7 @@ private fun ProviderRows(settings: AiMixSettings, viewModel: AiSmartMixViewModel
         SettingsRow(
             title = "Server address",
             icon = Icons.Default.Link,
-            supporting = settings.baseUrl.ifBlank { "Not set. For example http://192.168.1.10:11434/v1" },
+            supporting = settings.baseUrl.ifBlank { "Not set. For example http://192.168.1.10:11434/v1" }.let(::displayAiBaseUrl),
             onClick = { editingUrl = true },
         )
     }
@@ -311,8 +312,10 @@ private fun List<AiModel>.matching(query: String): List<AiModel> =
 private const val AI_MIX_DISCLOSURE =
     "Each mix sends this to the provider: artist names and track titles from your listening history " +
         "(titles of your local files included) and which of them you liked, the names of artists you blocked " +
-        "or marked Not for me, the themes and artists of your recent AI mixes, and the day and time. " +
-        "Your Music Assistant address and account are not sent. The key is stored encrypted on this device only."
+        "or marked Not for me, the themes, artists and tracks of your recent AI mixes, and the day and time. " +
+        "When you describe a mix, the text you type is sent as well. " +
+        "Your Music Assistant address and account are not sent. The key is stored encrypted on this device only. " +
+        "A local server with a plain http:// address is sent the same data unencrypted on that network."
 
 private fun AiTestState.summary(): String = when (this) {
     AiTestState.Idle -> "Sends one small request with the chosen model and effort"

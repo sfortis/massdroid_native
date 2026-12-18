@@ -15,14 +15,15 @@ data class AiModel(
 
 /**
  * Where and how to reach the provider. A plain class with its own [toString], so the API key
- * cannot reach a log line or an exception message through string formatting.
+ * and a user name or password inside the address cannot reach a log line or an exception
+ * message through string formatting.
  */
 class AiConnection(
     val preset: AiProviderPreset,
     val baseUrl: String,
     val apiKey: String?,
 ) {
-    override fun toString(): String = "AiConnection(preset=$preset, baseUrl=$baseUrl, hasKey=${!apiKey.isNullOrBlank()})"
+    override fun toString(): String = "AiConnection(preset=$preset, baseUrl=${displayAiBaseUrl(baseUrl)}, hasKey=${!apiKey.isNullOrBlank()})"
 }
 
 data class AiTextRequest(

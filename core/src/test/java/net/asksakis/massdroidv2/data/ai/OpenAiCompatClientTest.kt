@@ -304,4 +304,26 @@ class OpenAiCompatClientTest {
         assertFalse(exception.message.orEmpty().contains(key))
         assertFalse(exception.toString().contains(key))
     }
+
+    @Test
+    fun `an address with a user name or a password is refused, and is never printed with them`() {
+        for (url in listOf("https://user:secret@api.example/v1", "https://user@api.example/v1", "http://user:secret@192.168.1.10/v1")) {
+            val refused = resolveAiEndpoint(url, "chat/completions", hasKey = false)
+            assertEquals(url, AiEndpoint.Rejected(AiError.InvalidUrl), refused)
+        }
+        val printed = AiConnection(AiProviderPreset.CUSTOM, "https://user:secret@api.example/v1", "key").toString()
+        assertFalse(printed, printed.contains("secret") || printed.contains("user"))
+        assertTrue(printed, printed.contains("api.example"))
+    }
+
+    @Test
+    fun `an address with a credential is caught also when it is no URL`() {
+        assertTrue(hasAiUserInfo("user:secret@api.example/v1"))
+        assertTrue(hasAiUserInfo("https://user:secret@api.example/v1"))
+        assertFalse(hasAiUserInfo("https://api.example/v1/path@x"))
+        assertFalse(hasAiUserInfo("http://192.168.1.10:11434/v1"))
+        assertEquals(AiEndpoint.Rejected(AiError.InvalidUrl), resolveAiEndpoint("user:secret@api.example/v1", "chat/completions", hasKey = false))
+        val printed = AiConnection(AiProviderPreset.CUSTOM, "user:secret@api.example/v1", null).toString()
+        assertFalse(printed, printed.contains("secret"))
+    }
 }

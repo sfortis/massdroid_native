@@ -1549,13 +1549,14 @@ class PlayerRepositoryImpl @Inject constructor(
     override fun prepareQueueFilterMode(
         playerId: String,
         mode: PlayerRepository.QueueFilterMode,
-        delivered: List<Track>
+        delivered: List<Track>,
+        name: String?
     ): PlayerRepository.QueueFilterMode? {
         val queueId = effectiveQueueId(playerId) ?: playerId
         if (delivered.isEmpty()) {
             generatedQueueContent.remove(queueId)
         } else {
-            generatedQueueContent[queueId] = GeneratedQueueContent.of(delivered)
+            generatedQueueContent[queueId] = GeneratedQueueContent.of(delivered, name)
         }
         return queueFilterModeByQueue.put(queueId, mode)
     }
@@ -1564,6 +1565,12 @@ class PlayerRepositoryImpl @Inject constructor(
         val queueId = effectiveQueueId(playerId) ?: playerId
         val content = generatedQueueContent[queueId] ?: return false
         return queueFilterModeByQueue[queueId] == mode && content.playback != GeneratedQueuePlayback.LOST
+    }
+
+    override fun generatedQueue(playerId: String, mode: PlayerRepository.QueueFilterMode): PlayerRepository.GeneratedQueue? {
+        if (!isGeneratedQueue(playerId, mode)) return null
+        val content = generatedQueueContent[effectiveQueueId(playerId) ?: playerId] ?: return null
+        return PlayerRepository.GeneratedQueue(content.name, content.orderedUris)
     }
 
     /**
@@ -2865,11 +2872,16 @@ internal fun shouldRecordPlay(
  * ([trackIdentityKey]), for telling after a reconnect whether the queue still plays that list.
  */
 internal class GeneratedQueueContent(
-    private val uris: Set<String>,
+    /** Insertion ordered, so [orderedUris] is the order the tracks were put on the queue. */
+    private val uris: LinkedHashSet<String>,
     private val identityKeys: Set<String>,
     /** Whether the queue was seen playing this list. Read only by `isGeneratedQueue`. */
     val playback: GeneratedQueuePlayback = GeneratedQueuePlayback.UNCONFIRMED,
+    /** The title of the list, when it has one (an AI mix). */
+    val name: String? = null,
 ) {
+    /** The tracks in the order they were put on the queue. */
+    val orderedUris: List<String> get() = uris.toList()
 
     /** Whether the track with [uri] and [identityKey] is one of the list's tracks. */
     fun holds(uri: String, identityKey: String): Boolean =
@@ -2877,18 +2889,21 @@ internal class GeneratedQueueContent(
 
     /** The list with [tracks] added, for a list that grows while it plays. */
     fun plus(tracks: List<Track>): GeneratedQueueContent =
-        of(tracks).let { added -> GeneratedQueueContent(uris + added.uris, identityKeys + added.identityKeys, playback) }
+        of(tracks).let { added ->
+            GeneratedQueueContent(LinkedHashSet(uris).apply { addAll(added.uris) }, identityKeys + added.identityKeys, playback, name)
+        }
 
     fun with(playback: GeneratedQueuePlayback): GeneratedQueueContent =
-        if (playback == this.playback) this else GeneratedQueueContent(uris, identityKeys, playback)
+        if (playback == this.playback) this else GeneratedQueueContent(uris, identityKeys, playback, name)
 
     /** The list after one update of its queue, see [nextGeneratedPlayback]. */
     fun observed(hasItems: Boolean, currentItemHeld: Boolean?): GeneratedQueueContent =
         with(nextGeneratedPlayback(playback, hasItems, currentItemHeld))
 
     companion object {
-        fun of(tracks: List<Track>) = GeneratedQueueContent(
-            uris = tracks.mapNotNullTo(mutableSetOf()) { it.uri.takeIf(String::isNotBlank) },
+        fun of(tracks: List<Track>, name: String? = null) = GeneratedQueueContent(
+            name = name,
+            uris = tracks.mapNotNullTo(LinkedHashSet()) { it.uri.takeIf(String::isNotBlank) },
             identityKeys = tracks.mapNotNullTo(mutableSetOf()) { track ->
                 // The lead artist as the queue reports it: the first credited one. Cutting the
                 // joined names at a comma would split "Earth, Wind & Fire".

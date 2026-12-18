@@ -127,8 +127,8 @@ class AiMixOrchestrationTest {
 
     @Test
     fun `an AI mix that plays ends the call, and no classic mix is built`() = runTest {
-        aiRun(AiMixStart.Playing)
-        assertEquals(MixResult.AiStarted, orchestrator().playSmartMix("queue"))
+        aiRun(AiMixStart.Playing(null))
+        assertEquals(MixResult.AiStarted(), orchestrator().playSmartMix("queue"))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -154,10 +154,10 @@ class AiMixOrchestrationTest {
         testScheduler.runCurrent()
         assertFalse("the call waits for the answer of the replace", call.isCompleted)
         assertFalse(run.job.isCancelled)
-        started.complete(AiMixStart.Playing)
+        started.complete(AiMixStart.Playing(null))
         val result = call.await()
 
-        assertEquals(MixResult.AiStarted, result)
+        assertEquals(MixResult.AiStarted(), result)
     }
 
     @Test
@@ -227,7 +227,7 @@ class AiMixOrchestrationTest {
         call.cancel()
         testScheduler.runCurrent()
         assertFalse("the answer of the replace is awaited", call.isCompleted)
-        (run.start as CompletableDeferred<AiMixStart>).complete(AiMixStart.Playing)
+        (run.start as CompletableDeferred<AiMixStart>).complete(AiMixStart.Playing(null))
         call.join()
 
         assertTrue("the appends go on", run.job.isActive)
@@ -247,7 +247,7 @@ class AiMixOrchestrationTest {
         call.cancel()
         testScheduler.runCurrent()
         assertFalse("the answer of the replace is awaited", call.isCompleted)
-        (run.start as CompletableDeferred<AiMixStart>).complete(AiMixStart.Playing)
+        (run.start as CompletableDeferred<AiMixStart>).complete(AiMixStart.Playing(null))
         call.join()
 
         assertTrue("the appends go on", run.job.isActive)
@@ -257,10 +257,10 @@ class AiMixOrchestrationTest {
     @Test
     fun `a Genre Radio stops the appends of a running AI mix before it builds`() {
         val orchestrator = orchestrator()
-        val run = aiRun(AiMixStart.Playing)
+        val run = aiRun(AiMixStart.Playing(null))
         runBlocking {
             withTimeout(30_000) {
-                assertEquals(MixResult.AiStarted, orchestrator.playSmartMix("queue"))
+                assertEquals(MixResult.AiStarted(), orchestrator.playSmartMix("queue"))
                 assertTrue("the appends go on after the call", run.job.isActive)
 
                 orchestrator.playGenreRadio("queue", "ambient")
@@ -272,14 +272,118 @@ class AiMixOrchestrationTest {
     @Test
     fun `a second Smart Mix stops the appends of the first AI mix`() {
         val orchestrator = orchestrator()
-        val first = aiRun(AiMixStart.Playing)
+        val first = aiRun(AiMixStart.Playing(null))
         runBlocking {
             withTimeout(30_000) {
                 orchestrator.playSmartMix("queue")
-                aiRun(AiMixStart.Playing)
+                aiRun(AiMixStart.Playing(null))
                 orchestrator.playSmartMix("queue")
             }
         }
         assertTrue(first.job.isCancelled)
+    }
+
+    private val request = "trip hop like Massive Attack"
+
+    private fun noClassicMix() = coVerify(exactly = 0) { seedGenerator.buildSmartMix(any(), any(), any()) }
+
+    @Test
+    fun `a described mix reaches the AI engine with its request, and the name and the request are kept when it plays`() = runTest {
+        aiRun(AiMixStart.Playing("Night Drive"))
+        coEvery { aiSettings.addRecentRequest(any()) } returns Unit
+
+        val result = orchestrator().playSmartMix("queue", request = request)
+
+        assertEquals(MixResult.AiStarted("Night Drive"), result)
+        verify { delivery.launch(any(), "queue", match { it.described == request }) }
+        coVerify(exactly = 1) { aiSettings.addRecentRequest(request) }
+    }
+
+    @Test
+    fun `a mix without a request stores no request`() = runTest {
+        aiRun(AiMixStart.Playing("Night Drive"))
+
+        assertEquals(MixResult.AiStarted("Night Drive"), orchestrator().playSmartMix("queue"))
+
+        verify { delivery.launch(any(), "queue", match { it.described == null }) }
+        coVerify(exactly = 0) { aiSettings.addRecentRequest(any()) }
+    }
+
+    @Test
+    fun `a request that is not about music is declined, with no classic mix and nothing kept`() = runTest {
+        aiRun(AiMixStart.FellBack(AiMixFallBack.NOT_MUSIC))
+
+        assertEquals(MixResult.AiDeclined, orchestrator().playSmartMix("queue", request = "what is the capital of France"))
+
+        noClassicMix()
+        coVerify(exactly = 0) { aiSettings.addRecentRequest(any()) }
+    }
+
+    @Test
+    fun `a described mix that gave no mix is an error, never a classic mix`() = runTest {
+        val expected = mapOf(
+            AiMixFallBack.CALL_FAILED to "The AI mix could not be built. Try again.",
+            AiMixFallBack.REFUSED to "The AI mix could not be built. Try again.",
+            AiMixFallBack.NO_TRACKS to "Found too few tracks for this request.",
+            AiMixFallBack.TOO_FEW to "Found too few tracks for this request.",
+            AiMixFallBack.NOT_CONFIGURED to "The AI mix is not set up. Check the AI settings.",
+        )
+        for ((reason, message) in expected) {
+            aiRun(AiMixStart.FellBack(reason))
+            val result = orchestrator().playSmartMix("queue", request = request)
+            assertEquals("$reason", MixResult.Failed(message), result)
+        }
+        noClassicMix()
+        coVerify(exactly = 0) { aiSettings.addRecentRequest(any()) }
+    }
+
+    @Test
+    fun `a request that is empty once cleaned starts nothing`() = runTest {
+        val result = orchestrator().playSmartMix("queue", request = " \"\u201C\\ ")
+
+        assertEquals(MixResult.AiDeclined, result)
+        verify(exactly = 0) { delivery.launch(any(), any(), any()) }
+        noClassicMix()
+    }
+
+    @Test
+    fun `a described mix reaches the engine and the recent requests cleaned`() = runTest {
+        aiRun(AiMixStart.Playing(null))
+        coEvery { aiSettings.addRecentRequest(any()) } returns Unit
+
+        orchestrator().playSmartMix("queue", request = "  greek\ndisco \"80s\"  ")
+
+        verify { delivery.launch(any(), any(), match { it.described == "greek disco 80s" }) }
+        coVerify { aiSettings.addRecentRequest("greek disco 80s") }
+    }
+
+    @Test
+    fun `a described mix with the engine off is an error, and neither engine runs`() = runTest {
+        val result = orchestrator(aiOn = false).playSmartMix("queue", request = request)
+
+        assertEquals(MixResult.Failed("The AI mix is not set up. Check the AI settings."), result)
+        verify(exactly = 0) { delivery.launch(any(), any(), any()) }
+        noClassicMix()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a described mix that does not start in time is given up with a timeout, and no classic mix is built`() = runTest {
+        val run = aiRun()
+
+        val result = orchestrator().playSmartMix("queue", request = request)
+
+        assertEquals(MixResult.StartTimeout, result)
+        assertEquals("the longer wait of a described mix", MixPlaybackOrchestrator.DESCRIBED_MIX_START_TIMEOUT_MS, testScheduler.currentTime)
+        assertTrue("the run was stopped", run.job.isCancelled)
+        noClassicMix()
+    }
+
+    @Test
+    fun `a request that cannot be stored does not fail the mix`() = runTest {
+        aiRun(AiMixStart.Playing(null))
+        coEvery { aiSettings.addRecentRequest(any()) } throws java.io.IOException("disk")
+
+        assertEquals(MixResult.AiStarted(null), orchestrator().playSmartMix("queue", request = request))
     }
 }

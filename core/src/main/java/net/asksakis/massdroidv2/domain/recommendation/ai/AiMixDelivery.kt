@@ -47,8 +47,11 @@ class AiMixSession {
 
 /** How the start of an AI mix ended. */
 sealed interface AiMixStart {
-    /** The queue was replaced with the first tracks and plays them. More tracks may follow. */
-    data object Playing : AiMixStart
+    /**
+     * The queue was replaced with the first tracks and plays them. More tracks may follow.
+     * [name] is the title the model gave the set, when it gave one.
+     */
+    data class Playing(val name: String?) : AiMixStart
 
     /** No AI mix: the queue was not touched, and the classic engine should build the mix. */
     data class FellBack(val reason: AiMixFallBack) : AiMixStart
@@ -57,7 +60,22 @@ sealed interface AiMixStart {
     data class Failed(val cause: Exception) : AiMixStart
 }
 
-enum class AiMixFallBack { NOT_CONFIGURED, NOT_ENOUGH_MATERIAL, CALL_FAILED, NO_TRACKS, REFUSED, STOPPED }
+enum class AiMixFallBack {
+    NOT_CONFIGURED,
+    NOT_ENOUGH_MATERIAL,
+    CALL_FAILED,
+    NO_TRACKS,
+
+    /** The answer ended with fewer tracks than the start needs ([AiMixGenerator.START_TRACKS]). */
+    TOO_FEW,
+
+    /** The server refused every track of the start. */
+    REFUSED,
+
+    /** The model answered that the request of a described mix does not describe music. */
+    NOT_MUSIC,
+    STOPPED,
+}
 
 /**
  * One AI mix being delivered. [job] runs until the last track is appended. [start] completes
@@ -119,7 +137,7 @@ class AiMixDelivery @Inject constructor(
         val start = CompletableDeferred<AiMixStart>()
         val session = AiMixSession()
         val phase = AtomicReference(StartPhase.WAITING)
-        val target = Target(queueId, session, start, phase)
+        val target = Target(queueId, session, start, phase, described = request.described != null)
         val job = scope.launch {
             try {
                 deliver(request, target)
@@ -148,11 +166,14 @@ class AiMixDelivery @Inject constructor(
         val session: AiMixSession,
         val start: CompletableDeferred<AiMixStart>,
         val phase: AtomicReference<StartPhase>,
+        /** True for a mix the listener described. */
+        val described: Boolean,
     ) {
         var call: AiMixEvent.Call? = null
 
         /** When the model request began. The time from here to the end of [deliver] is the call time. */
         var callStartedNs: Long? = null
+        var name: String? = null
         var theme: String? = null
 
         /** True once the replace was handed to the server. */
@@ -174,9 +195,16 @@ class AiMixDelivery @Inject constructor(
                     target.callStartedNs = System.nanoTime()
                     true
                 }
-                is AiMixEvent.Theme -> {
-                    target.theme = event.text
+                is AiMixEvent.Header -> {
+                    target.name = event.name
+                    target.theme = event.theme
                     true
+                }
+                AiMixEvent.Declined -> {
+                    // Reported before anything is sent. The session is empty, so no log is written.
+                    Log.d(TAG, "AI mix not built: the request does not describe music")
+                    target.start.complete(AiMixStart.FellBack(AiMixFallBack.NOT_MUSIC))
+                    false
                 }
                 is AiMixEvent.TrackReady -> when {
                     // Asked immediately before the append. See the class comment for what can still slip through.
@@ -192,14 +220,12 @@ class AiMixDelivery @Inject constructor(
                     }
                 }
                 is AiMixEvent.Finished -> {
-                    // An answer that ended early starts with what it has. With no track at all there is no mix.
-                    when {
-                        target.start.isCompleted -> Unit
-                        first.isEmpty() -> {
-                            Log.d(TAG, "AI mix not built: no track of the answer was found or allowed")
-                            target.start.complete(AiMixStart.FellBack(AiMixFallBack.NO_TRACKS))
-                        }
-                        else -> begin(target, first)
+                    // An answer that ends before the start, broken off or complete, gave too
+                    // little for a mix. Nothing was sent, so the queue is untouched.
+                    if (!target.start.isCompleted) {
+                        Log.d(TAG, "AI mix not built: ${first.size} tracks of the answer were found and allowed")
+                        val reason = if (first.isEmpty()) AiMixFallBack.NO_TRACKS else AiMixFallBack.TOO_FEW
+                        target.start.complete(AiMixStart.FellBack(reason))
                     }
                     false
                 }
@@ -234,7 +260,7 @@ class AiMixDelivery @Inject constructor(
     private suspend fun sendStart(target: Target, tracks: List<Track>): Boolean {
         val queueId = target.queueId
         val start = target.start
-        val previous = playerRepository.prepareQueueFilterMode(queueId, QueueFilterMode.AI_GENERATED, tracks)
+        val previous = playerRepository.prepareQueueFilterMode(queueId, QueueFilterMode.AI_GENERATED, tracks, target.name)
         target.sent = true
         val accepted = try {
             replaceQueue(queueId, tracks)
@@ -254,10 +280,12 @@ class AiMixDelivery @Inject constructor(
             start.complete(AiMixStart.FellBack(AiMixFallBack.REFUSED))
             return false
         }
+        // The list kept with the queue holds only what the server took, so saving the mix does not send refused tracks.
+        if (accepted.size < tracks.size) playerRepository.prepareQueueFilterMode(queueId, QueueFilterMode.AI_GENERATED, accepted, target.name)
         playerRepository.commitQueueFilterMode(queueId)
         target.session.add(accepted)
         Log.d(TAG, "AI mix started with ${accepted.size} tracks")
-        start.complete(AiMixStart.Playing)
+        start.complete(AiMixStart.Playing(target.name))
         return true
     }
 
@@ -325,7 +353,7 @@ class AiMixDelivery @Inject constructor(
         val tracks = target.session.tracks
         Log.d(TAG, "AI mix ended: ${tracks.size} tracks on the queue, model call $callMs ms")
         if (tracks.isEmpty()) return
-        generator.logMix(AiMixLog(call.serverId, call.model, target.theme, tracks, callMs, nowMs))
+        generator.logMix(AiMixLog(call.serverId, call.model, target.name, target.theme, tracks, callMs, nowMs, target.described))
     }
 
     private fun AiMixUnavailable.toFallBack() = when (this) {

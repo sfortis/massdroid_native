@@ -28,11 +28,16 @@ internal sealed interface PickKind {
  * Two rules of the classic engine are not applied here, by decision for this version: the
  * artist cooldown across mixes, and keeping the artists of the prompt's sample tracks out of the
  * discovery part. The track cooldown and every exclusion are applied.
+ *
+ * In a [described] mix the listener's request decides what fits, so the two rules about the
+ * sample are off: a sample track is taken when the model returns it, whatever its source, and
+ * [ownCount] is not applied. Every other rule is the same.
  */
 internal class AiMixSelection(
     material: List<MaterialTrack>,
     private val ownCount: Int,
     private val recency: SeedTrackMixGenerator.Recency,
+    private val described: Boolean = false,
 ) {
     private val materialByKey: Map<String, MaterialTrack> =
         material.associateBy { trackIdentityKey(it.artist, it.title) }.filterKeys { it.isNotBlank() }
@@ -49,6 +54,7 @@ internal class AiMixSelection(
     fun kindOf(artist: String, title: String): PickKind {
         val own = materialByKey[trackIdentityKey(artist, title)]
         return when {
+            own != null && described -> if (own.uri != null) PickKind.Own(own) else PickKind.Unknown
             own != null -> if (own.reusable && own.uri != null) PickKind.Own(own) else PickKind.Rejected
             recency.blockedArtists.blocksArtist(null, artist) -> PickKind.Rejected
             isExcludedRecording(artist, title) -> PickKind.Rejected
@@ -59,8 +65,8 @@ internal class AiMixSelection(
     /** Whether [track] joins the mix. Call it once per track, in the model's order. */
     fun accept(track: Track, own: Boolean): Boolean {
         val sample = materialByUri[track.uri]
-        if (sample != null && !sample.reusable) return false
-        val isOwn = own || sample != null
+        if (!described && sample != null && !sample.reusable) return false
+        val isOwn = !described && (own || sample != null)
         val artist = trackFirstArtistName(track)
         val artistKey = normalizeArtistKey(artist)
         val trackKey = trackIdentityKey(artist, track.name)

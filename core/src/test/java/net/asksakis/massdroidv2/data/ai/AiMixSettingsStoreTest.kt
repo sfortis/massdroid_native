@@ -363,4 +363,31 @@ class AiMixSettingsStoreTest {
         assertEquals("another-model", store.settings.first().modelId)
         assertFalse(store.settings.first().enabled)
     }
+
+    @Test
+    fun `recent requests are kept newest first, each once, at most five, and do not turn the engine off`() = runBlocking {
+        val store = store()
+        store.setEnabled(true)
+        for (i in 1..6) store.addRecentRequest("request $i")
+        store.addRecentRequest("  REQUEST 3 ")
+        store.addRecentRequest("   ")
+
+        assertEquals(listOf("REQUEST 3", "request 6", "request 5", "request 4", "request 2"), store.recentRequests.first())
+        assertTrue("the requests are not part of the connection", store.settings.first().enabled)
+
+        store.clearRecentRequests()
+        assertEquals(emptyList<String>(), store.recentRequests.first())
+        assertTrue(store.settings.first().enabled)
+    }
+
+    @Test
+    fun `an address with a user name or a password is not stored`() = runBlocking {
+        val store = store()
+        assertTrue(store.setBaseUrl("https://one.example/v1"))
+
+        assertEquals(false, store.setBaseUrl("https://user:secret@two.example/v1"))
+        assertEquals(false, store.setBaseUrl("https://user@two.example/v1"))
+
+        assertEquals("https://one.example/v1", store.settings.first().baseUrl)
+    }
 }

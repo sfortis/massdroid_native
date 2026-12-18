@@ -22,10 +22,13 @@ import net.asksakis.massdroidv2.domain.model.acceptsManualTracks
 import net.asksakis.massdroidv2.domain.player.QueueTransfer
 import net.asksakis.massdroidv2.domain.player.QueueTransferOutcome
 import net.asksakis.massdroidv2.domain.player.userMessage
+import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixPlaylistSaver
+import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixSaveResult
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
+import java.time.LocalDate
 import javax.inject.Inject
 
 private const val TAG = "QueueVM"
@@ -36,6 +39,7 @@ class QueueViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
     private val playerRepository: PlayerRepository,
     private val settingsRepository: SettingsRepository,
+    private val aiMixPlaylistSaver: AiMixPlaylistSaver,
     smartListeningRepository: SmartListeningRepository
 ) : ViewModel() {
 
@@ -99,6 +103,19 @@ class QueueViewModel @Inject constructor(
         .map { it?.source }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /**
+     * The AI mix the queue plays, or null. It is read again on every update of the queue, and
+     * the repository answers null as soon as the queue is no longer that mix, so the name in the
+     * header and the save of the mix end with the mix.
+     */
+    val aiMix: StateFlow<PlayerRepository.GeneratedQueue?> = playerRepository.queueState
+        .map { state -> state?.queueId?.let(::aiMixOn) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private fun aiMixOn(queueId: String) =
+        playerRepository.generatedQueue(queueId, PlayerRepository.QueueFilterMode.AI_GENERATED)
 
     val players: StateFlow<List<Player>> = playerRepository.players
     val sendspinClientId = settingsRepository.sendspinClientId
@@ -516,13 +533,18 @@ class QueueViewModel @Inject constructor(
     private val _playlists = MutableStateFlow<List<net.asksakis.massdroidv2.domain.model.Playlist>>(emptyList())
     val playlists: StateFlow<List<net.asksakis.massdroidv2.domain.model.Playlist>> = _playlists.asStateFlow()
 
+    /**
+     * Adds the queue's tracks to [playlist]. While the queue is an AI mix, only the mix's own
+     * tracks are added, as for a new playlist ([saveQueueToNewPlaylist]).
+     */
     fun saveQueueToPlaylist(playlist: net.asksakis.massdroidv2.domain.model.Playlist) {
-        if (_queueItems.value.isEmpty() && !_hasMore.value) return
+        val mixUris = queueId?.let(::aiMixOn)?.trackUris
+        if (mixUris == null && _queueItems.value.isEmpty() && !_hasMore.value) return
         viewModelScope.launch {
             var added = 0
             try {
-                fetchAllRemainingPages()
-                val trackUris = _queueItems.value.mapNotNull { it.track?.uri }.distinct()
+                if (mixUris == null) fetchAllRemainingPages()
+                val trackUris = mixUris?.distinct() ?: _queueItems.value.mapNotNull { it.track?.uri }.distinct()
                 if (trackUris.isEmpty()) return@launch
                 // Get existing tracks to avoid duplicates
                 val existing = try {
@@ -540,7 +562,7 @@ class QueueViewModel @Inject constructor(
                 _error.tryEmit(msg)
             } catch (e: Exception) {
                 Log.w(TAG, "saveQueueToPlaylist failed: ${e.message}")
-                val trackCount = _queueItems.value.mapNotNull { it.track?.uri }.distinct().size
+                val trackCount = mixUris?.distinct()?.size ?: _queueItems.value.mapNotNull { it.track?.uri }.distinct().size
                 _error.tryEmit(
                     if (added > 0) {
                         "Added $added of $trackCount tracks to ${playlist.name}, then failed"
@@ -552,8 +574,18 @@ class QueueViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Saves the queue as a new playlist. While the queue is an AI mix, the mix is saved: its own
+     * tracks in queue order, without what Don't Stop the Music or the listener added after it.
+     */
     fun saveQueueToNewPlaylist(name: String) {
         val id = queueId ?: return
+        val mix = aiMixOn(id)
+        if (mix != null) {
+            // The saver refuses a second save while one runs, also from a new screen.
+            viewModelScope.launch { _error.tryEmit(aiMixPlaylistSaver.save(name, mix.trackUris, LocalDate.now()).userMessage()) }
+            return
+        }
         if (_queueItems.value.isEmpty()) return
         viewModelScope.launch {
             try {
@@ -567,7 +599,22 @@ class QueueViewModel @Inject constructor(
     }
 
     fun suggestedPlaylistName(): String {
+        queueId?.let(::aiMixOn)?.name?.let { return it }
         val trackName = playerRepository.queueState.value?.currentItem?.track?.name
         return if (trackName != null) "$trackName's Playlist" else "My Queue"
     }
+}
+
+private fun AiMixSaveResult.userMessage(): String = when (this) {
+    is AiMixSaveResult.Saved -> when {
+        !confirmed -> "Saved '$name'. The server did not confirm every track, so some may be missing."
+        saved == total -> "Saved '$name' with $saved tracks"
+        else -> "Saved '$name' with $saved of $total tracks"
+    }
+    is AiMixSaveResult.NothingSaved ->
+        if (emptyPlaylistLeft) "No track could be saved. The empty playlist '$name' was left on the server."
+        else "No track of the mix could be saved"
+    AiMixSaveResult.NotCreated -> "Couldn't save the mix as a playlist"
+    AiMixSaveResult.NoAnswer -> "No answer from the server. The playlist may have been created."
+    AiMixSaveResult.Busy -> "The mix is already being saved"
 }

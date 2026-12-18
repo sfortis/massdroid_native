@@ -58,7 +58,7 @@ class AiMixDeliveryTest {
     @Before
     fun setUp() {
         coEvery { music.playMedia(any(), any<List<String>>(), any(), any(), any(), any()) } returns Unit
-        every { players.prepareQueueFilterMode(any(), any(), any()) } returns QueueFilterMode.NORMAL
+        every { players.prepareQueueFilterMode(any(), any(), any(), any()) } returns QueueFilterMode.NORMAL
         every { players.isGeneratedQueue(any(), any()) } returns true
         coEvery { generator.logMix(any()) } returns Unit
     }
@@ -94,13 +94,13 @@ class AiMixDeliveryTest {
 
     @Test
     fun `playback starts with the first three tracks and the rest are appended in order`() {
-        answer(flowOf(call, AiMixEvent.Theme("dusk"), *ready(0, 1, 2, 3, 4).toTypedArray(), AiMixEvent.Finished(5, true)))
+        answer(flowOf(call, AiMixEvent.Header("dusk", "dusk"), *ready(0, 1, 2, 3, 4).toTypedArray(), AiMixEvent.Finished(5, true)))
 
         val (run, start) = finished()
 
-        assertEquals(AiMixStart.Playing, start)
+        assertEquals(AiMixStart.Playing("dusk"), start)
         coVerifyOrder {
-            players.prepareQueueFilterMode("queue", QueueFilterMode.AI_GENERATED, tracks.take(3))
+            players.prepareQueueFilterMode("queue", QueueFilterMode.AI_GENERATED, tracks.take(3), "dusk")
             music.playMedia("queue", uris(0, 1, 2), "replace", any(), true, any())
             players.commitQueueFilterMode("queue")
             music.playMedia("queue", uris(3), "add", any(), true, any())
@@ -116,12 +116,15 @@ class AiMixDeliveryTest {
     }
 
     @Test
-    fun `an answer that ends with fewer than three tracks starts with what it has`() {
-        answer(flowOf(*ready(0, 1).toTypedArray(), AiMixEvent.Finished(2, false)))
-        val (run, start) = finished()
-        assertEquals(AiMixStart.Playing, start)
-        replaced(uris(0, 1))
-        assertEquals(tracks.take(2), run.session.tracks)
+    fun `an answer that ends with fewer than three tracks falls back and leaves the queue alone`() {
+        for (complete in listOf(true, false)) {
+            answer(flowOf(*ready(0, 1).toTypedArray(), AiMixEvent.Finished(2, complete)))
+            val (run, start) = finished()
+            assertEquals(AiMixStart.FellBack(AiMixFallBack.TOO_FEW), start)
+            assertTrue(run.session.tracks.isEmpty())
+        }
+        coVerify(exactly = 0) { music.playMedia(any(), any<List<String>>(), any(), any(), any(), any()) }
+        verify(exactly = 0) { players.prepareQueueFilterMode(any(), any(), any(), any()) }
     }
 
     @Test
@@ -130,7 +133,7 @@ class AiMixDeliveryTest {
         assertEquals(AiMixStart.FellBack(AiMixFallBack.NO_TRACKS), finished().second)
         coVerify(exactly = 0) { generator.logMix(any()) }
         coVerify(exactly = 0) { music.playMedia(any(), any<List<String>>(), any(), any(), any(), any()) }
-        verify(exactly = 0) { players.prepareQueueFilterMode(any(), any(), any()) }
+        verify(exactly = 0) { players.prepareQueueFilterMode(any(), any(), any(), any()) }
     }
 
     @Test
@@ -163,11 +166,13 @@ class AiMixDeliveryTest {
 
         val (run, start) = finished()
 
-        assertEquals(AiMixStart.Playing, start)
+        assertEquals(AiMixStart.Playing(null), start)
         // The first track the server takes replaces the queue, the next one is added to it.
         coVerify(exactly = 1) { music.playMedia("queue", uris(1), "replace", any(), true, any()) }
         appended(tracks[2].uri)
         assertEquals(listOf(tracks[1], tracks[2]), run.session.tracks)
+        // The list kept with the queue, which "Save mix" sends, holds only the tracks the server took.
+        verify { players.prepareQueueFilterMode("queue", QueueFilterMode.AI_GENERATED, listOf(tracks[1], tracks[2]), any()) }
     }
 
     @Test
@@ -217,7 +222,7 @@ class AiMixDeliveryTest {
 
         val (run, start) = finished()
 
-        assertEquals(AiMixStart.Playing, start)
+        assertEquals(AiMixStart.Playing(null), start)
         appended(tracks[3].uri)
         appended(tracks[4].uri, times = 0)
         assertEquals(tracks.take(4), run.session.tracks)
@@ -267,7 +272,7 @@ class AiMixDeliveryTest {
         }
         answer(flow { (listOf(call) + ready(0, 1, 2, 3, 4, 5, 6)).forEach { emit(it) } })
         val run = run()
-        assertEquals(AiMixStart.Playing, withTimeout(10_000) { run.start.await() })
+        assertEquals(AiMixStart.Playing(null), withTimeout(10_000) { run.start.await() })
         withTimeout(10_000) { inAppend.await() }
 
         // What a new Smart Mix or Genre Radio does before it touches the queue.
@@ -331,7 +336,7 @@ class AiMixDeliveryTest {
         withTimeout(10_000) { run.job.join() }
 
         coVerify(exactly = 0) { music.playMedia(any(), any<List<String>>(), any(), any(), any(), any()) }
-        verify(exactly = 0) { players.prepareQueueFilterMode(any(), any(), any()) }
+        verify(exactly = 0) { players.prepareQueueFilterMode(any(), any(), any(), any()) }
     }
 
     /**
@@ -367,7 +372,7 @@ class AiMixDeliveryTest {
         assertEquals(AiMixStart.FellBack(AiMixFallBack.STOPPED), withTimeout(10_000) { stopped.await() })
         withTimeout(10_000) { run.job.join() }
         coVerify(exactly = 0) { music.playMedia(any(), any<List<String>>(), any(), any(), any(), any()) }
-        verify(exactly = 0) { players.prepareQueueFilterMode(any(), any(), any()) }
+        verify(exactly = 0) { players.prepareQueueFilterMode(any(), any(), any(), any()) }
     }
 
     @Test
@@ -388,7 +393,7 @@ class AiMixDeliveryTest {
         assertFalse("the answer of the replace is awaited", stopped.isCompleted)
         answered.complete(Unit)
 
-        assertEquals(AiMixStart.Playing, withTimeout(10_000) { stopped.await() })
+        assertEquals(AiMixStart.Playing(null), withTimeout(10_000) { stopped.await() })
         withTimeout(10_000) { run.job.join() }
         verify(exactly = 1) { players.commitQueueFilterMode("queue") }
         verify(exactly = 0) { players.revertQueueFilterMode(any(), any()) }
@@ -412,7 +417,7 @@ class AiMixDeliveryTest {
         answered.complete(Unit)
         withTimeout(10_000) { run.job.join() }
 
-        assertEquals(AiMixStart.Playing, run.start.await())
+        assertEquals(AiMixStart.Playing(null), run.start.await())
         verify(exactly = 1) { players.commitQueueFilterMode("queue") }
         verify(exactly = 0) { players.revertQueueFilterMode(any(), any()) }
         assertEquals(tracks.take(3), run.session.tracks)
@@ -427,5 +432,37 @@ class AiMixDeliveryTest {
         val session = AiMixSession()
         assertTrue(session.settle())
         assertFalse(session.settle())
+    }
+
+    @Test
+    fun `a declined request is its own outcome, and nothing is sent or recorded`() {
+        answer(flowOf(call, AiMixEvent.Declined))
+
+        val (run, start) = finished()
+
+        assertEquals(AiMixStart.FellBack(AiMixFallBack.NOT_MUSIC), start)
+        assertTrue(run.session.tracks.isEmpty())
+        coVerify(exactly = 0) { generator.logMix(any()) }
+        coVerify(exactly = 0) { music.playMedia(any(), any<List<String>>(), any(), any(), any(), any()) }
+        verify(exactly = 0) { players.prepareQueueFilterMode(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `the name goes to the queue, to the start and to the log`() {
+        answer(flowOf(call, AiMixEvent.Header("Night Drive", "late night synths"), *ready(0, 1, 2).toTypedArray(), AiMixEvent.Finished(3, true)))
+
+        val (_, start) = finished()
+
+        assertEquals(AiMixStart.Playing("Night Drive"), start)
+        verify { players.prepareQueueFilterMode("queue", QueueFilterMode.AI_GENERATED, tracks.take(3), "Night Drive") }
+        coVerify { generator.logMix(match { it.name == "Night Drive" && it.theme == "late night synths" }) }
+    }
+
+    @Test
+    fun `a mix whose answer named no set starts without a name`() {
+        answer(flowOf(call, *ready(0, 1, 2).toTypedArray(), AiMixEvent.Finished(3, true)))
+
+        assertEquals(AiMixStart.Playing(null), finished().second)
+        verify { players.prepareQueueFilterMode("queue", QueueFilterMode.AI_GENERATED, tracks.take(3), null) }
     }
 }

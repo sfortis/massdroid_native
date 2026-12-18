@@ -74,7 +74,10 @@ class AiSmartMixViewModel @Inject constructor(
 
     fun setPreset(preset: AiProviderPreset) = change { store.setPreset(preset) }
 
-    fun setBaseUrl(baseUrl: String) = change { store.setBaseUrl(baseUrl) }
+    /** Stores the address. One with a user name or a password in it is refused, and the test row says why. */
+    fun setBaseUrl(baseUrl: String) = change {
+        if (!store.setBaseUrl(baseUrl)) _test.value = AiTestState.Failed(URL_WITH_CREDENTIALS)
+    }
 
     fun setModel(modelId: String) = change(forgetModels = false) { store.setModelId(modelId) }
 
@@ -153,6 +156,8 @@ class AiSmartMixViewModel @Inject constructor(
 
     private companion object {
         const val STOP_TIMEOUT_MS = 5_000L
+        const val URL_WITH_CREDENTIALS =
+            "The address must not hold a user name or a password. Put the key in the API key field."
     }
 }
 

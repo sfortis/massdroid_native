@@ -761,13 +761,17 @@ class MusicRepositoryImpl @Inject constructor(
         )
     }
 
-    override suspend fun addTrackToPlaylist(playlist: Playlist, trackUri: String) {
+    override suspend fun addTrackToPlaylist(playlist: Playlist, trackUri: String) =
+        addTracksToPlaylist(playlist, listOf(trackUri))
+
+    override suspend fun addTracksToPlaylist(playlist: Playlist, trackUris: List<String>) {
+        if (trackUris.isEmpty()) return
         val dbPlaylistId = resolvePlaylistDbId(playlist)
         wsClient.sendCommand(
             MaCommands.Music.PLAYLISTS_ADD_TRACKS,
             AddPlaylistTracksArgs(
                 dbPlaylistId = dbPlaylistId,
-                uris = listOf(trackUri)
+                uris = trackUris
             )
         )
     }
@@ -1419,6 +1423,7 @@ class MusicRepositoryImpl @Inject constructor(
             chapters = toChapters(),
             authors = authors ?: emptyList(),
             narrators = narrators ?: emptyList(),
+            version = version?.trim()?.takeIf { it.isNotEmpty() },
             // Resolved here, not at the call site, so nothing downstream has to remember
             // that the server falls back to the plain name when it has no sort name.
             // No provider can serve it. The server leaves these out of a queue it builds

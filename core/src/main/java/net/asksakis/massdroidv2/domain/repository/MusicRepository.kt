@@ -214,6 +214,9 @@ interface MusicRepository {
     )
     suspend fun createPlaylist(name: String): Playlist
     suspend fun addTrackToPlaylist(playlist: Playlist, trackUri: String)
+
+    /** Adds [trackUris] to the end of [playlist] in one call, in the given order. */
+    suspend fun addTracksToPlaylist(playlist: Playlist, trackUris: List<String>)
     suspend fun removeTrackFromPlaylist(playlist: Playlist, position: Int)
     suspend fun shuffleQueue(queueId: String, enabled: Boolean)
     suspend fun repeatQueue(queueId: String, mode: RepeatMode)

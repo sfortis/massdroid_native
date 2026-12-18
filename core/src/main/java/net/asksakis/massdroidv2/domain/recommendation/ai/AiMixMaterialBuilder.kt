@@ -64,10 +64,14 @@ class AiMixMaterialBuilder @Inject constructor(
         val sampleArtists = tracks.mapTo(HashSet()) { normalizeArtistKey(it.artist) }
         val notForMe = playHistoryRepository.getRecentlyDislikedArtistNames(MATERIAL_MAX_DISLIKED)
             .filter { normalizeArtistKey(it) !in sampleArtists }
-        val recent = serverId?.takeIf { it.isNotBlank() }
-            ?.let { aiCacheDao.recentMixes(it, MATERIAL_RECENT_MIXES) }
+        // Described mixes are read on top of the plain ones, so a few of them in a row do not
+        // empty the list of directions a plain mix avoids. They count only among the newest.
+        val rows = serverId?.takeIf { it.isNotBlank() }
+            ?.let { aiCacheDao.recentMixes(it, MATERIAL_RECENT_MIXES * 2) }
             .orEmpty()
-            .map { RecentAiMix(theme = it.theme, artists = it.artists) }
+        var plain = 0
+        val recent = rows.filterIndexed { index, row -> if (row.described) index < MATERIAL_RECENT_MIXES else plain++ < MATERIAL_RECENT_MIXES }
+            .map { RecentAiMix(theme = it.theme, artists = it.artists, tracks = it.tracks, described = it.described) }
 
         return AiMixMaterial(
             tracks = tracks,

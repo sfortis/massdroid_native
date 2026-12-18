@@ -85,7 +85,7 @@ class AiMixGeneratorTest {
         val events = events()
 
         assertEquals(AiMixEvent.Call("s1", "model-x"), events.first())
-        assertEquals(AiMixEvent.Theme("late night synths"), events[1])
+        assertEquals(AiMixEvent.Header("late night synths", "late night synths"), events[1])
         assertEquals(listOf("Song of A", "Song of B", "Song of C"), events.titles())
         assertEquals(AiMixEvent.Finished(delivered = 3, complete = true), events.last())
         // The log is written by whoever puts the tracks on a queue, with what the queue took.
@@ -93,7 +93,7 @@ class AiMixGeneratorTest {
     }
 
     private fun mixLog(serverId: String? = "s1", tracks: List<String> = listOf("A", "B", "A")) =
-        AiMixLog(serverId, "model-x", "late night synths", tracks.map { mixTrack(it, "Song of $it", uri = "u/$it") }, 4_200L, now)
+        AiMixLog(serverId, "model-x", "Night Drive", "late night synths", tracks.map { mixTrack(it, "Song of $it", uri = "u/$it") }, 4_200L, now)
 
     @Test
     fun `a mix put on a queue is logged with its tracks, and expired search results are removed`() {
@@ -248,10 +248,20 @@ class AiMixGeneratorTest {
     }
 
     @Test
+    fun `a described mix is built with too little material, and with none`() {
+        coEvery { music.getTracks(limit = 50, orderBy = "random", favoriteOnly = true) } returns emptyList()
+        for (tracks in listOf(material.tracks.take(3), emptyList())) {
+            coEvery { materialBuilder.build(any(), any(), any(), any()) } returns material.copy(tracks = tracks)
+            answer(flowOf(pick("A")))
+            assertEquals(listOf("Song of A"), describedEvents().titles())
+        }
+    }
+
+    @Test
     fun `a theme stated after the first tracks is still given out, once`() {
         answer(flowOf(pick("A"), """{"theme": "late"}""", pick("B"), """{"theme": "second"}"""))
         val events = events()
-        assertEquals(listOf(AiMixEvent.Theme("late")), events.filterIsInstance<AiMixEvent.Theme>())
+        assertEquals(listOf(AiMixEvent.Header("late", "late")), events.filterIsInstance<AiMixEvent.Header>())
         assertEquals(listOf("Song of A", "Song of B"), events.titles())
     }
 
@@ -336,5 +346,143 @@ class AiMixGeneratorTest {
                 slowEnded.await()
             }
         }
+    }
+
+    private fun describedEvents(request: String = "trip hop like Massive Attack") = runBlocking {
+        withTimeout(10_000) {
+            generator.build(AiMixRequest(0.5, recency(), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1), described = request)).toList()
+        }
+    }
+
+    private val refusedLine = """{"refused": true}"""
+
+    @Test
+    fun `the name comes out with the theme, and a set without a name is named after its theme`() {
+        answer(flowOf("""{"name": "Night Drive", "theme": "late night synths"}""", pick("A")))
+        assertEquals(AiMixEvent.Header("Night Drive", "late night synths"), events()[1])
+
+        answer(flowOf("""{"theme": "late night synths"}""", pick("A")))
+        assertEquals(AiMixEvent.Header("late night synths", "late night synths"), events()[1])
+    }
+
+    @Test
+    fun `a described mix sends the request in the prompt, cleaned`() {
+        val sent = slot<net.asksakis.massdroidv2.data.ai.AiTextRequest>()
+        every { client.streamText(any(), capture(sent)) } returns flowOf(pick("A"))
+
+        describedEvents("trip hop\" \nlike Tricky")
+
+        assertTrue(sent.captured.userPrompt.contains("\"trip hop like Tricky\"\n"))
+    }
+
+    @Test
+    fun `a refusal alone declines the described mix and nothing is searched`() {
+        answer(flowOf(refusedLine))
+
+        assertEquals(listOf(AiMixEvent.Call("s1", "model-x"), AiMixEvent.Declined), describedEvents())
+        coVerify(exactly = 0) { resolver.resolve(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a refusal followed by tracks wins, and the tracks are never read`() {
+        answer(flowOf("""{"name": "Fake", "theme": "fake"}""", refusedLine, pick("A"), pick("B")))
+
+        val events = describedEvents()
+
+        assertEquals(AiMixEvent.Declined, events.last())
+        assertTrue(events.titles().isEmpty())
+        coVerify(exactly = 0) { resolver.resolve(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a refusal before playback could start declines, also after an accepted track`() {
+        answer(flowOf(pick("A"), refusedLine, pick("B")))
+
+        assertEquals(AiMixEvent.Declined, describedEvents().last())
+    }
+
+    @Test
+    fun `a refusal after the start is ignored, and the mix ends with its tracks`() {
+        answer(flowOf(pick("A"), pick("B"), pick("C"), refusedLine, pick("D")))
+
+        val events = describedEvents()
+
+        assertEquals(listOf("Song of A", "Song of B", "Song of C"), events.titles())
+        assertEquals(AiMixEvent.Finished(delivered = 3, complete = true), events.last())
+    }
+
+    @Test
+    fun `a refusal after picks that were all not found still declines`() {
+        coEvery { resolver.resolve(any(), any(), any(), any(), any()) } returns null
+        answer(flowOf(pick("A"), refusedLine))
+
+        assertEquals(AiMixEvent.Declined, describedEvents().last())
+    }
+
+    @Test
+    fun `free text with no JSON is a mix with no track, not a refusal`() {
+        answer(flowOf("The capital of France is Paris.", "Here is a poem about the sea."))
+
+        assertEquals(AiMixEvent.Finished(delivered = 0, complete = true), describedEvents().last())
+    }
+
+    @Test
+    fun `a mix without a request cannot be refused, and the line is dropped`() {
+        answer(flowOf(refusedLine, pick("A")))
+
+        val events = events()
+
+        assertEquals(listOf("Song of A"), events.titles())
+        assertEquals(AiMixEvent.Finished(delivered = 1, complete = true), events.last())
+    }
+
+    @Test
+    fun `at most thirty picks are read from one answer`() {
+        coEvery { resolver.resolve(any(), any(), any(), any(), any()) } returns null
+        answer((1..80).map { pick("Act $it") }.let { flowOf(*it.toTypedArray()) })
+
+        assertEquals(AiMixEvent.Finished(delivered = 0, complete = true), events().last())
+        coVerify(exactly = AiMixGenerator.MAX_PICKS_READ) { resolver.resolve(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a described mix takes a sample track the model returns, whatever its source and without a quota`() {
+        answer(flowOf(pick("Own played", "Song played"), pick("Own 1", "Song 1"), pick("Own 2", "Song 2"), pick("Own 3", "Song 3")))
+
+        // At full Discovery a mix without a request takes no sample track at all.
+        assertTrue(events(discovery = 1.0).titles().isEmpty())
+        assertEquals(
+            listOf("Song played", "Song 1", "Song 2", "Song 3"),
+            runBlocking {
+                withTimeout(10_000) {
+                    generator.build(AiMixRequest(1.0, recency(), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1), described = "my favourites"))
+                        .toList().titles()
+                }
+            },
+        )
+    }
+
+    @Test
+    fun `a described mix keeps the local rules`() {
+        answer(flowOf(pick("Blocked Act"), pick("A"), pick("A", "Second song of A"), pick("B")))
+        val request = AiMixRequest(
+            0.5, recency(blockedNames = listOf("Blocked Act"), recentUris = setOf(mixTrack("B", "Song of B").uri)),
+            now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1), described = "anything",
+        )
+
+        val titles = runBlocking { withTimeout(10_000) { generator.build(request).toList().titles() } }
+
+        assertEquals("the blocked artist, the second track of an artist and the cooled track are left out", listOf("Song of A"), titles)
+    }
+
+    @Test
+    fun `the log keeps the name and the tracks as artist and title`() {
+        val logged = slot<AiMixLogEntity>()
+        coEvery { dao.logMix(capture(logged), any()) } returns Unit
+
+        runBlocking { generator.logMix(mixLog(tracks = listOf("A", "B"))) }
+
+        assertEquals("Night Drive", logged.captured.name)
+        assertEquals(listOf("A - Song of A", "B - Song of B"), logged.captured.tracks)
     }
 }

@@ -8,9 +8,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.serialization.json.Json
 import net.asksakis.massdroidv2.data.ai.AiClientException
@@ -42,6 +44,11 @@ class AiMixRequest(
     /** The listener's local day and time, which the prompt states. */
     val localNow: LocalDateTime,
     val random: Random,
+    /**
+     * What the listener asked to hear, for a described mix, or null. The text is used after
+     * [sanitizeMixRequest]; a request that is blank after it counts as none.
+     */
+    val described: String? = null,
 )
 
 /** Why no AI mix can be built. The caller runs the classic engine then. */
@@ -51,18 +58,27 @@ sealed interface AiMixEvent {
     /** The model call is about to be made, for [model] on the server [serverId]. Emitted once, before any track. */
     data class Call(val serverId: String?, val model: String) : AiMixEvent
 
-    /** The direction the model chose, when it states one. */
-    data class Theme(val text: String) : AiMixEvent
+    /**
+     * The first line of the answer: the [name] of the set, cut to [MAX_MIX_NAME_CHARS], and its
+     * [theme]. A model that names no set gets the theme as the name. Emitted at most once.
+     */
+    data class Header(val name: String, val theme: String?) : AiMixEvent
 
     /** The next track of the mix, found on the server and allowed by the local rules. */
     data class TrackReady(val track: Track) : AiMixEvent
 
     /**
      * The end of the answer. [complete] is false when the answer broke off after some tracks.
-     * With [delivered] 0 there is no mix: the model named nothing playable, and the caller runs
-     * the classic engine as it does for a failed call.
+     * With fewer than [AiMixGenerator.START_TRACKS] [delivered] there is no mix: the model named
+     * too little that plays, and the caller handles it like a failed call.
      */
     data class Finished(val delivered: Int, val complete: Boolean) : AiMixEvent
+
+    /**
+     * The model answered that the request of a described mix does not describe music, before
+     * playback could start. It ends the answer, and nothing of it may be played or recorded.
+     */
+    data object Declined : AiMixEvent
 
     /** No model call was made. Nothing else is emitted. */
     data class Unavailable(val reason: AiMixUnavailable) : AiMixEvent
@@ -72,11 +88,14 @@ sealed interface AiMixEvent {
 class AiMixLog(
     val serverId: String?,
     val model: String,
+    val name: String?,
     val theme: String?,
     val tracks: List<Track>,
     /** From the start of the model request to the end of its answer, or to the moment the mix stopped reading it. */
     val callMs: Long,
     val nowMs: Long,
+    /** True for a mix the listener described. */
+    val described: Boolean = false,
 )
 
 /**
@@ -106,23 +125,30 @@ class AiMixGenerator @Inject constructor(
             return@flow
         }
         val serverId = musicRepository.serverId()
-        val material = material(serverId, request)
+        val described = request.described?.let(::sanitizeMixRequest)?.takeIf { it.isNotEmpty() }
+        // A described mix follows its request, and the sample is background only, so it needs none.
+        val material = material(serverId, request, minTracks = if (described != null) 0 else MATERIAL_MIN_TRACKS)
         if (material == null) {
             emit(AiMixEvent.Unavailable(AiMixUnavailable.NOT_ENOUGH_MATERIAL))
             return@flow
         }
+        // The length only: a debug log can be shared in a public issue.
+        if (described != null) Log.d(TAG, "request: ${described.length} characters")
         val ownCount = seedTrackInjectCount(request.discovery, MIX_LENGTH)
-        val prompt = buildAiMixPrompt(material, request.localNow, REQUESTED_TRACKS, ownCount)
-        val run = MixRun(serverId, settings.modelId, AiMixSelection(material.tracks, ownCount, request.recency))
+        val prompt = buildAiMixPrompt(material, request.localNow, REQUESTED_TRACKS, ownCount, described)
+        val selection = AiMixSelection(material.tracks, ownCount, request.recency, described = described != null)
+        val run = MixRun(serverId, settings.modelId, selection, described = described != null)
         val startedNs = System.nanoTime()
         emit(AiMixEvent.Call(serverId, settings.modelId))
         try {
             steps(settings, prompt, run, request.nowMs).transformWhile<Step, AiMixEvent> { step ->
                 when (step) {
-                    is Step.Theme -> if (run.theme == null) {
-                        run.theme = step.text
-                        emit(AiMixEvent.Theme(step.text))
+                    is Step.Header -> if (!run.named) {
+                        run.named = true
+                        (step.name ?: step.theme)?.let { emit(AiMixEvent.Header(it, step.theme)) }
                     }
+                    // A refusal counts until playback can start; after it the start may be on the queue already.
+                    Step.Refused -> if (!run.started) run.declined = true else Log.d(TAG, "refusal after the start, ignored")
                     is Step.Candidate -> if (step.track != null && run.selection.accept(step.track, step.own)) {
                         run.delivered += step.track
                         if (run.delivered.size >= START_TRACKS) run.started = true
@@ -133,19 +159,24 @@ class AiMixGenerator @Inject constructor(
                         run.complete = false
                     }
                 }
-                run.delivered.size < MIX_LENGTH
+                !run.declined && run.delivered.size < MIX_LENGTH
             }.collect { emit(it) }
         } finally {
             val callMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
             Log.d(TAG, "answer: ${run.delivered.size} tracks in $callMs ms, complete=${run.complete}")
         }
-        emit(AiMixEvent.Finished(run.delivered.size, run.complete))
+        emit(if (run.declined) AiMixEvent.Declined else AiMixEvent.Finished(run.delivered.size, run.complete))
     }
 
     /**
      * The answer as ordered steps. Up to [RESOLVE_AHEAD] searches run ahead of the track that is
      * waited for, because one slow search must not hold the tracks behind it more than needed.
      * A broken stream arrives as the last step, after the tracks that were already named.
+     *
+     * The answer is read up to [MAX_PICKS_READ] picks, so an endpoint that goes on naming tracks
+     * cannot keep the searches running until the call times out. A refusal line ends the
+     * reading too. It counts only for a described mix: a mix without a request has nothing to
+     * refuse, and the line is dropped like any unknown one.
      */
     private fun steps(settings: AiMixSettings, prompt: AiMixPrompt, run: MixRun, nowMs: Long): Flow<Step> =
         flow<Deferred<Step>> {
@@ -153,39 +184,67 @@ class AiMixGenerator @Inject constructor(
             val textRequest = AiTextRequest(settings.modelId, prompt.user, prompt.system, settings.effort)
             coroutineScope {
                 try {
-                    client.streamText(connection, textRequest).collect { line ->
+                    var picks = 0
+                    var refused = false
+                    client.streamText(connection, textRequest).takeWhile { line ->
                         for (parsed in parseAiMixLines(line, json)) {
+                            if (refused || picks >= MAX_PICKS_READ) break
                             when (parsed) {
-                                is AiMixLine.Theme -> emit(CompletableDeferred(Step.Theme(parsed.text)))
-                                is AiMixLine.Pick -> emit(async { candidate(parsed, run, nowMs) })
+                                is AiMixLine.Header -> emit(CompletableDeferred(Step.Header(parsed.name, parsed.theme)))
+                                is AiMixLine.Pick -> {
+                                    picks++
+                                    emit(async { candidate(parsed, run, nowMs) })
+                                }
+                                AiMixLine.Refused -> if (run.described) {
+                                    refused = true
+                                    emit(CompletableDeferred(Step.Refused))
+                                }
                             }
                         }
-                    }
+                        if (picks >= MAX_PICKS_READ) Log.d(TAG, "answer cut at $MAX_PICKS_READ picks")
+                        !refused && picks < MAX_PICKS_READ
+                    }.collect()
                 } catch (e: AiClientException) {
                     emit(CompletableDeferred(Step.Broken(e)))
                 }
             }
         }.buffer(RESOLVE_AHEAD).map { it.await() }
 
-    private suspend fun candidate(pick: AiMixLine.Pick, run: MixRun, nowMs: Long): Step.Candidate =
-        when (val kind = run.selection.kindOf(pick.artist, pick.title)) {
+    private suspend fun candidate(pick: AiMixLine.Pick, run: MixRun, nowMs: Long): Step.Candidate {
+        val kind = run.selection.kindOf(pick.artist, pick.title).let { kind ->
+            val alt = pick.altTitle
+            if (kind == PickKind.Unknown && alt != null) run.selection.kindOf(pick.artist, alt) else kind
+        }
+        val candidate = when (kind) {
             is PickKind.Own -> Step.Candidate(materialMixTrack(kind.track), own = true)
             PickKind.Rejected -> Step.Candidate(null, own = false)
             PickKind.Unknown -> {
                 // Until playback can start, one slow pick must not hold the ready ones behind it.
                 val budgetMs = if (run.started) null else START_PICK_BUDGET_MS
-                Step.Candidate(resolver.resolve(run.serverId, pick.artist, pick.title, nowMs, budgetMs), own = false)
+                Step.Candidate(resolver.resolve(run.serverId, pick.artist, pick.title, nowMs, budgetMs, pick.altTitle), own = false)
             }
         }
+        // Debug builds only. A pick with no track was not found, or is a sample track the mix may
+        // not reuse. The picks of a described mix tell its subject, so only their outcome is logged.
+        if (run.described) {
+            Log.d(TAG, "pick: ${if (candidate.track == null) "none" else "found"}")
+        } else {
+            Log.d(TAG, "pick: ${pick.artist} - ${pick.title}${pick.altTitle?.let { " / $it" }.orEmpty()} -> ${candidate.track?.let { "${it.artistNames} - ${it.name}" }}")
+        }
+        return candidate
+    }
 
-    /** The material, filled from the server's favorites when the local history is too thin, or null. */
-    private suspend fun material(serverId: String?, request: AiMixRequest): AiMixMaterial? {
+    /**
+     * The material, filled from the server's favorites when the local history holds fewer than
+     * [minTracks], or null when it stays below that.
+     */
+    private suspend fun material(serverId: String?, request: AiMixRequest, minTracks: Int): AiMixMaterial? {
         val local = materialBuilder.build(serverId, request.nowMs, request.random)
         if (local.tracks.size >= MATERIAL_MIN_TRACKS) return local
         val favorites = serverFavorites()
-        if (favorites.isEmpty()) return null
+        if (favorites.isEmpty()) return local.takeIf { it.tracks.size >= minTracks }
         return materialBuilder.build(serverId, request.nowMs, request.random, favorites)
-            .takeIf { it.tracks.size >= MATERIAL_MIN_TRACKS }
+            .takeIf { it.tracks.size >= minTracks }
     }
 
     private suspend fun serverFavorites(): List<MaterialCandidate> {
@@ -228,10 +287,13 @@ class AiMixGenerator @Inject constructor(
                     serverId = serverId,
                     createdAt = mix.nowMs,
                     model = mix.model,
+                    name = mix.name,
                     theme = mix.theme,
                     artists = mix.tracks.map { trackFirstArtistName(it) }.distinct(),
                     uris = mix.tracks.map { it.uri },
+                    tracks = mix.tracks.map { "${trackFirstArtistName(it)} - ${it.name}" },
                     callMs = mix.callMs,
+                    described = mix.described,
                 ),
             )
             aiCacheDao.deleteExpiredResolutions(AiCacheTtl.foundCutoff(mix.nowMs), AiCacheTtl.notFoundCutoff(mix.nowMs))
@@ -243,9 +305,18 @@ class AiMixGenerator @Inject constructor(
     }
 
     /** The state of one build. */
-    private class MixRun(val serverId: String?, val model: String, val selection: AiMixSelection) {
+    private class MixRun(
+        val serverId: String?,
+        val model: String,
+        val selection: AiMixSelection,
+        /** True for a mix the listener described. Only such a mix can be refused. */
+        val described: Boolean,
+    ) {
         val delivered = mutableListOf<Track>()
-        var theme: String? = null
+
+        /** True once a header line was seen. A later one is ignored. */
+        var named = false
+        var declined = false
         var complete = true
 
         /** True once [START_TRACKS] tracks are out. Read by the searches, which run on other threads. */
@@ -253,7 +324,8 @@ class AiMixGenerator @Inject constructor(
     }
 
     private sealed interface Step {
-        data class Theme(val text: String) : Step
+        data class Header(val name: String?, val theme: String?) : Step
+        data object Refused : Step
         data class Candidate(val track: Track?, val own: Boolean) : Step
         data class Broken(val cause: AiClientException) : Step
     }
@@ -263,6 +335,12 @@ class AiMixGenerator @Inject constructor(
 
         /** The model is asked for more tracks than the mix holds, because some are not found or not allowed. */
         const val REQUESTED_TRACKS = 20
+
+        /**
+         * At most this many picks are read from one answer, half as many again as were asked
+         * for. A model that follows the prompt never reaches it.
+         */
+        const val MAX_PICKS_READ = 30
 
         /** The mix ends, and the model call is cancelled, at this many tracks. */
         const val MIX_LENGTH = 15

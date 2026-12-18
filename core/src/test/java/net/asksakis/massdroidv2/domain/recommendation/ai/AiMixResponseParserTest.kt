@@ -18,7 +18,7 @@ class AiMixResponseParserTest {
 
     @Test
     fun `a theme line gives the theme`() {
-        assertEquals(AiMixLine.Theme("late night synths"), parse("""{"theme": "late night synths"}"""))
+        assertEquals(AiMixLine.Header(null, "late night synths"), parse("""{"theme": "late night synths"}"""))
     }
 
     @Test
@@ -68,7 +68,7 @@ class AiMixResponseParserTest {
     @Test
     fun `a whole array on one line gives every object in order`() {
         val line = """[{"theme": "dusk"}, {"artist":"A","title":"B"}, "prose", {"artist":"C","title":"D"}, {"x": 1}]"""
-        assertEquals(listOf(AiMixLine.Theme("dusk"), AiMixLine.Pick("A", "B"), AiMixLine.Pick("C", "D")), parseAll(line))
+        assertEquals(listOf(AiMixLine.Header(null, "dusk"), AiMixLine.Pick("A", "B"), AiMixLine.Pick("C", "D")), parseAll(line))
     }
 
     @Test
@@ -84,5 +84,68 @@ class AiMixResponseParserTest {
         assertEquals(AiMixLine.Pick("A", "B"), parse("""{"artist":"A","title":"B [OWN] "}"""))
         assertEquals(AiMixLine.Pick("A", "B [own] live"), parse("""{"artist":"A","title":"B [own] live"}"""))
         assertNull(parse("""{"artist":"A","title":"[own]"}"""))
+    }
+
+    @Test
+    fun `the first line gives the name and the theme, and either may be missing`() {
+        assertEquals(AiMixLine.Header("Night Drive", "late night synths"), parse("""{"name": "Night Drive", "theme": "late night synths"}"""))
+        assertEquals(AiMixLine.Header("Night Drive", null), parse("""{"name": "Night Drive"}"""))
+        assertEquals(AiMixLine.Header(null, "late night synths"), parse("""{"theme": "late night synths", "note": "hello"}"""))
+    }
+
+    @Test
+    fun `the name is cut to 40 characters and the theme to 60`() {
+        val header = parse("""{"name": "${"n".repeat(70)}", "theme": "${"t".repeat(90)}"}""") as AiMixLine.Header
+        assertEquals(40, header.name?.length)
+        assertEquals(60, header.theme?.length)
+    }
+
+    @Test
+    fun `only a true refused field is a refusal`() {
+        assertEquals(AiMixLine.Refused, parse("""{"refused": true}"""))
+        assertEquals(AiMixLine.Refused, parse("""{"refused": true, "reason": "I cannot answer questions"}"""))
+        assertNull(parse("""{"refused": false}"""))
+        assertNull(parse("""{"refused": "true"}"""))
+        assertNull(parse("""{"answer": "The capital of France is Paris"}"""))
+        assertNull(parse("The capital of France is Paris."))
+    }
+
+    @Test
+    fun `a track line with a refused field is the track`() {
+        assertEquals(AiMixLine.Pick("A", "B"), parse("""{"artist": "A", "title": "B", "refused": true}"""))
+    }
+
+    @Test
+    fun `an alt title is read, and dropped when blank or the same title`() {
+        assertEquals(
+            AiMixLine.Pick("Bessy Argyraki", "Κορμί κι αλάτι", "Kormi Ki Alati"),
+            parseAiMixLine("""{"artist": "Bessy Argyraki", "title": "Κορμί κι αλάτι", "alt_title": "Kormi Ki Alati"}""", Json),
+        )
+        assertEquals(
+            AiMixLine.Pick("A", "Song", null),
+            parseAiMixLine("""{"artist": "A", "title": "Song", "alt_title": "  "}""", Json),
+        )
+        assertEquals(
+            AiMixLine.Pick("A", "Song", null),
+            parseAiMixLine("""{"artist": "A", "title": "Song", "alt_title": "song"}""", Json),
+        )
+        assertEquals(
+            AiMixLine.Pick("A", "Song", null),
+            parseAiMixLine("""{"artist": "A", "title": "Song", "alt_title": 7}""", Json),
+        )
+    }
+
+    @Test
+    fun `a name loses invisible characters, and an alt title that is the same title is dropped`() {
+        val header = parseAiMixLine("""{"name": "Night\u202E Drive\u200F", "theme": "x"}""", json) as AiMixLine.Header
+        assertEquals("Night Drive", header.name)
+        val pick = parseAiMixLine("""{"artist": "A", "title": "Το Τρένο", "alt_title": "Το Τρενο"}""", json) as AiMixLine.Pick
+        assertEquals(null, pick.altTitle)
+    }
+
+    @Test
+    fun `a joiner in a pick title is kept, and tag characters are removed`() {
+        val pick = parseAiMixLine("""{"artist": "A", "title": "می\u200Cخواهم\uDB40\uDC41"}""", json) as AiMixLine.Pick
+        assertEquals("می\u200Cخواهم", pick.title)
     }
 }

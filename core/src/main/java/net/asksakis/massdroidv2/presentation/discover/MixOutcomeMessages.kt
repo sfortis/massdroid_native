@@ -20,7 +20,7 @@ fun MixLauncher.Outcome.userMessage(): String? = when (mix) {
  * that reports only failures, such as the car, where a mix that plays speaks for itself.
  */
 fun MixLauncher.Outcome.failureMessage(): String? = when (result) {
-    is MixResult.Played, MixResult.Started, MixResult.AiStarted, MixResult.Busy -> null
+    is MixResult.Played, MixResult.Started, is MixResult.AiStarted, MixResult.Busy -> null
     else -> userMessage()
 }
 
@@ -30,7 +30,9 @@ private fun smartMixMessage(result: MixResult): String? = when (result) {
             ?: "Smart mix ready (${result.count} tracks)"
         if (result.afterAiFallback) "The AI mix was not available. $ready" else ready
     }
-    MixResult.AiStarted -> "AI mix started"
+    is MixResult.AiStarted -> "AI mix started"
+    MixResult.AiDeclined -> "Describe the music you want to hear."
+    MixResult.StartTimeout -> "The AI mix did not start in time. Try again."
     MixResult.NotEnoughData -> "Not enough listening data for a solid mix yet"
     MixResult.NoPlayer -> "Select a player first"
     is MixResult.Failed -> result.message

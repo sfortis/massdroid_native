@@ -34,6 +34,10 @@ data class AiTrackResolutionEntity(
     @ColumnInfo(name = "title") val title: String? = null,
     @ColumnInfo(name = "artist_names") val artistNames: String? = null,
     @ColumnInfo(name = "artist_uris") val artistUris: List<String> = emptyList(),
+    /** The other spelling of the title that was searched as well, flattened like [titleKey], or null. */
+    @ColumnInfo(name = "alt_title_key") val altTitleKey: String? = null,
+    /** The versionCode of the app that wrote the row. A not-found row of another version is not used. */
+    @ColumnInfo(name = "app_version") val appVersion: Long = 0,
 )
 
 /** One AI mix: what was asked of which model and what came back. Feeds the recent-theme list and diagnostics. */
@@ -47,6 +51,12 @@ data class AiMixLogEntity(
     @ColumnInfo(name = "artists") val artists: List<String>,
     @ColumnInfo(name = "uris") val uris: List<String>,
     @ColumnInfo(name = "call_ms") val callMs: Long,
+    /** The title the model gave the mix, which the listener saw. */
+    @ColumnInfo(name = "name") val name: String? = null,
+    /** The tracks as "Artist - Title", in queue order, for the prompt of a described mix. */
+    @ColumnInfo(name = "tracks") val tracks: List<String> = emptyList(),
+    /** True for a mix the listener described. */
+    @ColumnInfo(name = "described") val described: Boolean = false,
 )
 
 /** Stores a list of strings as JSON text. Text that cannot be read comes back as an empty list. */
@@ -73,7 +83,7 @@ class AiCacheConverters {
  */
 @Database(
     entities = [AiTrackResolutionEntity::class, AiMixLogEntity::class],
-    version = 3,
+    version = 6,
     exportSchema = false,
 )
 @TypeConverters(AiCacheConverters::class)

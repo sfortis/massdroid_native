@@ -16,6 +16,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.util.Base64
 
@@ -69,6 +73,39 @@ class AiMixSettingsStore(
         .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
         .map(::toSettings)
         .distinctUntilChanged()
+
+    /**
+     * The last requests of described mixes that built a mix, newest first, at most
+     * [MAX_RECENT_REQUESTS]. They are offered for reuse and never leave the device except as
+     * the request of a new mix. They are not part of the connection, so a change to them does
+     * not turn the engine off.
+     */
+    val recentRequests: Flow<List<String>> = dataStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { decodeRequests(it[KEY_RECENT_REQUESTS]) }
+        .distinctUntilChanged()
+
+    /** Puts [request] first in [recentRequests]. The same text, case ignored, is kept once. */
+    suspend fun addRecentRequest(request: String) {
+        val text = request.trim()
+        if (text.isEmpty()) return
+        dataStore.edit { prefs ->
+            val kept = decodeRequests(prefs[KEY_RECENT_REQUESTS]).filterNot { it.equals(text, ignoreCase = true) }
+            prefs[KEY_RECENT_REQUESTS] = Json.encodeToString(REQUESTS, (listOf(text) + kept).take(MAX_RECENT_REQUESTS))
+        }
+    }
+
+    /** Forgets the recent requests, for the "reset recommendations" controls. */
+    suspend fun clearRecentRequests() {
+        dataStore.edit { it.remove(KEY_RECENT_REQUESTS) }
+    }
+
+    private fun decodeRequests(stored: String?): List<String> =
+        if (stored == null) emptyList() else try {
+            Json.decodeFromString(REQUESTS, stored)
+        } catch (_: SerializationException) {
+            emptyList()
+        }
 
     suspend fun setEnabled(enabled: Boolean) {
         dataStore.edit { it[KEY_ENABLED] = enabled }
@@ -126,9 +163,14 @@ class AiMixSettingsStore(
      * Sets the address. When it names another server than the stored one (scheme, host or port),
      * the stored key is removed, so a key is never sent to a server it was not entered for. A
      * key stored while no usable address was set is kept, because it was bound to none yet.
+     *
+     * An address that carries a user name or a password is not stored, and false is returned:
+     * the address is kept in plain text and shown on screen, and no request is sent to such an
+     * address anyway (see [resolveAiEndpoint]).
      */
-    suspend fun setBaseUrl(baseUrl: String) {
+    suspend fun setBaseUrl(baseUrl: String): Boolean {
         val value = baseUrl.trim()
+        if (hasAiUserInfo(value)) return false
         dataStore.edit { prefs ->
             val old = prefs[KEY_BASE_URL] ?: AiProviderPreset.fromStored(prefs[KEY_PRESET]).defaultBaseUrl.orEmpty()
             if (old == value) return@edit
@@ -136,6 +178,7 @@ class AiMixSettingsStore(
             if (sameAiServer(old, old) && !sameAiServer(old, value)) prefs.remove(KEY_API_KEY)
             prefs.connectionChanged()
         }
+        return true
     }
 
     suspend fun setModelId(modelId: String) = setField(KEY_MODEL, modelId.trim())
@@ -237,5 +280,9 @@ class AiMixSettingsStore(
         private val KEY_MODEL = stringPreferencesKey("model_id")
         private val KEY_EFFORT = stringPreferencesKey("reasoning_effort")
         private val KEY_API_KEY = stringPreferencesKey("api_key_encrypted")
+        private val KEY_RECENT_REQUESTS = stringPreferencesKey("recent_requests")
+        private val REQUESTS = ListSerializer(String.serializer())
+
+        const val MAX_RECENT_REQUESTS = 5
     }
 }

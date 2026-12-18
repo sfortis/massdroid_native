@@ -121,4 +121,17 @@ class AiCacheDaoTest {
         assertNull(dao.resolution("s1", "act", "one"))
         assertEquals("library://track/two", dao.resolution("s1", "act", "two")?.uri)
     }
+
+    @Test
+    fun `the columns added for the AI mix are read back`() = runBlocking {
+        val row = AiTrackResolutionEntity("s1", "act", "one", null, now, altTitleKey = "ena", appVersion = 51001)
+        dao.putResolution(row)
+        assertEquals(row, dao.resolution("s1", "act", "one"))
+
+        dao.logMix(mix("s1", now).copy(name = "Night Drive", tracks = listOf("A - One"), described = true))
+        val logged = dao.recentMixes("s1", 1).single()
+        assertEquals("Night Drive", logged.name)
+        assertEquals(listOf("A - One"), logged.tracks)
+        assertEquals(true, logged.described)
+    }
 }

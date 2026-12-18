@@ -330,4 +330,25 @@ class GeneratedQueuePlaybackTest {
         // The reconnect rule looks only at the track the queue plays now.
         assertThat(repo.filterModeOf("q")).isEqualTo(QueueFilterMode.SMART_GENERATED)
     }
+
+    @Test
+    fun `the name and the tracks of a mix are read in queue order, and are gone with the mix`() = runBlocking {
+        val repo = repository()
+        connection.value = connected
+        delay(200)
+        repo.prepareQueueFilterMode("q", QueueFilterMode.AI_GENERATED, mix, "Night Drive")
+        repo.commitQueueFilterMode("q")
+        val added = track("90", "Late Act", "Late Song")
+        repo.extendGeneratedQueue("q", listOf(added))
+
+        val list = repo.generatedQueue("q", QueueFilterMode.AI_GENERATED)
+        assertThat(list?.name).isEqualTo("Night Drive")
+        assertThat(list?.trackUris).isEqualTo((mix + added).map { it.uri })
+        assertThat(repo.generatedQueue("q", QueueFilterMode.SMART_GENERATED)).isNull()
+
+        repo.handled(playing("q", mix[0]))
+        assertThat(repo.generatedQueue("q", QueueFilterMode.AI_GENERATED)?.name).isEqualTo("Night Drive")
+        repo.handled(playing("q", track("99", "Other Act", "Other Song")))
+        assertThat(repo.generatedQueue("q", QueueFilterMode.AI_GENERATED)).isNull()
+    }
 }

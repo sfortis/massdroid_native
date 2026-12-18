@@ -139,6 +139,9 @@ interface PlayerRepository {
         val token: Long,
     )
 
+    /** A list the app generated for a queue: its [name], when it has one, and its tracks in queue order. */
+    data class GeneratedQueue(val name: String?, val trackUris: List<String>)
+
     enum class QueueFilterMode {
         NORMAL,
         SMART_GENERATED,
@@ -270,9 +273,22 @@ interface PlayerRepository {
      *
      * [delivered] are the tracks the list holds, when the app chose them. They let a reconnect
      * keep the mode only while the queue still plays that list; without them (a server radio)
-     * the mode does not survive a reconnect.
+     * the mode does not survive a reconnect. [name] is the title of the list, when it has one;
+     * it is kept with the list and gone with it (see [generatedQueue]).
      */
-    fun prepareQueueFilterMode(playerId: String, mode: QueueFilterMode, delivered: List<Track> = emptyList()): QueueFilterMode?
+    fun prepareQueueFilterMode(
+        playerId: String,
+        mode: QueueFilterMode,
+        delivered: List<Track> = emptyList(),
+        name: String? = null,
+    ): QueueFilterMode?
+
+    /**
+     * The list the app generated for the queue under [mode], or null when [isGeneratedQueue] is
+     * false. Nothing else keeps the name or the tracks of a generated list, so both are gone as
+     * soon as the queue no longer plays it.
+     */
+    fun generatedQueue(playerId: String, mode: QueueFilterMode): GeneratedQueue?
 
     /**
      * Whether the queue still plays a list the app generated under [mode]. False once the app

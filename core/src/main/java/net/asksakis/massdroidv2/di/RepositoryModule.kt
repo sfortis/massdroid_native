@@ -51,8 +51,11 @@ object RepositoryModule {
         json: Json,
         appDatabase: AppDatabase,
         genreSpellings: GenreSpellingResolver,
-        aiCacheDao: net.asksakis.massdroidv2.data.ai.db.AiCacheDao
-    ): PlayHistoryRepository = PlayHistoryRepositoryImpl(dao, json, appDatabase, genreSpellings, aiCacheDao)
+        aiCacheDao: net.asksakis.massdroidv2.data.ai.db.AiCacheDao,
+        aiMixSettingsStore: net.asksakis.massdroidv2.data.ai.AiMixSettingsStore
+    ): PlayHistoryRepository = PlayHistoryRepositoryImpl(
+        dao, json, appDatabase, genreSpellings, aiCacheDao, aiMixSettingsStore::clearRecentRequests
+    )
 
     @Provides
     @Singleton

@@ -55,8 +55,17 @@ data class MaterialTrack(
     val reusable: Boolean get() = source != MaterialSource.PLAYED
 }
 
-/** An earlier AI mix, so the next one moves somewhere else. */
-data class RecentAiMix(val theme: String?, val artists: List<String>)
+/**
+ * An earlier AI mix, so the next one moves somewhere else. [tracks] are its tracks as
+ * "Artist - Title", which a described mix lists instead of the theme.
+ */
+data class RecentAiMix(
+    val theme: String?,
+    val artists: List<String>,
+    val tracks: List<String> = emptyList(),
+    /** True for a mix the listener described. Such a mix is not listed for a plain mix to avoid; its tracks are listed for a described one. */
+    val described: Boolean = false,
+)
 
 /** Everything the prompt is built from. */
 data class AiMixMaterial(

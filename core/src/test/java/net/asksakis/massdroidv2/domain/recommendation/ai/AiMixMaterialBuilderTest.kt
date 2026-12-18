@@ -99,7 +99,29 @@ class AiMixMaterialBuilderTest {
             mixes = listOf(AiMixLogEntity(1, "server-1", now, "model", "late night synths", listOf("One", "Two"), listOf("u1"), 900)),
         )
         assertEquals(listOf(RecentAiMix("late night synths", listOf("One", "Two"))), build().recentMixes)
-        coVerify(exactly = 1) { dao.recentMixes("server-1", MATERIAL_RECENT_MIXES) }
+        coVerify(exactly = 1) { dao.recentMixes("server-1", MATERIAL_RECENT_MIXES * 2) }
+    }
+
+    @Test
+    fun `described mixes count only among the newest, and do not push plain mixes out`() {
+        val described = (1..MATERIAL_RECENT_MIXES).map {
+            AiMixLogEntity(it.toLong(), "server-1", now - it, "model", "described $it", listOf("D$it"), listOf("d$it"), 900, described = true)
+        }
+        val plain = (1..MATERIAL_RECENT_MIXES + 1).map {
+            AiMixLogEntity(100L + it, "server-1", now - 100 - it, "model", "plain $it", listOf("P$it"), listOf("p$it"), 900)
+        }
+        val olderDescribed = AiMixLogEntity(50L, "server-1", now - 103 - 1, "model", "described old", listOf("D"), listOf("d"), 900, described = true)
+        // Newest first: the described ones, three plain ones, an older described one, the other plain ones.
+        given(pools = MaterialPools(), mixes = described + plain.take(3) + olderDescribed + plain.drop(3))
+
+        val recent = build().recentMixes
+
+        assertEquals(
+            "a described mix past the newest and a plain mix past the limit are left out",
+            described.map { it.theme } + plain.take(MATERIAL_RECENT_MIXES).map { it.theme },
+            recent.map { it.theme },
+        )
+        assertEquals(listOf("plain 1", "plain 2"), recentBlock(recent)!!.lines().drop(1).take(2).map { it.removePrefix("- ").substringBefore(" (") })
     }
 
     @Test

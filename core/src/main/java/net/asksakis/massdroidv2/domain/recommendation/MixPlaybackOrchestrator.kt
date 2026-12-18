@@ -35,10 +35,12 @@ import net.asksakis.massdroidv2.domain.model.QueueItem
 import net.asksakis.massdroidv2.data.musicbrainz.MusicBrainzGenreResolver
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixDelivery
+import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixFallBack
 import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixRequest
 import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixRun
 import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixSession
 import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixStart
+import net.asksakis.massdroidv2.domain.recommendation.ai.sanitizeMixRequest
 import net.asksakis.massdroidv2.domain.repository.ArtistScore
 import net.asksakis.massdroidv2.domain.repository.GenreScore
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
@@ -268,8 +270,14 @@ class MixPlaybackOrchestrator @Inject constructor(
         /** [afterAiFallback] is true when the AI engine was asked first and the classic engine built this mix. */
         data class Played(val count: Int, val genre: String?, val afterAiFallback: Boolean = false) : MixResult
 
-        /** An AI mix plays its first tracks; the rest are appended while it plays. */
-        data object AiStarted : MixResult
+        /**
+         * An AI mix plays its first tracks; the rest are appended while it plays. [name] is the
+         * title the model gave the mix, when it gave one.
+         */
+        data class AiStarted(val name: String? = null) : MixResult
+
+        /** A described mix was not built, because the request does not describe music. Nothing was touched. */
+        data object AiDeclined : MixResult
         /** Genre Radio server-radio fallback was accepted and playback started (open-ended, no count). */
         data object Started : MixResult
         /** Smart Mix: too little listening data for a solid mix. */
@@ -280,7 +288,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         data object NoPlayer : MixResult
         /** Another mix build is already in flight. */
         data object Busy : MixResult
-        /** Genre Radio server-radio fallback did not confirm a start in time. */
+        /** Genre Radio's server radio, or a described AI mix, did not start in time. */
         data object StartTimeout : MixResult
         data class Failed(val message: String) : MixResult
     }
@@ -419,9 +427,18 @@ class MixPlaybackOrchestrator @Inject constructor(
     // Public API
     // ---------------------------------------------------------------------------
 
+    /**
+     * Builds and plays a Smart Mix. With [request], what the listener asked to hear, only the AI
+     * engine can build it: the classic engine cannot follow a description, so a described mix
+     * that the AI engine does not start ends as [MixResult.AiDeclined], [MixResult.StartTimeout]
+     * or [MixResult.Failed], and the queue is not touched.
+     */
     @Suppress("TooGenericExceptionCaught")
-    suspend fun playSmartMix(queueId: String, context: LibraryContext? = null): MixResult {
+    suspend fun playSmartMix(queueId: String, context: LibraryContext? = null, request: String? = null): MixResult {
         if (queueId.isBlank()) return MixResult.NoPlayer
+        // Cleaned once here, so the prompt, the log and the recent requests all hold the same text.
+        val described = request?.let(::sanitizeMixRequest)
+        if (described != null && described.isEmpty()) return MixResult.AiDeclined
         if (!buildMutex.tryLock()) return MixResult.Busy
         activeBuildJob = currentCoroutineContext()[Job]
         try {
@@ -429,7 +446,7 @@ class MixPlaybackOrchestrator @Inject constructor(
             hydrateCooldowns()
             settleAiMix()
             refreshSmartFiltersForMix()
-            val aiFellBack = when (val ai = playAiMix(queueId)) {
+            val aiFellBack = when (val ai = playAiMix(queueId, described)) {
                 AiAttempt.NotTried -> false
                 AiAttempt.FellBack -> true
                 is AiAttempt.Done -> return ai.result
@@ -566,6 +583,7 @@ class MixPlaybackOrchestrator @Inject constructor(
      * when the first tracks play, and the rest of the mix is appended by [aiRun] afterwards.
      * When nothing plays within [AI_MIX_START_TIMEOUT_MS], the run is given up and the classic
      * engine takes over, unless the replace is already on the way: then its answer decides.
+     * A mix the listener [described] never reaches the classic engine: every outcome is [AiAttempt.Done].
      * The exclusions and the cooldown are the classic engine's ([currentRecency]), so both
      * engines keep the same rules.
      *
@@ -575,25 +593,35 @@ class MixPlaybackOrchestrator @Inject constructor(
      * it can last as long as one server command may take (about 30 s), and a Smart Mix or Genre
      * Radio asked for meanwhile answers Busy.
      */
-    private suspend fun playAiMix(queueId: String): AiAttempt {
-        if (!aiMixEnabled()) return AiAttempt.NotTried
+    private suspend fun playAiMix(queueId: String, described: String?): AiAttempt {
+        if (!aiMixEnabled()) {
+            return if (described == null) AiAttempt.NotTried else AiAttempt.Done(MixResult.Failed(AI_NOT_CONFIGURED))
+        }
         _aiBuilding.value = true
         try {
-            val run = aiMixDelivery.launch(scope, queueId, aiMixRequest())
+            val run = aiMixDelivery.launch(scope, queueId, aiMixRequest(described))
+            // A described mix has no classic mix to fall back to and searches more, so it may take longer.
+            val timeoutMs = if (described == null) AI_MIX_START_TIMEOUT_MS else DESCRIBED_MIX_START_TIMEOUT_MS
             val inTime = try {
-                withTimeoutOrNull(AI_MIX_START_TIMEOUT_MS) { run.start.await() }
+                withTimeoutOrNull(timeoutMs) { run.start.await() }
             } catch (e: CancellationException) {
                 // The caller left during the wait.
                 withContext(NonCancellable) { adopt(run, run.stopBeforeStart()) }
                 throw e
             }
-            if (inTime == null) Log.d(AiMixDelivery.TAG, "AI mix not started within $AI_MIX_START_TIMEOUT_MS ms")
+            if (inTime == null) Log.d(AiMixDelivery.TAG, "AI mix not started within $timeoutMs ms")
             val start = withContext(NonCancellable) { (inTime ?: run.stopBeforeStart()).also { adopt(run, it) } }
             return when (start) {
-                AiMixStart.Playing -> AiAttempt.Done(MixResult.AiStarted)
-                is AiMixStart.FellBack -> {
+                is AiMixStart.Playing -> {
+                    if (described != null) rememberMixRequest(described)
+                    AiAttempt.Done(MixResult.AiStarted(start.name))
+                }
+                is AiMixStart.FellBack -> if (described == null) {
                     Log.d(AiMixDelivery.TAG, "AI mix gave no mix (${start.reason}), building the classic mix")
                     AiAttempt.FellBack
+                } else {
+                    Log.d(AiMixDelivery.TAG, "described AI mix gave no mix (${start.reason})")
+                    AiAttempt.Done(describedMixResult(start.reason, timedOut = inTime == null))
                 }
                 is AiMixStart.Failed -> AiAttempt.Done(MixResult.Failed("Failed to start the AI mix"))
             }
@@ -609,7 +637,7 @@ class MixPlaybackOrchestrator @Inject constructor(
      */
     private suspend fun adopt(run: AiMixRun, start: AiMixStart) {
         when (start) {
-            AiMixStart.Playing -> keepAppending(run)
+            is AiMixStart.Playing -> keepAppending(run)
             is AiMixStart.Failed -> {
                 run.job.cancelAndJoin()
                 commitAiMixCooldown(run.session)
@@ -630,7 +658,30 @@ class MixPlaybackOrchestrator @Inject constructor(
             false
         }
 
-    private fun aiMixRequest() = AiMixRequest(
+    /** What the listener is told when a described mix did not start. The queue was not touched. */
+    private fun describedMixResult(reason: AiMixFallBack, timedOut: Boolean): MixResult = when {
+        reason == AiMixFallBack.NOT_MUSIC -> MixResult.AiDeclined
+        // An answer that ended with too little is the outcome, also when it landed with the timeout.
+        reason == AiMixFallBack.NO_TRACKS || reason == AiMixFallBack.TOO_FEW -> MixResult.Failed(DESCRIBED_MIX_TOO_FEW)
+        timedOut -> MixResult.StartTimeout
+        reason == AiMixFallBack.NOT_CONFIGURED -> MixResult.Failed(AI_NOT_CONFIGURED)
+        else -> MixResult.Failed(DESCRIBED_MIX_FAILED)
+    }
+
+    /** Keeps a request that built a mix for reuse. A write that fails loses only the suggestion. */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun rememberMixRequest(request: String) {
+        try {
+            aiMixSettingsStore.addRecentRequest(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AiMixDelivery.TAG, "recent request not stored: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun aiMixRequest(described: String?) = AiMixRequest(
+        described = described,
         discovery = smartMixDiscovery,
         recency = currentRecency(),
         nowMs = System.currentTimeMillis(),
@@ -2179,6 +2230,13 @@ class MixPlaybackOrchestrator @Inject constructor(
     }
 
     companion object {
+        private const val DESCRIBED_MIX_FAILED = "The AI mix could not be built. Try again."
+        private const val DESCRIBED_MIX_TOO_FEW = "Found too few tracks for this request."
+        private const val AI_NOT_CONFIGURED = "The AI mix is not set up. Check the AI settings."
+
+        /** [AI_MIX_START_TIMEOUT_MS] for a described mix, which has no classic mix to fall back to. */
+        const val DESCRIBED_MIX_START_TIMEOUT_MS = 40_000L
+
         /**
          * How long an AI mix may take until its first tracks play. After it the classic engine
          * builds the mix, which has its own wait, and the car waits for both.

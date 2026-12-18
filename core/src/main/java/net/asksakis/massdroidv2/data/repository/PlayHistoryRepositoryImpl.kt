@@ -59,7 +59,9 @@ class PlayHistoryRepositoryImpl @Inject constructor(
     private val json: Json,
     private val appDatabase: AppDatabase,
     private val genreSpellings: GenreSpellingResolver,
-    private val aiCacheDao: AiCacheDao
+    private val aiCacheDao: AiCacheDao,
+    /** Forgets the recent described-mix requests, which live in the AI settings file. */
+    private val clearAiMixRequests: suspend () -> Unit = {}
 ) : PlayHistoryRepository {
 
     companion object {
@@ -671,6 +673,14 @@ class PlayHistoryRepositoryImpl @Inject constructor(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "AI cache not cleared: ${e.javaClass.simpleName}")
+        }
+        // On its own, so a cache that could not be cleared does not keep the requests.
+        try {
+            clearAiMixRequests()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "AI mix requests not cleared: ${e.javaClass.simpleName}")
         }
         Log.w(TAG, "Recommendation DB data cleared by user action")
     }
