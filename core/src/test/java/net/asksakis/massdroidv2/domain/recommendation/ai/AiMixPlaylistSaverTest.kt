@@ -192,4 +192,15 @@ class AiMixPlaylistSaverTest {
         assertEquals(AiMixSaveResult.Saved("Night Drive", 1, 3, confirmed = false), save())
         coVerify(exactly = 0) { music.addTracksToPlaylist(any(), listOf("u/2")) }
     }
+
+    @Test
+    fun `a switch to another server before the tracks are added sends no add`() {
+        var server = "s1"
+        every { music.serverId() } answers { server }
+        coEvery { music.createPlaylist(any()) } answers { server = "s2"; playlist(firstArg()) }
+
+        assertEquals(AiMixSaveResult.NothingSaved("Night Drive", emptyPlaylistLeft = true), save())
+        coVerify(exactly = 0) { music.addTracksToPlaylist(any(), any()) }
+        coVerify(exactly = 0) { music.removeFromLibrary(any(), any(), any()) }
+    }
 }

@@ -37,14 +37,14 @@ internal fun resolveAiEndpoint(baseUrl: String, path: String, hasKey: Boolean): 
 private fun HttpUrl.hasUserInfo(): Boolean = username.isNotEmpty() || password.isNotEmpty()
 
 /**
- * Whether [baseUrl] carries a user name or a password, parsed or not: an "@" before the first
- * "/" after the scheme counts, so "user:pass@host/v1" without a scheme is caught too.
+ * Whether [baseUrl] carries a user name or a password. An address that parses is asked
+ * directly. In one that does not, any "@" counts: "user:pass@host/v1" without a scheme, and a
+ * password holding an unencoded "/" or "?", which cuts the authority before the "@".
  */
 internal fun hasAiUserInfo(baseUrl: String): Boolean {
     val text = baseUrl.trim()
-    if (text.toHttpUrlOrNull()?.hasUserInfo() == true) return true
-    val authority = text.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
-    return '@' in authority
+    val parsed = text.toHttpUrlOrNull() ?: return '@' in text
+    return parsed.hasUserInfo()
 }
 
 /** [baseUrl] for a log line or a message: never with the user name and password an address may carry. */

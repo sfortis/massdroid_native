@@ -115,6 +115,11 @@ class AiMixPlaylistSaver internal constructor(
     /** Adds [uris] and counts in [progress] how many the playlist took. */
     @Suppress("TooGenericExceptionCaught")
     private suspend fun addAll(playlist: Playlist, uris: List<String>, progress: Progress) {
+        if (!progress.sameServer()) {
+            Log.w(TAG, "mix playlist: the app moved to another server before the tracks were added")
+            progress.confirmed = false
+            return
+        }
         try {
             musicRepository.addTracksToPlaylist(playlist, uris)
             progress.saved = uris.size
