@@ -5,6 +5,7 @@ import net.asksakis.massdroidv2.domain.model.LibraryDisplayMode
 import net.asksakis.massdroidv2.domain.model.LibraryTabKey
 import net.asksakis.massdroidv2.domain.model.ServerAccount
 import net.asksakis.massdroidv2.domain.model.SortOption
+import net.asksakis.massdroidv2.domain.player.ExternalSkipMode
 
 interface SettingsRepository : TrustedServerStore {
     val serverUrl: Flow<String>
@@ -129,6 +130,10 @@ interface SettingsRepository : TrustedServerStore {
     val playlistSortDescending: Flow<Boolean>
     val themeMode: Flow<String>
     val sendspinAudioFormat: Flow<String>
+
+    /** What external next and previous do on audiobooks and podcast episodes (#94). */
+    val externalSkipMode: Flow<ExternalSkipMode>
+    suspend fun setExternalSkipMode(mode: ExternalSkipMode)
     val sendspinClockOffsetUs: Flow<Long>
     /**
      * Whether Sendspin player volume should be bridged to the phone's

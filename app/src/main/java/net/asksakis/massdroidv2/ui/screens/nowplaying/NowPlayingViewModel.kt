@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import net.asksakis.massdroidv2.data.lyrics.LyricsProvider
+import net.asksakis.massdroidv2.domain.player.ExternalSkipMode
+import net.asksakis.massdroidv2.domain.player.seeksWithinItem
 import net.asksakis.massdroidv2.domain.feedback.DislikeUndo
 import net.asksakis.massdroidv2.domain.info.AboutText
 import net.asksakis.massdroidv2.domain.info.AboutTextResolver
@@ -413,6 +415,20 @@ class NowPlayingViewModel @Inject constructor(
         .map { it?.currentItem?.track?.mediaType == MediaType.AUDIOBOOK }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /**
+     * Whether the transport row shows the quick-skip buttons instead of shuffle and repeat: on an
+     * audiobook and on a podcast episode (#94).
+     */
+    val hasQuickSkip: StateFlow<Boolean> = queueState
+        .map { it?.currentItem?.track?.mediaType.seeksWithinItem() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /** The quick-skip step, which follows the external skip setting (#94). */
+    val quickSkipSeconds: StateFlow<Int> = settingsRepository.externalSkipMode
+        .map { it.quickSkipSeconds }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ExternalSkipMode.DEFAULT_QUICK_SKIP_SECONDS)
 
     val chapters: StateFlow<List<Chapter>> = queueState
         .map { it?.currentItem?.track?.chapters ?: emptyList() }
@@ -1052,12 +1068,15 @@ class NowPlayingViewModel @Inject constructor(
 
     /**
      * Relative seek by [deltaSeconds] (negative = back), clamped to the item bounds. Used by the
-     * audiobook quick-skip buttons so listeners can nudge a little instead of jumping a whole
-     * chapter (the chapter step is coarse). Builds on [seek]; the position ticker reflects it.
+     * quick-skip buttons on audiobooks and podcast episodes so listeners can nudge a little
+     * instead of jumping a whole chapter or episode. Builds on [seek]; the position ticker
+     * reflects it. With an unknown duration a forward step does nothing, because it could pass
+     * the end and MA would advance the queue; the forward button is disabled then as well.
      */
     fun seekRelative(deltaSeconds: Int) {
-        val durationSec = queueState.value?.currentItem?.duration?.takeIf { it > 0.0 } ?: Double.MAX_VALUE
-        val target = (elapsedTime.value + deltaSeconds).coerceIn(0.0, durationSec)
+        val durationSec = queueState.value?.currentItem?.duration?.takeIf { it > 0.0 }
+        if (durationSec == null && deltaSeconds > 0) return
+        val target = (elapsedTime.value + deltaSeconds).coerceIn(0.0, durationSec ?: Double.MAX_VALUE)
         seek(target)
     }
 

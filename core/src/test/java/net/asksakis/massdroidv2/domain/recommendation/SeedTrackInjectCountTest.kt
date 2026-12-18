@@ -4,7 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import net.asksakis.massdroidv2.domain.repository.SeedTrack
 import org.junit.Test
 
-/** Pins the softened loved-track injection quota (no floor, Discovery-tapered). */
+/** Pins the loved-track injection quota (no floor, Discovery-tapered, a share of the mix length). */
 class SeedTrackInjectCountTest {
 
     @Test
@@ -14,16 +14,16 @@ class SeedTrackInjectCountTest {
 
     @Test
     fun `zero discovery reserves up to the max fraction`() {
-        // (1 - 0) * 0.30 * 40 = 12
-        assertThat(seedTrackInjectCount(discovery = 0.0, target = 40)).isEqualTo(12)
+        // (1 - 0) * 0.20 * 40 = 8
+        assertThat(seedTrackInjectCount(discovery = 0.0, target = 40)).isEqualTo(8)
     }
 
     @Test
-    fun `mid discovery reserves a proportional slice`() {
-        // (1 - 0.5) * 0.30 * 40 = 6
-        assertThat(seedTrackInjectCount(discovery = 0.5, target = 40)).isEqualTo(6)
-        // (1 - 0.875) * 0.30 * 40 = 1.5 -> 2
-        assertThat(seedTrackInjectCount(discovery = 0.875, target = 40)).isEqualTo(2)
+    fun `the quota follows the mix length at the owner's three settings`() {
+        // Discovery 0.5 gives 10% of the mix.
+        assertThat(listOf(20, 40, 60).map { seedTrackInjectCount(0.5, it) }).containsExactly(2, 4, 6).inOrder()
+        assertThat(listOf(20, 40, 60).map { seedTrackInjectCount(0.2, it) }).containsExactly(3, 6, 10).inOrder()
+        assertThat(listOf(20, 40, 60).map { seedTrackInjectCount(0.8, it) }).containsExactly(1, 2, 2).inOrder()
     }
 
     @Test
@@ -130,5 +130,44 @@ class SeedTrackInjectCountTest {
         val low = (1..400).count { shouldHopFamily(0.2, kotlin.random.Random(7 + it)) }
         val high = (1..400).count { shouldHopFamily(0.8, kotlin.random.Random(7 + it)) }
         assertThat(low).isLessThan(high)
+    }
+
+    @Test
+    fun `a hop avoids only the families of the two newest clusters`() {
+        // Six clusters, oldest first, each in its own family.
+        val recentClusters = listOf(
+            setOf("shoegaze"), // rock
+            setOf("deep house"), // electronic
+            setOf("swing"), // jazz
+            setOf("folk"), // folk
+            setOf("darkwave"), // goth
+            setOf("ambient"), // chill
+        )
+        val avoided = hopAvoidedFamilies(recentClusters)
+        assertThat(avoided).containsExactly("goth", "chill")
+        // The families of clusters 1 to 4 may anchor a hopping mix again.
+        listOf("rock", "electronic", "jazz", "folk").forEach { family ->
+            assertThat(prefersCandidateFamily(setOf(family), avoided, hop = true)).isTrue()
+        }
+        // The families of the two newest clusters may not.
+        listOf("goth", "chill").forEach { family ->
+            assertThat(prefersCandidateFamily(setOf(family), avoided, hop = true)).isFalse()
+        }
+    }
+
+    @Test
+    fun `a hop with fewer than two recent clusters avoids what there is`() {
+        assertThat(hopAvoidedFamilies(emptyList())).isEmpty()
+        assertThat(hopAvoidedFamilies(listOf(setOf("deep house")))).containsExactly("electronic")
+    }
+
+    @Test
+    fun `the artist penalty counts at most four recent mixes`() {
+        assertThat(recentArtistPenalty(0, 0.4)).isEqualTo(0.0)
+        assertThat(recentArtistPenalty(2, 1.0)).isEqualTo(2.0)
+        assertThat(recentArtistPenalty(4, 1.0)).isEqualTo(4.0)
+        // An artist in all eight mixes of the window weighs no more than one in four.
+        assertThat(recentArtistPenalty(8, 1.0)).isEqualTo(4.0)
+        assertThat(recentArtistPenalty(8, 0.4)).isWithin(1e-9).of(1.6)
     }
 }

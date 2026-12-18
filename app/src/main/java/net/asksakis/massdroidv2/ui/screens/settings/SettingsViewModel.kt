@@ -15,6 +15,7 @@ import net.asksakis.massdroidv2.data.signin.SignInController
 import net.asksakis.massdroidv2.data.update.AppUpdateChecker
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.data.whatsnew.WhatsNewRepository
+import net.asksakis.massdroidv2.domain.player.ExternalSkipMode
 import net.asksakis.massdroidv2.domain.repository.BlockedArtistInfo
 import net.asksakis.massdroidv2.domain.repository.InsightsAlbum
 import net.asksakis.massdroidv2.domain.repository.InsightsArtist
@@ -182,6 +183,12 @@ class SettingsViewModel @Inject constructor(
     val topGenres: StateFlow<List<InsightsGenre>> = _topGenres.asStateFlow()
     val themeMode = settingsRepository.themeMode
     fun setThemeMode(mode: String) { viewModelScope.launch { settingsRepository.setThemeMode(mode) } }
+
+    val externalSkipMode = settingsRepository.externalSkipMode
+    fun setExternalSkipMode(name: String) {
+        val mode = ExternalSkipMode.entries.firstOrNull { it.name == name } ?: return
+        viewModelScope.launch { settingsRepository.setExternalSkipMode(mode) }
+    }
 
     private val _blockedArtists = MutableStateFlow<List<BlockedArtistInfo>>(emptyList())
     val blockedArtists: StateFlow<List<BlockedArtistInfo>> = _blockedArtists.asStateFlow()

@@ -105,7 +105,11 @@ private const val MA_SIMILAR_PER_SEED = 25
 // seeds to expand from. Above this the server cost stops being worth it (100
 // takes 4.9s against 0.3s for 25, measured).
 private const val MA_SIMILAR_MAX_PER_SEED = 100
-private const val MA_TOP_TRACKS_PER_ARTIST = 5
+// How many top tracks one top_tracks call asks for, and the window the artist
+// route draws its tracks from (see pickTopTracks). It is the same single call
+// whether it asks for 5 or 10.
+private const val MA_TOP_TRACKS_PER_ARTIST = 10
+private const val TOP_TRACK_PICK_WINDOW = 10
 private const val MA_TRACKS_PER_ARTIST = 2
 private const val MA_POOL_FACTOR = 1.6
 private const val MA_RANK_DECAY = 0.001
@@ -212,6 +216,21 @@ private const val ROUTE_AGREEMENT_BONUS = 0.12
 // SMART_MIX_HISTORY_DEPTH in MixPlaybackOrchestrator.
 private const val SEED_RECENT_ARTIST_PENALTY = 0.4
 private const val SEED_RECENT_TRACK_PENALTY = 1.5
+// The artist cooldown window is 8 mixes long (RECENT_ARTIST_HISTORY_DEPTH), so
+// it lasts longer, but the penalty counts at most 4 appearances. That keeps its
+// strength at the maximum it had while the window was 4 mixes long: without the
+// cap a core artist who appears in every mix lost twice as much.
+private const val RECENT_ARTIST_PENALTY_MAX_COUNT = 4
+private const val LIBRARY_ARTIST_URI_PREFIX = "library://"
+// Marks a library artist's name key in the artist cooldown (see artistCooldownKeys).
+// It contains no "://", so it cannot be read as a URI key.
+private const val LIBRARY_ARTIST_NAME_PREFIX = "library-name:"
+// A track that credits more artists than this is a compilation or charity
+// recording ("Pavarotti and Friends" credits 10), not one artist's song, and is
+// kept out of both routes. Duets and features credit 2 or 3 and still pass.
+internal const val MAX_CREDITED_ARTISTS = 4
+// The separator MusicRepositoryImpl joins Track.artistNames with.
+private const val ARTIST_NAMES_SEPARATOR = ", "
 // One seed is enough now that a lone library seed is asked for up to
 // MA_SIMILAR_MAX_PER_SEED similars: a single-seed cluster produced a full mix in
 // testing, while refusing it dropped the user to the genre engine and 8 tracks.
@@ -230,6 +249,22 @@ private const val MIN_SEEDS = 1
 // at first, it threw away valid hops: a mix asking for a different family had
 // four candidates, lost them to the net, and landed on the recent family again.
 private const val PRIMARY_PREFERENCE_MIN = 2
+// The fewest coherent seeds (the primary, the seeds sharing its genre and the
+// adjacent ones) a primary needs before a mix is built around it. A primary below
+// it is passed over for the next one in the drawn order. On the S25 on 2026-11-25
+// and 26, coherent clusters held either at most 2 seeds (Toundra, The Cinematic
+// Orchestra, whose mix fell back to loved injections and off-family tracks) or 6
+// and more, so any floor from 3 to 6 separates them.
+internal const val MIN_COHERENT_SEEDS = 4
+// How many passed-over primaries the coherence floor log names.
+private const val LOGGED_REJECTED_PRIMARIES = 5
+// How many of the newest clusters a family hop moves away from. It was the whole
+// six-mix rotation window, which nearly always held every large family (rock,
+// electronic), so a hop could only land on the one or two small families left.
+// Measured on the S25 on 2026-11-20: 5 of 7 mixes anchored on goth, chill or
+// metal, with "preferred=1" out of a pool of 276. The exact-genre rotation still
+// uses the whole window.
+private const val HOP_FAMILY_AVOID_DEPTH = 2
 // Strictness knob -> minimum effective (time-faded) track score a seed must
 // have. At 1.0 only "loved" tracks (score > 0.5) qualify; at 0.0 any track
 // whose score is not negative (score >= 0).
@@ -237,19 +272,17 @@ private const val STRICTNESS_MAX_SCORE = 0.5
 // If the strict score filter leaves too small a pool, relax to score >= 0 so a
 // mix can still be built (cold-start / lightly-rated libraries).
 private const val SEED_POOL_RELAX_MIN = 6
-// Loved-track injection (comfort anchor). Discovery drives the share, with NO
-// ceiling: at Discovery=0 up to MAX_FRACTION of the mix may be the user's own
-// loved tracks, and at high Discovery it tapers to zero (pure discovery). The
-// score floor for what qualifies is derived from the Strictness slider (see
-// lovedInjection), so a low Discovery no longer fills the mix with weakly-liked
-// filler.
-private const val OWN_INJECT_MAX_FRACTION = 0.30
+// Loved-track injection (comfort anchor). Discovery sets the share of the mix that is
+// the user's own loved tracks: OWN_INJECT_MAX_FRACTION of the target at Discovery 0,
+// 10% at Discovery 0.5, and none at Discovery 1 (owner, 2026-11-29). Every loved track
+// that qualifies is placed in the mix (MixEngine.buildFromCandidates), so the share
+// follows the mix length. The score floor for what qualifies comes from the Strictness
+// slider (see lovedInjection), so a low Discovery does not fill the mix with
+// weakly-liked filler.
+private const val OWN_INJECT_MAX_FRACTION = 0.20
 private const val LOVED_INJECT_POOL_LIMIT = 600
-// Injected loved tracks enter with a MID-PACK relevance so they COMPETE with the
-// discoveries instead of dominating the front of the mix. A top score (1.0) made
-// every mix front-loaded with familiar songs and killed the discovery feel; at
-// 0.5 they sit mid-distribution (candidate scores span ~0..1), surfacing some
-// comfort without burying the discoveries.
+// The score an injected loved track carries. The engine places loved tracks instead of
+// ranking them, so it only orders them among themselves in the Autoplay tail.
 private const val OWN_INJECT_SCORE = 0.5
 // Rediscovery bias applied to the loved-injection pool (see rediscoveryOrder).
 private const val MILLIS_PER_DAY = 24L * 60 * 60 * 1000
@@ -257,10 +290,11 @@ private const val REDISCOVERY_JITTER_MIN = 0.5
 private const val REDISCOVERY_JITTER_SPAN = 1.0
 
 /**
- * Loved-track injection quota: Discovery tapers the share of the mix reserved
- * for the user's own loved tracks. At Discovery=0 up to [OWN_INJECT_MAX_FRACTION]
- * of [target]; at Discovery>=1 it is 0 (pure discovery). NO floor (the old
- * always-4 floor made high-Discovery mixes never fully fresh). Never negative.
+ * Loved-track injection quota: how many of the user's own loved tracks a mix of [target]
+ * tracks gets. Discovery tapers it from [OWN_INJECT_MAX_FRACTION] of [target] at
+ * Discovery 0 to none at Discovery 1, so a 40-track mix gets twice as many as a 20-track
+ * one. There is no floor (the old always-4 floor made high-Discovery mixes never fully
+ * fresh), and it is never negative.
  */
 @VisibleForTesting
 internal fun seedTrackInjectCount(discovery: Double, target: Int): Int =
@@ -459,7 +493,10 @@ internal fun mergeRoutes(
             // Reached from both directions. `existing` can only come from the artist
             // route here, since each route is deduplicated on its own.
             if (uri in seenInArtists) agreed += uri
-            if (c.score > existing.score) best[uri] = c
+            // The better score wins, but either copy may open the mix: an inherited
+            // copy from the track route scores at full scale and is unverified, and
+            // it must not take the opener flag from the artist route's on-family copy.
+            if (c.score > existing.score) best[uri] = c.copy(verified = existing.verified || c.verified)
         }
     }
     if (agreed.isEmpty()) return best.values.toList()
@@ -475,7 +512,7 @@ internal fun mergeRoutes(
  * comparing them raw would treat the same scene as two. [genreKey] is Music
  * Assistant's own rule, so it also joins `postrock` and accented variants.
  */
-private fun genreKeys(genres: Iterable<String>): Set<String> =
+internal fun genreKeys(genres: Iterable<String>): Set<String> =
     genres.mapTo(mutableSetOf()) { genreKey(it) }
 
 /**
@@ -504,6 +541,69 @@ internal fun partitionByExactGenre(
     val primaryKeys = genreKeys(primaryGenres)
     if (primaryKeys.isEmpty()) return emptyList<SeedTrack>() to seeds
     return seeds.partition { seed -> genreKeys(genresOf(seed)).any { it in primaryKeys } }
+}
+
+/**
+ * The genre adjacency map with every genre, key and neighbour alike, reduced to
+ * its [genreKey], so seed genres from MusicBrainz and stored genres compare.
+ */
+internal fun adjacencyByKey(adjacency: Map<String, Set<String>>): Map<String, Set<String>> {
+    val out = HashMap<String, MutableSet<String>>()
+    for ((genre, neighbours) in adjacency) {
+        out.getOrPut(genreKey(genre)) { mutableSetOf() }.addAll(neighbours.map(::genreKey))
+    }
+    return out
+}
+
+/**
+ * Whether a seed that shares only the broad family with the primary is still
+ * close enough to seat in its cluster: it shares an exact genre with the primary,
+ * or one of its genres is adjacent to one of the primary's in [adjacencyKeys]
+ * (see [adjacencyByKey]). [primaryKeys] are the primary's [genreKeys], computed
+ * once by the caller rather than once per seed.
+ *
+ * The family alone was too broad. Anchored on Toundra (post-rock, post-metal),
+ * the "metal" family seated Nachtmystium (black metal), and the mix filled with
+ * black metal that the listener skipped.
+ */
+internal fun seedNearPrimaryGenre(
+    seedGenres: List<String>,
+    primaryKeys: Set<String>,
+    adjacencyKeys: Map<String, Set<String>>
+): Boolean {
+    val seedKeys = genreKeys(seedGenres)
+    if (seedKeys.any { it in primaryKeys }) return true
+    return seedKeys.any { key -> adjacencyKeys[key].orEmpty().any { it in primaryKeys } }
+}
+
+/**
+ * The chosen primary with its cluster, and the candidates passed over with their
+ * coherent seed counts.
+ */
+internal data class PrimaryPick<T, C>(val primary: T, val cluster: C, val rejected: List<Pair<T, Int>>)
+
+/**
+ * Takes the first of [candidates], in their drawn order, whose cluster
+ * ([clusterOf]) holds at least [minSeeds] coherent seeds ([coherentSeeds]). When
+ * none reaches it, the one with the most coherent seeds is taken, the earliest on
+ * a tie, so a library with only small scenes still gets a mix. Each cluster is
+ * built once. [candidates] must not be empty.
+ */
+internal fun <T, C> pickCoherentPrimary(
+    candidates: List<T>,
+    minSeeds: Int,
+    clusterOf: (T) -> C,
+    coherentSeeds: (C) -> Int
+): PrimaryPick<T, C> {
+    val tried = mutableListOf<Triple<T, C, Int>>()
+    for (candidate in candidates) {
+        val cluster = clusterOf(candidate)
+        val count = coherentSeeds(cluster)
+        if (count >= minSeeds) return PrimaryPick(candidate, cluster, tried.map { it.first to it.third })
+        tried += Triple(candidate, cluster, count)
+    }
+    val best = tried.maxBy { it.third }
+    return PrimaryPick(best.first, best.second, tried.filter { it !== best }.map { it.first to it.third })
 }
 
 /**
@@ -660,6 +760,260 @@ internal fun shouldHopFamily(variety: Double, random: kotlin.random.Random): Boo
     random.nextDouble() < variety.coerceIn(0.0, 1.0)
 
 /**
+ * The cooldown penalty for an artist who appeared in [count] of the recent mixes:
+ * [perMix] for each appearance, counting at most [RECENT_ARTIST_PENALTY_MAX_COUNT].
+ * Used by both the seed-track engine and the genre engine.
+ */
+internal fun recentArtistPenalty(count: Int, perMix: Double): Double =
+    count.coerceIn(0, RECENT_ARTIST_PENALTY_MAX_COUNT) * perMix
+
+/**
+ * The keys an artist is recorded under in the artist cooldown: the canonical
+ * artist key (a URI such as library://artist/59) and the lowercased name, each
+ * when present. A library artist's name is recorded with
+ * [LIBRARY_ARTIST_NAME_PREFIX], every other artist's name as it is.
+ *
+ * The name key is there because a URI key alone misses the same artist under
+ * another provider (deezer:// in a delivered mix, library:// in the play
+ * history). The prefix keeps two library artists of the same name apart:
+ * Music Assistant merges all providers of one artist into one library item, so
+ * two library ids are two different artists. See [artistCooldownLookupKeys].
+ */
+internal fun artistCooldownKeys(itemId: String?, uri: String?, name: String?): Set<String> {
+    val uriKey = MediaIdentity.canonicalArtistKey(itemId, uri)
+    val nameKey = cooldownNameKey(name) ?: return setOfNotNull(uriKey)
+    val recordedName = if (isLibraryArtistKey(uriKey)) LIBRARY_ARTIST_NAME_PREFIX + nameKey else nameKey
+    return setOfNotNull(uriKey, recordedName)
+}
+
+/**
+ * The keys to look an artist up by in the artist cooldown. A library artist
+ * matches its own URI and the plain name of a provider artist, but not the
+ * name of another library artist. Any other artist matches its URI and both
+ * forms of its name, so a provider artist still finds the library artist of
+ * the same name.
+ *
+ * A window written before the prefix existed holds a library artist's name in
+ * the plain form. It still matches, and it leaves the cooldown after
+ * RECENT_ARTIST_HISTORY_DEPTH mixes.
+ */
+internal fun artistCooldownLookupKeys(itemId: String?, uri: String?, name: String?): Set<String> {
+    val uriKey = MediaIdentity.canonicalArtistKey(itemId, uri)
+    val nameKey = cooldownNameKey(name) ?: return setOfNotNull(uriKey)
+    return if (isLibraryArtistKey(uriKey)) {
+        setOfNotNull(uriKey, nameKey)
+    } else {
+        setOfNotNull(uriKey, nameKey, LIBRARY_ARTIST_NAME_PREFIX + nameKey)
+    }
+}
+
+/** [artistCooldownKeys] of a track's first artist. */
+internal fun trackArtistCooldownKeys(track: Track): Set<String> =
+    artistCooldownKeys(track.artistItemId, track.artistUri, trackFirstArtistName(track))
+
+/** [artistCooldownLookupKeys] of a track's first artist. */
+internal fun trackArtistCooldownLookupKeys(track: Track): Set<String> =
+    artistCooldownLookupKeys(track.artistItemId, track.artistUri, trackFirstArtistName(track))
+
+/**
+ * The first artist's own name. The comma split of the joined credits is only
+ * the fallback, because it cuts a name such as "Tyler, The Creator" in two.
+ */
+internal fun trackFirstArtistName(track: Track): String =
+    track.primaryArtistName.ifBlank { track.artistNames.substringBefore(",") }
+
+/**
+ * True when the track of [uri], or the same recording by [leadArtist] and [title]
+ * under another uri, is in the mix exclusions: [excludedUris] by canonical uri,
+ * [excludedKeys] by [trackIdentityKey].
+ */
+internal fun isExcludedFromMixes(
+    uri: String,
+    leadArtist: String,
+    title: String,
+    excludedUris: Set<String>,
+    excludedKeys: Set<String>
+): Boolean =
+    (MediaIdentity.canonicalTrackKey(uri = uri) ?: uri) in excludedUris ||
+        (excludedKeys.isNotEmpty() &&
+            trackIdentityKey(leadArtist, title).takeIf { it.isNotBlank() } in excludedKeys)
+
+/**
+ * How many artists [track] credits: its artist refs, or the joined names when a
+ * cached track carries no refs.
+ */
+internal fun creditedArtistCount(track: Track): Int =
+    track.artistUris.size.takeIf { it > 0 }
+        ?: track.artistNames.split(ARTIST_NAMES_SEPARATOR).count { it.isNotBlank() }
+
+/** True when [track] credits more than [MAX_CREDITED_ARTISTS] artists. */
+internal fun isCompilationCredit(track: Track): Boolean = creditedArtistCount(track) > MAX_CREDITED_ARTISTS
+
+/**
+ * True when the artist of [artistUri] and [artistName] is the first credited
+ * artist of [track]. A provider lists a track among an artist's top tracks when
+ * the artist is only a guest on it, so the artist route has to check.
+ *
+ * The URI decides when it matches. Otherwise the names are compared by
+ * [normalizeArtistKey], because a library artist's top tracks can carry the
+ * provider URI of the same artist. That key keeps Greek and Cyrillic letters,
+ * which [genreKey] drops. A track that names no artist at all is accepted, since
+ * nothing shows it belongs to someone else.
+ */
+internal fun isPrimaryArtistOf(track: Track, artistUri: String, artistName: String): Boolean {
+    if (track.artistUri != null && track.artistUri == artistUri) return true
+    val firstName = trackFirstArtistName(track).trim()
+    if (firstName.isEmpty()) return track.artistUri == null
+    return normalizeArtistKey(firstName) == normalizeArtistKey(artistName)
+}
+
+/**
+ * How a candidate of a given family match is used: [scale] multiplies its score,
+ * [verified] lets it open the mix, and [priority] orders who is fetched and taken
+ * first (lower first).
+ */
+internal data class CandidateFit(val scale: Double, val verified: Boolean, val priority: Int)
+
+/**
+ * The use of a candidate whose genres matched the mix as [match].
+ *
+ * An undescribable candidate ([FamilyMatch.UNKNOWN], or no match at all) was
+ * found from one of the mix's seeds, so it takes that seed's family: it is scored
+ * like an on-family candidate, without [OFF_FAMILY_SCALE]. Its genre is still
+ * unknown, so it may sit in the mix but never open it, and it is taken after the
+ * on-family candidates and before the off-family ones.
+ *
+ * Inherited and off-family candidates share one cap in [MixEngine.buildFromCandidates],
+ * because both are unverified. Inherited ones score higher, so they fill that cap first.
+ */
+internal fun candidateFit(match: FamilyMatch?): CandidateFit = when (match) {
+    FamilyMatch.ON -> CandidateFit(scale = 1.0, verified = true, priority = 0)
+    FamilyMatch.OFF -> CandidateFit(scale = OFF_FAMILY_SCALE, verified = false, priority = 2)
+    FamilyMatch.UNKNOWN, null -> CandidateFit(scale = 1.0, verified = false, priority = 1)
+}
+
+/**
+ * The recordings of a mix's seeds. A seed's `similar_tracks` answer starts with the
+ * seed itself, often under another uri (another provider or release), so matching
+ * the uri alone let the seed back into its own mix: First Aid Kit's "My Silver
+ * Lining" from a First Aid Kit seed, Nachtmystium's "Epitaph for a Dying Star"
+ * credited with a guest.
+ */
+internal class SeedRecordings(seeds: List<SeedTrack>) {
+    private val uris = seeds.mapTo(mutableSetOf()) { it.trackUri }
+    private val keys = seeds.mapNotNullTo(mutableSetOf()) { seed ->
+        trackIdentityKey(seed.artistName, seed.trackName).takeIf { it.isNotBlank() }
+    }
+
+    /** True when [track] is one of the seeds, by uri or by lead artist and title. */
+    fun contains(track: Track): Boolean =
+        track.uri in uris ||
+            trackIdentityKey(trackFirstArtistName(track), track.name).let { it.isNotBlank() && it in keys }
+}
+
+/** The family part of a candidate's origin label in the debug dump of the queue. */
+private fun familyNote(match: FamilyMatch?): String = when (match) {
+    FamilyMatch.ON -> ""
+    FamilyMatch.OFF -> ", off-family"
+    FamilyMatch.UNKNOWN, null -> ", inherited family"
+}
+
+/**
+ * [count] of an artist's [accepted] top tracks, drawn at random from the first
+ * [TOP_TRACK_PICK_WINDOW] and kept in the provider's order. Taking the first two
+ * every time filled mixes with each artist's best-known hits. [random] is seeded
+ * from the mix, so one build is reproducible. A shorter list (an old cached
+ * answer of 5) is drawn from as it is.
+ */
+internal fun pickTopTracks(accepted: List<Track>, count: Int, random: kotlin.random.Random): List<Track> {
+    val window = accepted.take(TOP_TRACK_PICK_WINDOW)
+    if (window.size <= count) return window
+    return window.indices.shuffled(random).take(count).sorted().map { window[it] }
+}
+
+/** What [ownTopTracks] removed, for the build's debug line. */
+internal class CreditFilterCounts {
+    var notPrimary = 0
+    var compilation = 0
+}
+
+/**
+ * The tracks of [tracks] that belong to the expanded artist: those where the
+ * artist is the primary one and that are not compilation credits. Filtering
+ * happens before the per-artist budget, so a rejected track does not use a slot.
+ */
+internal fun ownTopTracks(
+    tracks: List<Track>,
+    artistUri: String,
+    artistName: String,
+    counts: CreditFilterCounts
+): List<Track> = tracks.filter { t ->
+    when {
+        !isPrimaryArtistOf(t, artistUri, artistName) -> {
+            counts.notPrimary++
+            false
+        }
+        isCompilationCredit(t) -> {
+            counts.compilation++
+            false
+        }
+        else -> true
+    }
+}
+
+private fun cooldownNameKey(name: String?): String? = name?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+
+private fun isLibraryArtistKey(uriKey: String?): Boolean = uriKey?.startsWith(LIBRARY_ARTIST_URI_PREFIX) == true
+
+/**
+ * The track a loved-track injection puts in the mix. It carries the artist's URI
+ * and own name, so the artist cooldown records an injected library artist the
+ * same way as any other (see [artistCooldownKeys]); with the name alone, two
+ * library artists of the same name would share a cooldown again.
+ */
+internal fun lovedInjectionTrack(seed: SeedTrack): Track {
+    val uri = seed.trackUri
+    val sep = uri.indexOf("://")
+    return Track(
+        itemId = uri.substringAfterLast("/").ifBlank { uri },
+        provider = if (sep > 0) uri.substring(0, sep) else "",
+        name = seed.trackName,
+        uri = uri,
+        artistNames = seed.artistName,
+        artistUri = seed.artistUri.ifBlank { null },
+        primaryArtistName = seed.artistName
+    )
+}
+
+/**
+ * Orders loved tracks so that artists from fewer of the recent mixes ([windows]) come first.
+ * The sort is stable, so tracks whose artists share a count keep the order they came in.
+ */
+internal fun lovedByArtistCooldown(rows: List<SeedTrack>, windows: List<Set<String>>): List<SeedTrack> =
+    if (windows.isEmpty()) {
+        rows
+    } else {
+        rows.sortedBy { recentArtistCount(trackArtistCooldownLookupKeys(lovedInjectionTrack(it)), windows) }
+    }
+
+/**
+ * How many of the recent mixes an artist appeared in: the [windows] (one key
+ * set per mix) that hold any of its [lookupKeys]. Counting per window counts
+ * an artist once per mix, whichever of its keys that mix recorded.
+ */
+internal fun recentArtistCount(lookupKeys: Set<String>, windows: List<Set<String>>): Int =
+    windows.count { window -> lookupKeys.any { it in window } }
+
+/**
+ * The genre families a family hop moves away from: those of the
+ * [HOP_FAMILY_AVOID_DEPTH] newest clusters in [recentClusters], which is ordered
+ * oldest first. Older clusters still count for the exact-genre rotation.
+ */
+@VisibleForTesting
+internal fun hopAvoidedFamilies(recentClusters: List<Set<String>>): Set<String> =
+    genreFamilies(recentClusters.takeLast(HOP_FAMILY_AVOID_DEPTH).flatten())
+
+/**
  * Is this candidate primary what the mix is looking for?
  *
  * Only ever asked with [hop] true, i.e. "give me a different family than the
@@ -726,23 +1080,31 @@ class SeedTrackMixGenerator @Inject constructor(
          * under. The catalogue holds the same song several times.
          */
         val excludedTrackKeys: Set<String> = emptySet(),
-        val recentArtistCounts: Map<String, Int>,
+        /** The artist cooldown: the keys ([artistCooldownKeys]) of each recent mix, oldest first. */
+        val recentArtistWindows: List<Set<String>>,
         val recentMixTrackUris: Set<String>,
         /** Blocked artists, excluded from seeds, candidates and injection. */
         val blockedArtists: BlockedArtists = BlockedArtists.NONE,
         /**
-         * Normalized cluster genres of the last few smart mixes. The next
-         * primary seed prefers a genre family OUTSIDE this set, so consecutive
-         * mixes rotate across everything the user listens to instead of
-         * re-anchoring on the dominant genre every time.
+         * Normalized cluster genres of the last few smart mixes, oldest first.
+         * The next primary seed avoids every exact genre in the whole window, so
+         * consecutive mixes rotate the sub-genre. A family hop avoids only the
+         * families of the newest clusters (see [hopAvoidedFamilies]).
          */
-        val recentClusterGenres: Set<String> = emptySet(),
+        val recentClusters: List<Set<String>> = emptyList(),
         /**
          * Families allowed to anchor a mix (see [anchorFamilies]). Empty means the
          * history was too thin to judge and no restriction applies.
          */
         val anchorFamilies: Set<String> = emptySet()
-    )
+    ) {
+        /**
+         * True when the track of [uri], or the same recording by [leadArtist] and
+         * [title] under another uri, is excluded from mixes.
+         */
+        fun excludesTrack(uri: String, leadArtist: String, title: String): Boolean =
+            isExcludedFromMixes(uri, leadArtist, title, excludedTrackUris, excludedTrackKeys)
+    }
 
     /**
      * A built mix, the primary-cluster genres it anchored on (for the caller's
@@ -755,8 +1117,17 @@ class SeedTrackMixGenerator @Inject constructor(
     data class SeedMixResult(
         val tracks: List<Track>,
         val clusterGenres: Set<String>,
-        val clusterLabel: String? = null
+        val clusterLabel: String? = null,
+        /** Where each track came from, by uri, for the debug dump of the queue. */
+        val origins: Map<String, String> = emptyMap()
     )
+
+    /** The tracks of a built mix with the origin of each, by uri. */
+    private data class BuiltMix(val tracks: List<Track>, val origins: Map<String, String>) {
+        companion object {
+            val EMPTY = BuiltMix(emptyList(), emptyMap())
+        }
+    }
 
     /**
      * Smart Mix: seed from a genre-coherent cluster of recent tracks (rotated per
@@ -772,12 +1143,12 @@ class SeedTrackMixGenerator @Inject constructor(
             return SeedMixResult(emptyList(), emptySet())
         }
         Log.d(TAG, "${seeds.size} seeds -> ${seeds.joinToString { "${it.artistName} - ${it.trackName}" }}")
-        val tracks = assembleSeedTrackMix(
+        val built = assembleSeedTrackMix(
             seeds, tuning, target, mixSeed, recency,
             selection.coherentGenres, selection.coreFamilies,
             deadlineAt = mixSeed + BUILD_BUDGET_MS
         )
-        return SeedMixResult(tracks, selection.coherentGenres, selection.clusterLabel)
+        return SeedMixResult(built.tracks, selection.coherentGenres, selection.clusterLabel, built.origins)
     }
 
     /**
@@ -785,22 +1156,23 @@ class SeedTrackMixGenerator @Inject constructor(
      * fixed, so the pool stays coherent with zero bleed. Empty if there are too
      * few in-genre seeds (caller falls back to the server radio).
      */
-    suspend fun buildGenreRadio(genre: String, tuning: Tuning, target: Int, recency: Recency): List<Track> {
+    suspend fun buildGenreRadio(genre: String, tuning: Tuning, target: Int, recency: Recency): SeedMixResult {
         val mixSeed = System.currentTimeMillis()
         val random = kotlin.random.Random(mixSeed)
         val seeds = selectGenreSeedTracks(genre, tuning, random)
         if (seeds.size < MIN_SEEDS) {
             Log.d(TAG, "genre '$genre': only ${seeds.size} in-genre seeds, deferring to server radio")
-            return emptyList()
+            return SeedMixResult(emptyList(), emptySet())
         }
         Log.d(TAG, "genre '$genre': ${seeds.size} seeds -> ${seeds.joinToString { it.artistName }}")
         // Tight coherence: inject only loved tracks tagged with the chosen genre,
         // and gate candidates on that genre's own family.
         val genreSet = setOf(normalizeGenre(genre))
-        return assembleSeedTrackMix(
+        val built = assembleSeedTrackMix(
             seeds, tuning, target, mixSeed, recency, genreSet, genreFamilies(genreSet),
             deadlineAt = mixSeed + BUILD_BUDGET_MS
         )
+        return SeedMixResult(built.tracks, genreSet, origins = built.origins)
     }
 
     /**
@@ -829,12 +1201,12 @@ class SeedTrackMixGenerator @Inject constructor(
         coherentGenres: Set<String>,
         coreFamilies: Set<String>,
         deadlineAt: Long
-    ): List<Track> {
+    ): BuiltMix {
         // Blocked artists are excluded everywhere: as seeds, as similar
         // candidates, and from loved injection.
         val blocked = recency.blockedArtists
         val activeSeeds = seeds.filterNot { blocked.blocksArtist(it.artistUri, it.artistName) }
-        if (activeSeeds.isEmpty()) return emptyList()
+        if (activeSeeds.isEmpty()) return BuiltMix.EMPTY
 
         // Two independent routes, run together rather than one as the other's
         // fallback.
@@ -866,24 +1238,33 @@ class SeedTrackMixGenerator @Inject constructor(
         // shared gate the two routes queue fairly and neither can crowd the other
         // out.
         val serverGate = Semaphore(MA_TRACK_FETCH_CONCURRENCY)
+        // One set of counts per route, so the two concurrent routes never write the
+        // same counter. Both are read only after both routes have finished.
+        val artistCredits = CreditFilterCounts()
+        val trackCredits = CreditFilterCounts()
         val candidates = coroutineScope {
             val artistRoute = async {
                 gatherFromMa(
                     activeSeeds, blocked, coreFamilies, target,
-                    tuning.discovery, mixSeed, deadlineAt, serverGate
+                    tuning.discovery, mixSeed, deadlineAt, serverGate, artistCredits
                 )
             }
             val trackRoute = async {
                 gatherSimilarTracks(
                     activeSeeds, blocked, coreFamilies,
-                    SIMILAR_TRACKS_PER_SEED, deadlineAt, serverGate
+                    SIMILAR_TRACKS_PER_SEED, deadlineAt, serverGate, trackCredits
                 )
             }
             mergeRoutes(artistRoute.await(), trackRoute.await())
         }
+        Log.d(
+            TAG,
+            "credit filter: artist route removed ${artistCredits.notPrimary} not by the artist, " +
+                "${artistCredits.compilation} compilation; track route removed ${trackCredits.compilation} compilation"
+        )
         if (candidates.isEmpty()) {
             Log.d(TAG, "MA returned no candidates for this cluster")
-            return emptyList()
+            return BuiltMix.EMPTY
         }
         // Recent-mix cool-down: tracks that appeared in the last few mixes, and
         // artists that recurred, are softly penalised (not excluded) so back-to-
@@ -904,35 +1285,36 @@ class SeedTrackMixGenerator @Inject constructor(
         recency: Recency,
         coherentGenres: Set<String>,
         coreFamilies: Set<String>
-    ): List<Track> {
+    ): BuiltMix {
+        var penalizedArtists = 0
+        var maxArtistCount = 0
         val candidates = resolved
-            .filterNot { it.track.uri in recency.excludedTrackUris }
-            // Same rejection, matched on the recording rather than on one uri for it.
-            .filterNot { c ->
-                recency.excludedTrackKeys.isNotEmpty() &&
-                    trackIdentityKey(c.track.artistNames.substringBefore(","), c.track.name)
-                        .takeIf { it.isNotBlank() } in recency.excludedTrackKeys
-            }
+            .filterNot { c -> recency.excludesTrack(c.track.uri, trackFirstArtistName(c.track), c.track.name) }
             .map { c ->
-                val artistKey = c.track.artistNames.split(",").firstOrNull()?.trim()?.lowercase().orEmpty()
-                val artistPenalty = (recency.recentArtistCounts[artistKey] ?: 0) * SEED_RECENT_ARTIST_PENALTY
+                val artistCount = recentArtistCount(trackArtistCooldownLookupKeys(c.track), recency.recentArtistWindows)
+                if (artistCount > 0) {
+                    penalizedArtists++
+                    maxArtistCount = maxOf(maxArtistCount, artistCount)
+                }
+                val artistPenalty = recentArtistPenalty(artistCount, SEED_RECENT_ARTIST_PENALTY)
                 val trackPenalty = if (c.track.uri in recency.recentMixTrackUris) SEED_RECENT_TRACK_PENALTY else 0.0
-                CandidateTrack(
-                    track = c.track,
-                    score = c.score - artistPenalty - trackPenalty,
-                    verified = c.verified
-                )
+                c.copy(score = c.score - artistPenalty - trackPenalty)
             }
-        if (candidates.isEmpty()) return emptyList()
+        Log.d(
+            TAG,
+            "artist cooldown: $penalizedArtists/${candidates.size} candidates penalized, " +
+                "max count $maxArtistCount"
+        )
+        if (candidates.isEmpty()) return BuiltMix.EMPTY
 
-        // Loved-track injection (comfort anchor): low Discovery reserves a slice
-        // of the mix for the user's OWN loved tracks (not similars), genre-
-        // coherent with the seeds so it never reintroduces off-genre bleed. High
-        // Discovery tapers it to ZERO (pure discovery) — there is no floor. The
-        // injected tracks carry a mid-pack score so they COMPETE with the
-        // similars (no longer guaranteed/front-loaded), sampled per run so
-        // favourites rotate. The ones that make the cut close the mix, so Music
-        // Assistant's Autoplay continues from them (see orderAutoplaySeedTail).
+        // Loved-track injection (comfort anchor): Discovery sets a share of the mix
+        // for the user's OWN loved tracks (not similars), genre-coherent with the
+        // seeds so it never reintroduces off-genre bleed. High Discovery tapers it
+        // to zero, and there is no floor. Every loved track that qualifies is placed
+        // inside the target; when fewer qualify, the mix gets fewer and nothing fills
+        // the gap. They are sampled per run so favourites rotate. Half of them, at most
+        // MAX_LOVED_IN_TAIL, close the mix so Music Assistant's Autoplay continues from
+        // them (see orderAutoplaySeedTail), and the rest are spread through the body.
         val injectCount = seedTrackInjectCount(tuning.discovery, target)
         val injected = if (injectCount > 0) {
             lovedInjection(coherentGenres, coreFamilies, injectCount, mixSeed, recency, tuning.strictness)
@@ -943,7 +1325,17 @@ class SeedTrackMixGenerator @Inject constructor(
 
         val mix = mixEngine.buildFromCandidates(allCandidates, target, mixSeed, tuning.discovery)
         Log.d(TAG, "built ${mix.size} tracks (target $target) from ${candidates.size} discovery + ${injected.size} loved-injected")
-        return mix
+        val injectedUris = injected.mapTo(HashSet()) { it.track.uri }
+        Log.d(
+            TAG,
+            "loved share: wanted $injectCount, qualified ${injected.size}, " +
+                "placed ${mix.count { it.uri in injectedUris }}, " +
+                "in tail ${mix.takeLast(MA_AUTOPLAY_SEED_WINDOW).count { it.uri in injectedUris }}"
+        )
+        // The first candidate of a uri wins, the same order the engine dedupes in.
+        val originByUri = HashMap<String, String>(allCandidates.size)
+        for (c in allCandidates) originByUri.putIfAbsent(c.track.uri, c.origin)
+        return BuiltMix(mix, mix.associate { it.uri to originByUri[it.uri].orEmpty() })
     }
 
     /**
@@ -966,7 +1358,8 @@ class SeedTrackMixGenerator @Inject constructor(
         discovery: Double,
         mixSeed: Long,
         deadlineAt: Long,
-        serverGate: Semaphore
+        serverGate: Semaphore,
+        creditCounts: CreditFilterCounts
     ): List<CandidateTrack> {
         val seedRefs = activeSeeds
             .filter { it.artistUri.startsWith(LIBRARY_URI_PREFIX) }
@@ -1039,13 +1432,18 @@ class SeedTrackMixGenerator @Inject constructor(
         val seedNames = activeSeeds.mapTo(mutableSetOf()) { it.artistName.trim().lowercase() }
         val pool = LinkedHashMap<String, CachedSimilarArtist>()
         val rankByArtist = HashMap<String, Int>()
-        for (list in similarArtists) {
+        // The seed whose list ranked the artist best, for the debug dump of the queue.
+        val seedOfArtist = HashMap<String, SeedTrack>()
+        similarArtists.forEachIndexed { seedIndex, list ->
             list.forEachIndexed { rank, art ->
                 val key = art.name.trim().lowercase()
                 if (key.isEmpty() || key in seedNames) return@forEachIndexed
                 if (blocked.blocksArtist(art.uri, art.name)) return@forEachIndexed
                 pool.putIfAbsent(key, art)
-                rankByArtist[art.uri] = minOf(rankByArtist[art.uri] ?: Int.MAX_VALUE, rank)
+                if (rank < (rankByArtist[art.uri] ?: Int.MAX_VALUE)) {
+                    rankByArtist[art.uri] = rank
+                    seedOfArtist[art.uri] = seedRefs[seedIndex].first
+                }
             }
         }
         if (pool.isEmpty()) return emptyList()
@@ -1053,10 +1451,15 @@ class SeedTrackMixGenerator @Inject constructor(
         val dbGenres = playHistoryRepository.getArtistGenreMap(
             pool.values.filter { it.genres.isEmpty() }.map { it.uri }
         )
+        // Artists whose own uri holds no genre are looked up by name, once for the
+        // whole pool (see [genresByName]).
+        val byName = genresByName(
+            pool.values.filter { it.genres.isEmpty() && dbGenres[it.uri].isNullOrEmpty() }.map { it.name }
+        )
         val genresByArtist = HashMap<String, List<String>>(pool.size)
-        for (art in pool.values) genresByArtist[art.uri] = genresFor(art, dbGenres)
-        // Family is a RANKING signal, not a veto - except for the undescribable,
-        // which stay out. See [FamilyMatch] for the evidence behind each case.
+        for (art in pool.values) genresByArtist[art.uri] = genresFor(art, dbGenres, byName)
+        // Family is a RANKING signal, not a veto. See [FamilyMatch] for the
+        // evidence behind each case and [candidateFit] for how each is used.
         //
         // This used to drop every candidate whose family disagreed, and that is
         // what let unrelated tracks in rather than keeping them out. Measured over
@@ -1073,13 +1476,17 @@ class SeedTrackMixGenerator @Inject constructor(
         for (art in pool.values) {
             familyMatch[art.uri] = classifyFamily(genresByArtist[art.uri].orEmpty(), coreFamilies)
         }
-        val gated = pool.values.filter { familyMatch[it.uri] != FamilyMatch.UNKNOWN }
+        // An artist with no resolvable genre takes the family of the seed that
+        // found it (see [candidateFit]). Dropping them, as this route used to,
+        // removed mostly small artists and left the mix to the well-known ones.
+        val gated = pool.values.toList()
         val offFamily = gated.count { familyMatch[it.uri] == FamilyMatch.OFF }
+        val inherited = gated.count { familyMatch[it.uri] == FamilyMatch.UNKNOWN }
         Log.d(
             TAG,
-            "MA pool: ${pool.size} similar artists, ${gated.size} usable " +
+            "MA pool: ${pool.size} similar artists " +
                 "($offFamily off-family, kept at $OFF_FAMILY_SCALE; " +
-                "${pool.size - gated.size} dropped as undescribable)"
+                "$inherited inherited the seed's family)"
         )
         // Whatever we still cannot describe is left to LibraryGenreEnricher's
         // discovery phase, which walks the same similar-artist cache outside any
@@ -1116,7 +1523,7 @@ class SeedTrackMixGenerator @Inject constructor(
         // opposite of what OFF_FAMILY_SCALE means downstream.
         val byCloseness = gated.sortedWith(
             compareBy(
-                { familyMatch[it.uri] != FamilyMatch.ON },
+                { candidateFit(familyMatch[it.uri]).priority },
                 { rankByArtist[it.uri] ?: Int.MAX_VALUE }
             )
         )
@@ -1169,7 +1576,7 @@ class SeedTrackMixGenerator @Inject constructor(
         // which candidates make the cut instead of how well they fit.
         val trackLists = collected.sortedWith(
             compareBy(
-                { (art, _) -> familyMatch[art.uri] != FamilyMatch.ON },
+                { (art, _) -> candidateFit(familyMatch[art.uri]).priority },
                 { (art, _) -> rankByArtist[art.uri] ?: Int.MAX_VALUE }
             )
         )
@@ -1179,6 +1586,7 @@ class SeedTrackMixGenerator @Inject constructor(
 
         val out = mutableListOf<CandidateTrack>()
         val seenTitles = mutableSetOf<String>()
+        var inheritedOut = 0
         for ((art, tracks) in trackLists) {
             if (out.size >= wanted) break
             // What a candidate is worth: how similar the server said the artist is
@@ -1186,26 +1594,39 @@ class SeedTrackMixGenerator @Inject constructor(
             // the mix is anchored on.
             val rank = rankByArtist[art.uri] ?: MA_SIMILAR_MAX_PER_SEED
             val closeness = 1.0 - (rank.toDouble() / MA_SIMILAR_MAX_PER_SEED).coerceIn(0.0, 1.0)
-            val onFamily = familyMatch[art.uri] == FamilyMatch.ON
             // `verified` gates who may OPEN a mix, so it means "fits this mix",
-            // not merely "we can describe them". An off-family candidate is worth
-            // keeping in the tail but must never be the first thing the user hears.
-            val verified = onFamily
-            val artistScore = if (onFamily) closeness else closeness * OFF_FAMILY_SCALE
+            // not merely "we can describe them". An off-family or inherited
+            // candidate is worth keeping but must never be the first thing the
+            // user hears.
+            val fit = candidateFit(familyMatch[art.uri])
+            val verified = fit.verified
+            val inheritedFamily = familyMatch[art.uri].let { it == null || it == FamilyMatch.UNKNOWN }
+            val artistScore = closeness * fit.scale
+            val origin = "artist route: ${art.name} (seed ${seedOfArtist[art.uri]?.artistName.orEmpty()})" +
+                familyNote(familyMatch[art.uri])
             var taken = 0
-            for (t in tracks) {
-                if (taken >= MA_TRACKS_PER_ARTIST) break
-                // MA can return the same recording twice (album + single/remaster).
-                val titleKey = "${art.name.lowercase()}|${normalizeGenre(t.name)}"
-                if (t.uri.isBlank() || !seenTitles.add(titleKey)) continue
-                // A top track of an allowed artist can still credit a blocked one.
-                if (blocked.blocksAnyArtistOf(t)) continue
+            // MA can return the same recording twice (album + single/remaster), and
+            // a top track of an allowed artist can still credit a blocked one. Both
+            // are removed before the draw, so they cannot use one of its slots.
+            val eligible = ownTopTracks(tracks, art.uri, art.name, creditCounts)
+                .filter { t -> t.uri.isNotBlank() && !blocked.blocksAnyArtistOf(t) }
+                .filter { t -> "${art.name.lowercase()}|${normalizeGenre(t.name)}" !in seenTitles }
+                .distinctBy { t -> normalizeGenre(t.name) }
+            val drawn = pickTopTracks(
+                eligible,
+                MA_TRACKS_PER_ARTIST,
+                kotlin.random.Random(mixSeed + art.uri.hashCode())
+            )
+            for (t in drawn) {
+                seenTitles += "${art.name.lowercase()}|${normalizeGenre(t.name)}"
                 // Second track of an artist ranks just below the first.
                 out += CandidateTrack(
                     track = t,
                     score = artistScore - taken * MA_RANK_DECAY,
-                    verified = verified
+                    verified = verified,
+                    origin = origin
                 )
+                if (inheritedFamily) inheritedOut++
                 taken++
             }
         }
@@ -1213,7 +1634,8 @@ class SeedTrackMixGenerator @Inject constructor(
         Log.d(
             TAG,
             "artist route: ${out.size} playable tracks from ${trackLists.size} artists " +
-                "(on-family=$onFamilyOut, off-family=${out.size - onFamilyOut})"
+                "(on-family=$onFamilyOut, off-family=${out.size - onFamilyOut - inheritedOut}, " +
+                "$inheritedOut inherited the seed's family)"
         )
         return out
     }
@@ -1240,12 +1662,13 @@ class SeedTrackMixGenerator @Inject constructor(
         coreFamilies: Set<String>,
         perSeed: Int,
         deadlineAt: Long,
-        serverGate: Semaphore
+        serverGate: Semaphore,
+        creditCounts: CreditFilterCounts
     ): List<CandidateTrack> {
         val refs = seeds.take(SIMILAR_TRACK_SEED_LIMIT)
             .mapNotNull { seed -> parseArtistRef(seed.trackUri)?.let { seed to it } }
         if (refs.isEmpty()) return emptyList()
-        val seedTrackUris = seeds.mapTo(mutableSetOf()) { it.trackUri }
+        val seedRecordings = SeedRecordings(seeds)
         // Bounded by the same build budget as the artist route, and collected AS
         // RESULTS LAND rather than with awaitAll. This route runs on every build
         // now instead of only as a fallback, so one provider that never answers
@@ -1294,13 +1717,14 @@ class SeedTrackMixGenerator @Inject constructor(
         // Back into seed order: `landed` is in order of arrival, and a candidate's
         // score comes from its RANK within its seed's list, so the ordering below
         // must not depend on which provider answered first.
-        val lists = landed.sortedBy { (index, _) -> index }.map { (_, tracks) -> tracks }
+        val lists = landed.sortedBy { (index, _) -> index }
+            .map { (index, tracks) -> refs[index].first to tracks }
         if (!finishedInTime) {
             Log.d(TAG, "track route budget spent: kept ${lists.size}/${refs.size} seeds")
         }
         val kept = mutableListOf<CandidateTrack>()
         val seen = mutableSetOf<String>()
-        var dropped = 0
+        var inherited = 0
         var offFamily = 0
         // The same three-way family judgement the artist route uses, and this route
         // needs it at least as much: track-similarity follows one song's neighbours
@@ -1310,42 +1734,51 @@ class SeedTrackMixGenerator @Inject constructor(
         // indie-rock one.
         //
         // What changed is that a describable disagreement is now demoted instead of
-        // dropped. Dropping it was throwing away the good part of a coarse label:
-        // 44% of what this route returns has no resolvable family at all, and those
-        // still stay out.
+        // dropped. Dropping it was throwing away the good part of a coarse label.
+        // The 44% of what this route returns that has no resolvable family takes
+        // the seed track's family (see [candidateFit]).
         val dbGenres = playHistoryRepository.getArtistGenreMap(
-            lists.flatten().mapNotNull { it.artistUri }.distinct()
+            lists.flatMap { it.second }.mapNotNull { it.artistUri }.distinct()
         )
-        for (list in lists) {
+        // Tracks with no genre of their own and none under their artist's uri are
+        // looked up by the artist's name, once for the whole route.
+        val byName = genresByName(
+            lists.flatMap { it.second }
+                .filter { t -> t.genres.isEmpty() && t.artistUri?.let { dbGenres[it] }.isNullOrEmpty() }
+                .map { trackFirstArtistName(it) }
+        )
+        for ((seed, list) in lists) {
             list.forEachIndexed { rank, track ->
                 // The seed track itself always comes back first.
-                if (track.uri.isBlank() || track.uri in seedTrackUris) return@forEachIndexed
+                if (track.uri.isBlank() || seedRecordings.contains(track)) return@forEachIndexed
                 if (blocked.blocksAnyArtistOf(track)) return@forEachIndexed
                 if (!seen.add(track.uri)) return@forEachIndexed
-                val genres = trackCandidateGenres(track, dbGenres)
-                val match = classifyFamily(genres, coreFamilies)
-                if (match == FamilyMatch.UNKNOWN) {
-                    dropped++
+                if (isCompilationCredit(track)) {
+                    creditCounts.compilation++
                     return@forEachIndexed
                 }
+                val genres = trackCandidateGenres(track, dbGenres, byName)
+                val match = classifyFamily(genres, coreFamilies)
+                // A track with no resolvable genre takes the seed track's family.
+                if (match == FamilyMatch.UNKNOWN) inherited++
                 if (match == FamilyMatch.OFF) offFamily++
                 val closeness = 1.0 - (rank.toDouble() / perSeed).coerceIn(0.0, 1.0)
-                val onFamily = match == FamilyMatch.ON
-                val familyScale = if (onFamily) 1.0 else OFF_FAMILY_SCALE
+                val fit = candidateFit(match)
                 kept += CandidateTrack(
                     track = track,
-                    score = closeness * SIMILAR_TRACK_SCALE * familyScale,
+                    score = closeness * SIMILAR_TRACK_SCALE * fit.scale,
                     // Only an on-family candidate may open a mix; see the artist route.
-                    verified = onFamily
+                    verified = fit.verified,
+                    origin = "track route: seed ${seed.artistName} - ${seed.trackName}" + familyNote(match)
                 )
             }
         }
-        if (kept.isNotEmpty() || dropped > 0) {
+        if (kept.isNotEmpty()) {
             Log.d(
                 TAG,
                 "track route: ${kept.size} candidates from ${refs.size} seeds " +
-                    "(on-family=${kept.size - offFamily}, off-family=$offFamily, " +
-                    "$dropped dropped as undescribable)"
+                    "(on-family=${kept.size - offFamily - inherited}, off-family=$offFamily, " +
+                    "$inherited inherited the seed's family)"
             )
         }
         return kept
@@ -1356,23 +1789,55 @@ class SeedTrackMixGenerator @Inject constructor(
      * the track, then the DB's genres for its artist, then MusicBrainz. Null
      * family means unjudgeable, and those are kept but scored down.
      */
-    private suspend fun trackCandidateGenres(
+    private fun trackCandidateGenres(
         track: Track,
-        dbGenres: Map<String, List<String>>
+        dbGenres: Map<String, List<String>>,
+        byName: Map<String, List<String>>
     ): List<String> {
         track.genres.takeIf { it.isNotEmpty() }?.let { return it }
         track.artistUri?.let { uri ->
             dbGenres[uri]?.takeIf { it.isNotEmpty() }?.let { return orderByFamilyFrequency(it) }
         }
-        val name = track.artistNames.split(",").firstOrNull()?.trim().orEmpty()
+        val name = trackFirstArtistName(track).trim()
         if (name.isEmpty()) return emptyList()
+        return byName[name].orEmpty()
+    }
+
+    /**
+     * Genres of the artists named [names], keyed by the trimmed name: first what
+     * the database stores under any uri of exactly that name, then the MusicBrainz
+     * cache, which also catches a name stored in another case. One query each for
+     * the whole batch. The name is not reduced to a [genreKey], which drops Greek
+     * and Cyrillic letters and would join different artists.
+     *
+     * A candidate usually carries a provider uri with no row of its own, while the
+     * same artist's library uri holds the genres. Looking up the uri alone made
+     * MGMT and The Shins count as genre-less.
+     */
+    private suspend fun genresByName(names: List<String>): Map<String, List<String>> {
+        val wanted = names.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (wanted.isEmpty()) return emptyMap()
         return try {
-            musicBrainzGenreResolver.cachedGenres(name).orEmpty()
+            val stored = playHistoryRepository.getArtistGenreMapByName(wanted)
+                .mapValues { (_, genres) -> orderByFamilyFrequency(genres) }
+            val misses = wanted.filter { it !in stored }
+            // The MusicBrainz cache is keyed by the lowercased name.
+            val cached = if (misses.isEmpty()) {
+                emptyMap()
+            } else {
+                musicBrainzGenreResolver.cachedGenresFor(misses.map { MusicBrainzGenreResolver.ArtistRef(it) })
+            }
+            val fromCache = misses.mapNotNull { name ->
+                cached[name.lowercase()]?.let { name to it }
+            }.toMap()
+            Log.d(TAG, "genres by name: ${stored.size} stored, ${fromCache.size} cached, of ${wanted.size}")
+            stored + fromCache
         } catch (e: CancellationException) {
             // A cancelled build must stop, not carry on with an empty answer.
             throw e
-        } catch (_: Exception) {
-            emptyList()
+        } catch (e: Exception) {
+            Log.w(TAG, "genres by name failed: ${e.message}")
+            emptyMap()
         }
     }
 
@@ -1390,20 +1855,14 @@ class SeedTrackMixGenerator @Inject constructor(
      * frequency before dominantFamily reads "the first tag"; MA and MusicBrainz
      * both come weight-ordered already.
      */
-    private suspend fun genresFor(
+    private fun genresFor(
         art: CachedSimilarArtist,
-        dbGenres: Map<String, List<String>>
+        dbGenres: Map<String, List<String>>,
+        byName: Map<String, List<String>>
     ): List<String> {
         art.genres.takeIf { it.isNotEmpty() }?.let { return it }
         dbGenres[art.uri]?.takeIf { it.isNotEmpty() }?.let { return orderByFamilyFrequency(it) }
-        return try {
-            musicBrainzGenreResolver.cachedGenres(art.name).orEmpty()
-        } catch (e: CancellationException) {
-            // A cancelled build must stop, not carry on with an empty answer.
-            throw e
-        } catch (_: Exception) {
-            emptyList()
-        }
+        return byName[art.name.trim()].orEmpty()
     }
 
     private data class ArtistRef(val itemId: String, val provider: String)
@@ -1419,11 +1878,11 @@ class SeedTrackMixGenerator @Inject constructor(
     }
 
 
-    // The user's OWN loved tracks (score >= LOVED_INJECT_MIN_SCORE) that are
+    // The user's OWN loved tracks (score at least the Strictness floor) that are
     // genre-coherent with the mix, sampled and capped to [count]. These are real
-    // played URIs, injected directly (not via similars) as comfort anchors with a
-    // mid-pack score so they compete with (not dominate) the similars. Excludes
-    // recent-mix tracks so the anchors rotate.
+    // played URIs, injected directly (not via similars) as comfort anchors, and the
+    // engine places every one of them in the mix. Excludes recent-mix tracks so the
+    // anchors rotate.
     @Suppress("LongParameterList")
     private suspend fun lovedInjection(
         coherentGenres: Set<String>,
@@ -1442,7 +1901,9 @@ class SeedTrackMixGenerator @Inject constructor(
         val notRecent = raw.filter {
             it.trackUri.isNotBlank() &&
                 it.trackUri !in recency.recentMixTrackUris &&
-                !recency.blockedArtists.blocksArtist(it.artistUri, it.artistName)
+                !recency.blockedArtists.blocksArtist(it.artistUri, it.artistName) &&
+                // A loved track skipped lately is out too, like any other candidate.
+                !recency.excludesTrack(it.trackUri, it.artistName, it.trackName)
         }
         // Same gate as the discovery candidates, on the same data: the artist's
         // weight-ordered artist tags. Judging on the DB's track genres let an
@@ -1456,7 +1917,13 @@ class SeedTrackMixGenerator @Inject constructor(
         // jazz, which put a soul ballad in a french-electro mix.
         val envelopeTokens = genreTokens(coherentGenres)
         val envelopeFamilies = withAdjacentFamilies(coreFamilies)
-        val shuffled = rediscoveryOrder(dedupeByArtist(notRecent), kotlin.random.Random(mixSeed))
+        // The engine places every loved track it is given, so the artists of the last mixes
+        // go to the back of the queue here; otherwise the same few would return in every mix
+        // of a genre. They are not excluded, only tried last.
+        val shuffled = lovedByArtistCooldown(
+            rediscoveryOrder(dedupeByArtist(notRecent), kotlin.random.Random(mixSeed)),
+            recency.recentArtistWindows
+        )
         val picked = mutableListOf<SeedTrack>()
         var scanned = 0
         for (row in shuffled) {
@@ -1469,18 +1936,11 @@ class SeedTrackMixGenerator @Inject constructor(
         }
         Log.d(TAG, "loved-inject: want=$count scanned=$scanned/${shuffled.size} -> injected ${picked.size}")
         return picked.map { seed ->
-            val uri = seed.trackUri
-            val sep = uri.indexOf("://")
             CandidateTrack(
-                track = Track(
-                    itemId = uri.substringAfterLast("/").ifBlank { uri },
-                    provider = if (sep > 0) uri.substring(0, sep) else "",
-                    name = seed.trackName,
-                    uri = uri,
-                    artistNames = seed.artistName
-                ),
+                track = lovedInjectionTrack(seed),
                 score = OWN_INJECT_SCORE,
-                source = CandidateSource.OWN_LOVED
+                source = CandidateSource.OWN_LOVED,
+                origin = "loved injection"
             )
         }
     }
@@ -1663,9 +2123,10 @@ class SeedTrackMixGenerator @Inject constructor(
         val primaryPool = anchorable.take(varietyWindow(tuning.variety, anchorable.size))
         // Genre movement. exactFresh always rotates the sub-genre (avoid the
         // exact genres of recent mixes) so we never lock onto one thing; on top
-        // of that, Variety is the probability that this mix leaves the recent
-        // FAMILY altogether. The preference is honoured only while it still
-        // leaves a real choice: with fewer than PRIMARY_PREFERENCE_MIN options
+        // of that, Variety is the probability that this mix leaves the families
+        // of the last two seed-track mixes that reached the queue with a cluster
+        // (see hopAvoidedFamilies). The preference is honoured only while it
+        // still leaves a real choice: with fewer than PRIMARY_PREFERENCE_MIN options
         // the two rules have narrowed the field to a near-deterministic pick, so
         // we drop the family preference (then exact freshness, then the whole
         // window) rather than hand back the same cluster as last time.
@@ -1679,11 +2140,11 @@ class SeedTrackMixGenerator @Inject constructor(
         // the variety dice said "no hop", which was half the time. Measured over
         // 23 mixes: 11 landed in rock and the listener saw "alternative" again
         // and again. Variety now only ever pushes AWAY, never back.
-        val recentFamilies = genreFamilies(recency.recentClusterGenres)
+        val recentFamilies = hopAvoidedFamilies(recency.recentClusters)
         val hop = shouldHopFamily(tuning.variety, random)
         // The recent clusters are persisted and the seed genres may come from
         // MusicBrainz, so the two are compared by key, not by spelling.
-        val recentClusterKeys = genreKeys(recency.recentClusterGenres)
+        val recentClusterKeys = genreKeys(recency.recentClusters.flatten())
         val exactFresh = primaryPool.filter { seed ->
             coherenceGenres(seed).none { genreKey(it) in recentClusterKeys }
         }
@@ -1699,40 +2160,46 @@ class SeedTrackMixGenerator @Inject constructor(
             exactFresh.size >= PRIMARY_PREFERENCE_MIN -> exactFresh
             else -> primaryPool
         }
-        val primary = freshPool.ifEmpty { primaryPool }.shuffled(random).first()
-        val primaryGenres = genresBySeed[primary.trackUri].orEmpty()
-        val primaryFamily = dominantFamily(primaryGenres)
-        val cluster = byArtist.filter { seed ->
-            seed.trackUri == primary.trackUri ||
-                seedJoinsCluster(genresBySeed[seed.trackUri].orEmpty(), primaryGenres, primaryFamily)
+        // The primaries are tried in the drawn order: the first whose coherent
+        // cluster reaches MIN_COHERENT_SEEDS anchors the mix (see pickCoherentPrimary).
+        val adjacencyKeys = genreAdjacencyKeys()
+        val pick = pickCoherentPrimary(
+            freshPool.ifEmpty { primaryPool }.shuffled(random),
+            MIN_COHERENT_SEEDS,
+            clusterOf = { clusterAround(it, byArtist, genresBySeed, adjacencyKeys) },
+            coherentSeeds = { it.coherentSeeds }
+        )
+        if (pick.rejected.isNotEmpty()) {
+            Log.d(
+                TAG,
+                "coherence floor: ${pick.rejected.size} primaries under $MIN_COHERENT_SEEDS seeds passed over (" +
+                    pick.rejected.take(LOGGED_REJECTED_PRIMARIES)
+                        .joinToString { (seed, n) -> "'${seed.artistName}' $n" } + ")"
+            )
         }
+        val primary = pick.primary
+        val cluster = pick.cluster
+        val primaryGenres = cluster.primaryGenres
+        val primaryFamily = cluster.primaryFamily
+        val sameGenre = cluster.sameGenre
+        val adjacentFamily = cluster.adjacentFamily
+        val refused = cluster.refused
         // The primary keeps its uniform draw from the (already score-ranked and
         // variety-windowed) freshPool, because rotating the anchor is the whole
         // point of Variety. The remaining seeds are where Strictness had no say
         // at all, so they are drawn score-weighted instead of plain-shuffled,
         // then ordered so the ones that can actually produce candidates come
         // first (see productiveFirst).
-        //
-        // Seeds sharing the primary's exact GENRE are seated before the ones that
-        // only share its family, because only eight seeds survive `take` and the
-        // family is far too broad to spend them on: an anchor on post rock filled
-        // seven of its eight seats with indie and produced a mix with two
-        // post-rock tracks in it. Both groups keep the score-weighted,
-        // productive-first ordering, so this changes WHICH seeds are seated, not
-        // how each group is ranked.
-        val others = cluster.filter { it.trackUri != primary.trackUri }
-        val (sameGenre, widerFamily) = partitionByExactGenre(others, primaryGenres) {
-            genresBySeed[it.trackUri].orEmpty()
-        }
         fun seated(list: List<SeedTrack>) =
             productiveFirst(strictnessWeightedOrder(list, tuning.strictness, random))
-        val ordered = listOf(primary) + seated(sameGenre) + seated(widerFamily)
+        val ordered = listOf(primary) + seated(sameGenre) + seated(adjacentFamily)
         val result = ordered.take(SEED_COUNT)
         Log.d(
             TAG,
             "cluster around '${primary.artistName}' (${primaryGenres.joinToString("/")}" +
                 "${primaryFamily?.let { " -> $it" }.orEmpty()}): ${result.size} seeds " +
-                "(${sameGenre.size} share its genre, ${widerFamily.size} only its family; " +
+                "(${sameGenre.size} share its genre, ${adjacentFamily.size} adjacent, " +
+                "${refused.size} family-only refused; " +
                 "hop=$hop preferred=${preferred.size} exactFresh=${exactFresh.size} " +
                 "pool=${primaryPool.size} -> picked from ${freshPool.size})"
         )
@@ -1745,6 +2212,62 @@ class SeedTrackMixGenerator @Inject constructor(
             setOfNotNull(primaryFamily),
             mixLabel(result.map { genresBySeed[it.trackUri].orEmpty() }, primaryFamily)
         )
+    }
+
+    /**
+     * The seeds of [byArtist] that may join a cluster around [primary], split as the
+     * mix seats them.
+     *
+     * Seeds sharing the primary's exact genre are seated before the ones that only
+     * share its family, because only eight seeds survive and the family is far too
+     * broad to spend them on: an anchor on post rock filled seven of its eight seats
+     * with indie and produced a mix with two post-rock tracks in it. A family-only
+     * seed is seated only when one of its genres is adjacent to one of the
+     * primary's; the rest are refused even when the cluster ends up short of
+     * SEED_COUNT (see [seedNearPrimaryGenre]).
+     */
+    private fun clusterAround(
+        primary: SeedTrack,
+        byArtist: List<SeedTrack>,
+        genresBySeed: Map<String, List<String>>,
+        adjacencyKeys: Map<String, Set<String>>
+    ): SeedCluster {
+        val primaryGenres = genresBySeed[primary.trackUri].orEmpty()
+        val primaryFamily = dominantFamily(primaryGenres)
+        val others = byArtist.filter { seed ->
+            seed.trackUri != primary.trackUri &&
+                seedJoinsCluster(genresBySeed[seed.trackUri].orEmpty(), primaryGenres, primaryFamily)
+        }
+        val (sameGenre, widerFamily) = partitionByExactGenre(others, primaryGenres) {
+            genresBySeed[it.trackUri].orEmpty()
+        }
+        val primaryKeys = genreKeys(primaryGenres)
+        val (adjacentFamily, refused) = widerFamily.partition { seed ->
+            seedNearPrimaryGenre(genresBySeed[seed.trackUri].orEmpty(), primaryKeys, adjacencyKeys)
+        }
+        return SeedCluster(primaryGenres, primaryFamily, sameGenre, adjacentFamily, refused)
+    }
+
+    private class SeedCluster(
+        val primaryGenres: List<String>,
+        val primaryFamily: String?,
+        val sameGenre: List<SeedTrack>,
+        val adjacentFamily: List<SeedTrack>,
+        val refused: List<SeedTrack>
+    ) {
+        /** The primary plus the seeds that may be seated around it. */
+        val coherentSeeds: Int get() = 1 + sameGenre.size + adjacentFamily.size
+    }
+
+    /** The genre adjacency map by [genreKey]; empty when it cannot be read. */
+    private suspend fun genreAdjacencyKeys(): Map<String, Set<String>> = try {
+        adjacencyByKey(playHistoryRepository.getGenreAdjacencyMap())
+    } catch (e: CancellationException) {
+        // A cancelled build must stop, not carry on with an empty answer.
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "genre adjacency failed: ${e.message}")
+        emptyMap()
     }
 
     /**

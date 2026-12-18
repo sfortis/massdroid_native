@@ -1834,14 +1834,16 @@ class SendspinAudioController(
         }
     }
 
+    // Only external controls call these (media keys, the media session, the TV service), so they
+    // follow the external skip setting on audiobooks and podcast episodes.
     fun handleNext() {
         val id = sendspinPlayerId ?: return
-        scope.launch { playerRepository.next(id) }
+        scope.launch { playerRepository.externalSkip(id, forward = true) }
     }
 
     fun handlePrev() {
         val id = sendspinPlayerId ?: return
-        scope.launch { playerRepository.previous(id) }
+        scope.launch { playerRepository.externalSkip(id, forward = false) }
     }
 
     fun handleSeek(posMs: Long) {

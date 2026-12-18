@@ -155,6 +155,7 @@ class PlaybackService : MediaLibraryService() {
                 flowOf(false)
             },
             onSignedOut = { androidAutoBrowseController.clearSearchCache() },
+            externalSkipMode = settingsRepository.externalSkipMode,
         )
         androidAutoController.start(androidAutoBrowseController.callback)
     }

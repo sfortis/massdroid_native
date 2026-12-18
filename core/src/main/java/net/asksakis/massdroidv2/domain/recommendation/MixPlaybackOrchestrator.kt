@@ -112,13 +112,18 @@ private const val SMART_MIX_EXPANSION_SEED_LIMIT = 5
 private const val SMART_MIX_SIMILARS_PER_SEED = 20
 private const val LIBRARY_ARTIST_PREFIX = "library://artist/"
 private const val RECENT_ARTIST_APPEARANCE_PENALTY = 1.0
-private const val RECENT_ARTIST_HISTORY_DEPTH = 4
+// Raised 4 -> 8 on 2026-11-20. A small genre family comes back after five to
+// eight mixes, and at depth 4 its artists were free again by then: two darkwave
+// mixes eight mixes apart shared 22 of 40 artists.
+private const val RECENT_ARTIST_HISTORY_DEPTH = 8
 private const val RECENT_GENRE_EXCLUSION_DEPTH = 3
 // Seed-track clusters rotate deeper than the genre engine's picked genre: the
 // seed pool now spans ~37 distinct anchor genres on a real library, so keeping
 // six mixes of history spreads consecutive mixes across it instead of cycling
 // three clusters. Falls back gracefully (the generator drops to the full window
 // when nothing outside the history is left), so a thin library is unaffected.
+// The whole window drives the exact-genre rotation; a family hop avoids only the
+// families of the newest two clusters (HOP_FAMILY_AVOID_DEPTH in the generator).
 private const val SEED_CLUSTER_ROTATION_DEPTH = 6
 private const val SMART_MIX_FAVORITES_QUERY_LIMIT = 500
 private const val ARTIST_TRACK_CACHE_TTL_MS = 12 * 60 * 60 * 1000L
@@ -134,6 +139,10 @@ private const val GENRE_RADIO_METADATA_ERROR_CODE = 999
 // Self-loaded library context (car path) is reused within this window so a Smart
 // Mix immediately followed by a Genre Radio does not re-run the full library load.
 private const val CONTEXT_SELF_LOAD_TTL_MS = 30_000L
+// The origin label of a genre-engine track in the debug dump of the queue.
+private const val GENRE_ENGINE_ORIGIN = "genre engine"
+// The origin label of every track the Music Assistant server radio queued for a Genre Radio.
+private const val SERVER_RADIO_ORIGIN = "server radio"
 
 private data class SmartMixResult(
     val tracks: List<Track>,
@@ -143,7 +152,9 @@ private data class SmartMixResult(
      * the rotation slot is consumed only once Music Assistant has accepted the
      * queue. Empty for the genre engine, which rotates on [genre] instead.
      */
-    val clusterGenres: Set<String> = emptySet()
+    val clusterGenres: Set<String> = emptySet(),
+    /** Where each track came from, by uri; empty for the genre engine. */
+    val origins: Map<String, String> = emptyMap()
 )
 
 /**
@@ -174,10 +185,7 @@ internal fun cooldownFor(tracks: List<Track>, result: QueueLoadResultView): MixC
     val accepted = result.acceptedUris.toSet()
     if (accepted.isEmpty()) return MixCooldown(emptySet(), emptySet())
     val acceptedTracks = tracks.filter { it.uri in accepted }
-    val artistKeys = acceptedTracks.mapNotNullTo(mutableSetOf()) { track ->
-        MediaIdentity.canonicalArtistKey(track.artistItemId, track.artistUri)
-            ?: track.artistNames.split(",").firstOrNull()?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-    }
+    val artistKeys = acceptedTracks.flatMapTo(mutableSetOf()) { trackArtistCooldownKeys(it) }
     return MixCooldown(acceptedTracks.mapTo(mutableSetOf()) { it.uri }, artistKeys)
 }
 
@@ -272,6 +280,8 @@ class MixPlaybackOrchestrator @Inject constructor(
 
     // ---- BLL / decade scoring (self-loaded from local DB, cached) ----
     private var bllArtistScoreMap = emptyMap<String, Double>()
+    /** The artist names of the rows [bllArtistScoreMap] was built from, by URI, for the artist cooldown. */
+    private var bllArtistNames = emptyMap<String, String>()
     private var artistDominantDecades = emptyMap<String, Int>()
 
     // ---- Smart-filter snapshot (refreshed per build) ----
@@ -294,8 +304,9 @@ class MixPlaybackOrchestrator @Inject constructor(
     private val recentSmartMixHistory: ArrayDeque<Set<String>> = ArrayDeque()
     private val recentSmartMixArtists: ArrayDeque<Set<String>> = ArrayDeque()
     private val recentSmartMixGenres: ArrayDeque<String> = ArrayDeque()
-    // Cluster genres of the last few SEED-TRACK smart mixes: the generator's
-    // primary-seed pick avoids these so consecutive mixes rotate genre families.
+    // Cluster genres of the last few SEED-TRACK smart mixes, oldest first: the
+    // generator's primary-seed pick avoids their exact genres, and a family hop
+    // avoids the families of the newest ones, so consecutive mixes rotate.
     private val recentSeedClusterGenres: ArrayDeque<Set<String>> = ArrayDeque()
     // The cluster rotation is the one cool-down that must outlive the process:
     // Android kills a backgrounded app routinely, and an empty window let the next
@@ -343,6 +354,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         selfLoadedContextAtMs = 0L
         selfLoadedExcluded = emptySet()
         bllArtistScoreMap = emptyMap()
+        bllArtistNames = emptyMap()
         artistDominantDecades = emptyMap()
         smartArtistScoreMap = emptyMap()
         excludedArtistUris = emptySet()
@@ -384,7 +396,8 @@ class MixPlaybackOrchestrator @Inject constructor(
             val mixResult = buildSmartMixTracks()
             if (mixResult.tracks.size < SMART_MIX_MIN_TRACKS) return MixResult.NotEnoughData
             playGeneratedMix(
-                queueId, mixResult.tracks, mixResult.genre, "smartMix", mixResult.clusterGenres
+                queueId, mixResult.tracks, mixResult.genre, "smartMix", mixResult.clusterGenres,
+                origins = mixResult.origins.ifEmpty { mixResult.tracks.associate { it.uri to GENRE_ENGINE_ORIGIN } }
             )
             return MixResult.Played(mixResult.tracks.size, mixResult.genre)
         } catch (e: CancellationException) {
@@ -431,11 +444,15 @@ class MixPlaybackOrchestrator @Inject constructor(
             // engine as Smart Mix, seeded from the user's in-genre tracks). Falls
             // through to the server radio when there are too few in-genre seeds.
             val seedMix = buildGenreRadioSeedMix(genre)
-            if (seedMix.size >= SMART_MIX_MIN_TRACKS) {
-                playGeneratedMix(queueId, seedMix, genre, "genreRadio[$genre]")
-                return MixResult.Played(seedMix.size, genre)
+            if (seedMix.tracks.size >= SMART_MIX_MIN_TRACKS) {
+                playGeneratedMix(queueId, seedMix.tracks, genre, "genreRadio[$genre]", origins = seedMix.origins)
+                return MixResult.Played(seedMix.tracks.size, genre)
             }
-            Log.d(TAG, "Genre radio '$genre': seed-track yielded ${seedMix.size} (<$SMART_MIX_MIN_TRACKS), using server radio")
+            Log.d(
+                TAG,
+                "Genre radio '$genre': seed-track yielded ${seedMix.tracks.size} " +
+                    "(<$SMART_MIX_MIN_TRACKS), using server radio"
+            )
 
             val focusDecade = loadGenreRadioFocusDecade(genre, baseCandidateUris)
             val rankedUris = rankGenreRadioArtistUris(baseCandidateUris, focusDecade)
@@ -471,7 +488,7 @@ class MixPlaybackOrchestrator @Inject constructor(
                 return MixResult.StartTimeout
             }
             sanitizeGenreRadioQueue(queueId, genre)
-            logQueueContents(queueId, "genreRadio[$genre]", awaitQueueItems = true)
+            logQueueContents(queueId, "genreRadio[$genre]", awaitQueueItems = true) { SERVER_RADIO_ORIGIN }
             return MixResult.Started
         } catch (e: CancellationException) {
             throw e
@@ -535,8 +552,9 @@ class MixPlaybackOrchestrator @Inject constructor(
             val suppressed = smartListeningRepository.getSuppressedArtistUris(days = 120)
             val metrics = smartListeningRepository.getArtistMetrics(days = 120)
             excludedArtistUris = blocked + suppressed
-            excludedTrackUris = smartListeningRepository.getSuppressedTrackUris()
-            excludedTrackKeys = smartListeningRepository.getSuppressedTrackKeys()
+            val excludedTracks = smartListeningRepository.getMixExcludedTracks()
+            excludedTrackUris = excludedTracks.uris
+            excludedTrackKeys = excludedTracks.keys
             smartArtistScoreMap = metrics.mapValues { it.value.score }
         } else {
             excludedArtistUris = blocked
@@ -577,12 +595,13 @@ class MixPlaybackOrchestrator @Inject constructor(
 
     private suspend fun ensureBllArtistScoresLoaded() {
         if (bllArtistScoreMap.isNotEmpty()) return
-        bllArtistScoreMap = try {
+        val rows = try {
             playHistoryRepository.getScoredArtists(days = 90, limit = BLL_ARTIST_SCORE_LIMIT)
-                .toScoreMap()
         } catch (_: Exception) {
-            emptyMap()
+            emptyList()
         }
+        bllArtistScoreMap = rows.toScoreMap()
+        bllArtistNames = rows.associate { it.artistUri to it.artistName }
     }
 
     private suspend fun ensureArtistDecadesLoaded() {
@@ -704,7 +723,8 @@ class MixPlaybackOrchestrator @Inject constructor(
         tracks: List<Track>,
         pickedGenre: String?,
         logSource: String,
-        clusterGenres: Set<String> = emptySet()
+        clusterGenres: Set<String> = emptySet(),
+        origins: Map<String, String> = emptyMap()
     ) {
         val result = withGeneratedQueueMode(
             queueId,
@@ -717,7 +737,7 @@ class MixPlaybackOrchestrator @Inject constructor(
             )
         }
         commitMixCooldowns(tracks, result, pickedGenre, clusterGenres)
-        logQueueContents(queueId, logSource, awaitQueueItems = true)
+        logQueueContents(queueId, logSource, awaitQueueItems = true, origins = originLookup(tracks, origins))
     }
 
     /**
@@ -826,7 +846,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         // Name the mix after the cluster it anchored on. This used to be null, so
         // the phone fell back to the generic "Smart mix ready" on every seed-track
         // run and only ever named a genre on the rarer genre-engine fallback.
-        return SmartMixResult(result.tracks, result.clusterLabel, clusterGenres)
+        return SmartMixResult(result.tracks, result.clusterLabel, clusterGenres, result.origins)
     }
 
     /**
@@ -905,7 +925,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         }
     }
 
-    private suspend fun buildGenreRadioSeedMix(genre: String): List<Track> =
+    private suspend fun buildGenreRadioSeedMix(genre: String): SeedTrackMixGenerator.SeedMixResult =
         seedTrackMixGenerator.buildGenreRadio(genre, seedTuning(), smartMixTrackTarget(), currentRecency())
 
     private fun seedTuning() =
@@ -915,10 +935,10 @@ class MixPlaybackOrchestrator @Inject constructor(
         excludedTrackUris = excludedTrackUris,
         excludedTrackKeys = excludedTrackKeys,
         anchorFamilies = anchorFamiliesCache,
-        recentArtistCounts = recentSmartMixArtists.flatten().groupingBy { it }.eachCount(),
+        recentArtistWindows = recentSmartMixArtists.toList(),
         recentMixTrackUris = recentSmartMixHistory.flatten().toSet(),
         blockedArtists = blockedArtists,
-        recentClusterGenres = recentSeedClusterGenres.flatten().toSet()
+        recentClusters = recentSeedClusterGenres.toList()
     )
 
     private suspend fun buildSmartMixTracks(): SmartMixResult {
@@ -966,32 +986,30 @@ class MixPlaybackOrchestrator @Inject constructor(
         val random = kotlin.random.Random(mixSeed)
         val recentMixTrackUris = recentSmartMixHistory.flatten().toSet()
         val mixExcludedTrackUris = excludedTrackUris + recentMixTrackUris
-        val recentArtistAppearances = recentSmartMixArtists.flatten()
-            .groupingBy { it }
-            .eachCount()
-        val recencyPenaltyByKey: Map<String, Double> = recentArtistAppearances
-            .mapValues { (_, count) -> count * RECENT_ARTIST_APPEARANCE_PENALTY }
+        val recentArtistWindows = recentSmartMixArtists.toList()
         val rawArtistScores = try {
             playHistoryRepository.getScoredArtists(days = 120, limit = 40)
         } catch (_: Exception) {
             emptyList()
         }
-        val artistScores = if (recencyPenaltyByKey.isEmpty()) {
+        fun cooldownPenalty(uri: String, name: String?): Double {
+            val keys = artistCooldownLookupKeys(null, uri, name) + uri
+            return recentArtistPenalty(recentArtistCount(keys, recentArtistWindows), RECENT_ARTIST_APPEARANCE_PENALTY)
+        }
+        val artistScores = if (recentArtistWindows.isEmpty()) {
             rawArtistScores
         } else {
             rawArtistScores.map { score ->
-                val key = MediaIdentity.artistKeyFromUri(score.artistUri) ?: score.artistUri
-                val penalty = recencyPenaltyByKey[key] ?: 0.0
+                val penalty = cooldownPenalty(score.artistUri, score.artistName)
                 if (penalty == 0.0) score else score.copy(score = score.score - penalty)
             }
         }
-        val bllForMix: Map<String, Double> = if (recencyPenaltyByKey.isEmpty()) {
+        val bllForMix: Map<String, Double> = if (recentArtistWindows.isEmpty()) {
             bllArtistScoreMap
         } else {
-            bllArtistScoreMap.mapValues { (uri, score) ->
-                val key = MediaIdentity.artistKeyFromUri(uri) ?: uri
-                score - (recencyPenaltyByKey[key] ?: 0.0)
-            }
+            // The BLL map holds no names, so they come from the same getScoredArtists rows,
+            // and both scores that MixEngine receives get the same penalty.
+            bllArtistScoreMap.mapValues { (uri, score) -> score - cooldownPenalty(uri, bllArtistNames[uri]) }
         }
         val genreScores = try {
             genreRepository.scoredGenres(days = 120, limit = 10)
@@ -1696,6 +1714,7 @@ class MixPlaybackOrchestrator @Inject constructor(
             var previousArtistKeys = emptySet<String>()
             val removeQueueItemIds = mutableListOf<String>()
             var offGenreCount = 0
+            var excludedCount = 0
 
             items.forEachIndexed { index, item ->
                 val track = item.track
@@ -1713,14 +1732,19 @@ class MixPlaybackOrchestrator @Inject constructor(
                     previousArtistKeys.isNotEmpty() &&
                     artistKeys.any { it in previousArtistKeys }
                 val blockedArtist = artistKeys.any { it in excludedArtistUris }
+                // The server radio knows nothing of the listener's skips and dislikes.
+                val excludedTrack = track != null && isExcludedFromMixes(
+                    track.uri, trackFirstArtistName(track), track.name, excludedTrackUris, excludedTrackKeys
+                )
 
                 val artistName = track?.artistNames?.split(",")?.firstOrNull()?.trim()
                 val artistGenres = artistName?.let { artistGenreMap[it.lowercase()] }
                 val offGenre = !artistGenres.isNullOrEmpty() &&
                     artistGenres.none { isGenreRelated(it, genre) }
 
-                if (duplicateTrack || consecutiveSameArtist || offGenre || blockedArtist) {
+                if (duplicateTrack || consecutiveSameArtist || offGenre || blockedArtist || excludedTrack) {
                     removeQueueItemIds += item.queueItemId
+                    if (excludedTrack) excludedCount++
                     if (offGenre) {
                         offGenreCount++
                         Log.d(TAG, "sanitize off-genre: ${track?.artistNames} - ${track?.name} genres=$artistGenres")
@@ -1737,7 +1761,8 @@ class MixPlaybackOrchestrator @Inject constructor(
             }
             Log.d(
                 TAG,
-                "sanitizeGenreRadioQueue[$genre]: removed ${removeQueueItemIds.size} items ($offGenreCount off-genre)"
+                "sanitizeGenreRadioQueue[$genre]: removed ${removeQueueItemIds.size} items " +
+                    "($offGenreCount off-genre, $excludedCount excluded)"
             )
         } catch (e: Exception) {
             Log.w(TAG, "sanitizeGenreRadioQueue failed: ${e.message}")
@@ -1899,8 +1924,30 @@ class MixPlaybackOrchestrator @Inject constructor(
     // Logging
     // ---------------------------------------------------------------------------
 
+    /**
+     * Finds a queued track's origin by its uri, or by the recording when Music
+     * Assistant queued another version than the one requested.
+     */
+    private fun originLookup(tracks: List<Track>, origins: Map<String, String>): (Track) -> String? {
+        if (origins.isEmpty()) return { null }
+        val byRecording = tracks.mapNotNull { t ->
+            val origin = origins[t.uri] ?: return@mapNotNull null
+            trackIdentityKey(t.artistNames.substringBefore(","), t.name).takeIf { it.isNotBlank() }?.let { it to origin }
+        }.toMap()
+        return { t ->
+            origins[t.uri]
+                ?: byRecording[trackIdentityKey(t.artistNames.substringBefore(","), t.name)]
+                ?: "origin unknown"
+        }
+    }
+
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun logQueueContents(queueId: String, source: String, awaitQueueItems: Boolean = false) {
+    private suspend fun logQueueContents(
+        queueId: String,
+        source: String,
+        awaitQueueItems: Boolean = false,
+        origins: (Track) -> String? = { null }
+    ) {
         try {
             val baselineTrackUri = playerRepository.queueState.value?.currentItem?.track?.uri
                 ?: playerRepository.selectedPlayer.value?.currentMedia?.uri
@@ -1913,7 +1960,8 @@ class MixPlaybackOrchestrator @Inject constructor(
             items.forEachIndexed { i, item ->
                 val artist = item.track?.artistNames ?: ""
                 val name = item.track?.name ?: item.name
-                Log.d(TAG, "  #${i + 1}: $artist - $name")
+                val origin = item.track?.let(origins)?.let { "  [$it]" }.orEmpty()
+                Log.d(TAG, "  #${i + 1}: $artist - $name$origin")
             }
         } catch (e: Exception) {
             Log.w(TAG, "logQueueContents failed: ${e.message}")

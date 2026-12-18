@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +80,7 @@ internal fun SwipeableAlbumArt(
     canSwipeNext: Boolean = true,
     onHaptic: () -> Unit = {},
     landscapeHeight: Dp? = null,
+    portraitMaxHeight: Dp = Dp.Unspecified,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -137,9 +140,14 @@ internal fun SwipeableAlbumArt(
     // ratio exact too. The travel below is computed from that ratio, so a
     // surface wider than it claims to be uncovers the art either side: at 1.38 instead of 1.23
     // the next cover sat in plain view beside the current one.
+    //
+    // In portrait the surface runs the full width unless that makes it taller than
+    // [portraitMaxHeight]. Then it keeps its shape at that height and sits centred, so the
+    // controls under it stay on a screen that is nearly square, such as the inner screen of a
+    // foldable (#93).
     val aspect = if (landscapeHeight == null) SURFACE_ASPECT else SURFACE_ASPECT_COMPACT
     val outerModifier = if (landscapeHeight == null) {
-        Modifier.fillMaxWidth().aspectRatio(aspect)
+        Modifier.fillMaxWidth().wrapContentWidth().heightIn(max = portraitMaxHeight).aspectRatio(aspect)
     } else {
         Modifier.size(width = landscapeArtSurfaceWidth(landscapeHeight), height = landscapeHeight)
     }
@@ -403,6 +411,9 @@ internal fun SwipeableAlbumArt(
  */
 fun landscapeArtSurfaceHeight(availableHeight: Dp, availableWidth: Dp): Dp =
     minOf(availableHeight, availableWidth / SURFACE_ASPECT_COMPACT).coerceAtLeast(0.dp)
+
+/** The height of the portrait surface when it runs the full [widthPx], in pixels. */
+internal fun portraitArtSurfaceHeightPx(widthPx: Int): Int = (widthPx / SURFACE_ASPECT).toInt()
 
 /** The width of the landscape surface at [surfaceHeight]. */
 private fun landscapeArtSurfaceWidth(surfaceHeight: Dp): Dp = surfaceHeight * SURFACE_ASPECT_COMPACT

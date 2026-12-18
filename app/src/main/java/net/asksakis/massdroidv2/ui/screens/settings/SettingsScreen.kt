@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.BugReport
@@ -130,6 +131,7 @@ import net.asksakis.massdroidv2.data.sendspin.SendspinState
 import net.asksakis.massdroidv2.data.sendspin.SyncProbeOutcome
 import net.asksakis.massdroidv2.ui.components.MdTextButton
 import net.asksakis.massdroidv2.ui.permissions.AppPermissions
+import net.asksakis.massdroidv2.domain.player.ExternalSkipMode
 import net.asksakis.massdroidv2.domain.AppLinks
 import net.asksakis.massdroidv2.domain.model.QueueConfigOption
 import net.asksakis.massdroidv2.domain.model.SendspinAudioFormat
@@ -304,6 +306,7 @@ private fun CategoryList(
                 onClick = { onSelect(SettingsCategory.NFC_TAGS) }
             )
         }
+        ExternalSkipRow(viewModel)
         SettingsSectionDivider()
         SettingsSectionHeader("Discovery")
         SettingsNavigationRow(
@@ -347,6 +350,35 @@ private fun ThemeRow(viewModel: SettingsViewModel) {
         onSelect = viewModel::setThemeMode
     )
 }
+
+/**
+ * What next and previous on headphones, the lock screen, a watch or the car do on an audiobook
+ * or a podcast episode, and the step of the Now Playing seek buttons there (#94). The app's own
+ * next and previous are not affected.
+ */
+@Composable
+private fun ExternalSkipRow(viewModel: SettingsViewModel) {
+    val mode by viewModel.externalSkipMode.collectAsStateWithLifecycle(initialValue = ExternalSkipMode.DEFAULT)
+    SettingsChoiceRow(
+        title = "Skip on audiobooks and podcasts",
+        icon = Icons.Default.Headphones,
+        options = EXTERNAL_SKIP_OPTIONS,
+        selectedValue = mode.name,
+        onSelect = viewModel::setExternalSkipMode
+    )
+}
+
+/** The external skip modes with their labels. */
+private val EXTERNAL_SKIP_OPTIONS = listOf(
+    QueueConfigOption(
+        value = ExternalSkipMode.CHAPTER_OR_EPISODE.name,
+        title = "Chapter or episode",
+        description = "Headphone and car next/previous move one chapter or episode. The seek buttons skip 30 seconds."
+    ),
+    QueueConfigOption(value = ExternalSkipMode.SEEK_10.name, title = "Seek 10 seconds"),
+    QueueConfigOption(value = ExternalSkipMode.SEEK_15.name, title = "Seek 15 seconds"),
+    QueueConfigOption(value = ExternalSkipMode.SEEK_30.name, title = "Seek 30 seconds")
+)
 
 /** The stored theme values with their labels. */
 private val THEME_OPTIONS = listOf(

@@ -1,17 +1,10 @@
 ### Added
-- Party: an admin can choose which player the party plays on, from the Party screen on the phone and in the car settings, and the Party screen shows which player Auto picks. (#85)
-- Android Automotive: a Party page in the car settings shows the guest join code while parked, so passengers can add songs. (#85)
-- Android Automotive: tap the artist or album on the playing screen to open it. (#86)
+- Audiobooks and podcasts: the next and previous buttons on headphones, in the car or on a watch can skip 10, 15 or 30 seconds instead of a chapter or episode. (#94)
+- Podcasts get the quick skip buttons in Now Playing too. (#94)
 
 ### Improved
-- Tablets: Now Playing in landscape shows the cover beside larger controls, and lists, settings and Party keep to a comfortable width. (#89)
-- Android Automotive: the car settings are grouped into Server, Guest access, Player and About. (#85)
-- Genres are more accurate for artists who share their name with another artist.
-- Follow Me recognizes a room even when one of its beacons is silent.
+- Smart Mix: more variety and less repetition, and your loved tracks are always part of the mix.
 
 ### Fixed
-- A watch's play and pause buttons now control the selected player. (#88)
-- The car's instrument cluster no longer shows the previous track's cover. (#84)
-- The artist page no longer crashes on Music Assistant servers older than 2.9. (#87)
-- Music comes back in the car after a voice assistant or another interruption pauses it.
-- Follow Me selects the room's player even after Android restarted the app in the background.
+- Foldables: Now Playing keeps the controls on screen in portrait. (#93)
+- Speaker groups work again on Music Assistant 2.11.

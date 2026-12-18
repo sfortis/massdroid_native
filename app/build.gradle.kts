@@ -79,8 +79,8 @@ android {
         applicationId = "net.asksakis.massdroidv2"
         minSdk = 26
         targetSdk = 36
-        versionCode = 50
-        versionName = "2.44.0"
+        versionCode = 51
+        versionName = "2.45.0"
 
         // Only the ABIs :core builds its native code for. Without this filter, AndroidX libraries
         // add a lib/x86 folder without our native libraries, so the app would install on an x86

@@ -24,6 +24,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material3.Text
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Box
 import net.asksakis.massdroidv2.domain.model.QueueState
 import net.asksakis.massdroidv2.domain.model.RepeatMode
 import net.asksakis.massdroidv2.domain.model.skipAvailability
@@ -45,6 +58,10 @@ internal fun TransportControls(
     onHaptic: () -> Unit = {}
 ) {
     val isAudiobook by viewModel.isAudiobook.collectAsStateWithLifecycle()
+    val hasQuickSkip by viewModel.hasQuickSkip.collectAsStateWithLifecycle()
+    val quickSkipSeconds by viewModel.quickSkipSeconds.collectAsStateWithLifecycle()
+    // A forward step needs the duration: past the end, MA would advance the queue.
+    val durationKnown = (queueState?.currentItem?.duration ?: 0.0) > 0.0
     // The server refuses shuffle and repeat while a source feeds the queue on demand,
     // which a smart playlist or a radio does. The buttons stay tappable so that pressing
     // one names that source, rather than doing nothing at all, but they are drawn as
@@ -80,18 +97,21 @@ internal fun TransportControls(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // For an audiobook (a single queue item) shuffle/repeat are meaningless and prev/next
-        // operate on chapters, not queue items; the outer slots become a fine-grained ±30s skip
-        // (a chapter is a coarse jump — listeners want to nudge back a little to re-orient).
-        if (isAudiobook) {
+        // On an audiobook or a podcast episode the outer slots become a quick skip back and
+        // forward, because listeners nudge back a little to re-orient. An audiobook is a single
+        // queue item, so shuffle and repeat mean nothing there, and its previous and next move
+        // by chapter. A podcast episode keeps the queue previous and next. The step follows the
+        // external skip setting (#94).
+        if (hasQuickSkip) {
             MdIconButton(onClick = {
                 onHaptic()
-                viewModel.seekRelative(-SKIP_SECONDS)
+                viewModel.seekRelative(-quickSkipSeconds)
             }, modifier = Modifier.size(buttonSize), enabled = enabled) {
-                Icon(
-                    Icons.Default.Replay30,
-                    contentDescription = "Back 30 seconds",
-                    modifier = Modifier.size(iconSize)
+                QuickSkipIcon(
+                    seconds = quickSkipSeconds,
+                    forward = false,
+                    contentDescription = "Back $quickSkipSeconds seconds",
+                    size = iconSize
                 )
             }
         } else {
@@ -140,15 +160,16 @@ internal fun TransportControls(
             )
         }
 
-        if (isAudiobook) {
+        if (hasQuickSkip) {
             MdIconButton(onClick = {
                 onHaptic()
-                viewModel.seekRelative(SKIP_SECONDS)
-            }, modifier = Modifier.size(buttonSize), enabled = enabled) {
-                Icon(
-                    Icons.Default.Forward30,
-                    contentDescription = "Forward 30 seconds",
-                    modifier = Modifier.size(iconSize)
+                viewModel.seekRelative(quickSkipSeconds)
+            }, modifier = Modifier.size(buttonSize), enabled = enabled && durationKnown) {
+                QuickSkipIcon(
+                    seconds = quickSkipSeconds,
+                    forward = true,
+                    contentDescription = "Forward $quickSkipSeconds seconds",
+                    size = iconSize
                 )
             }
         } else {
@@ -169,8 +190,49 @@ internal fun TransportControls(
     }
 }
 
-/** Audiobook quick-skip step; matches the Replay30/Forward30 icons. */
-private const val SKIP_SECONDS = 30
+/**
+ * The icon of a quick-skip button. Material has numbered icons for 10 and 30 seconds. For any
+ * other step the plain replay arrow carries the number, mirrored for forward the way Forward10
+ * mirrors Replay10.
+ */
+@Composable
+private fun QuickSkipIcon(seconds: Int, forward: Boolean, contentDescription: String, size: Dp) {
+    val numbered = when (seconds) {
+        10 -> if (forward) Icons.Default.Forward10 else Icons.Default.Replay10
+        30 -> if (forward) Icons.Default.Forward30 else Icons.Default.Replay30
+        else -> null
+    }
+    if (numbered != null) {
+        Icon(numbered, contentDescription = contentDescription, modifier = Modifier.size(size))
+        return
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clearAndSetSemantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Default.Replay,
+            contentDescription = null,
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer { if (forward) scaleX = -1f }
+        )
+        // The arrow's circle sits a little below the middle of the 24dp grid.
+        Text(
+            text = seconds.toString(),
+            modifier = Modifier.offset(y = size * QUICK_SKIP_NUMBER_OFFSET),
+            fontSize = with(LocalDensity.current) { (size * QUICK_SKIP_NUMBER_SCALE).toSp() },
+            fontWeight = FontWeight.Bold,
+            color = LocalContentColor.current
+        )
+    }
+}
+
+/** Where the number sits and how large it is, as a share of the icon size. */
+private const val QUICK_SKIP_NUMBER_OFFSET = 0.06f
+private const val QUICK_SKIP_NUMBER_SCALE = 0.26f
 
 /**
  * The colour of a transport toggle, on or off.

@@ -180,9 +180,9 @@ class AutoplaySeedTailTest {
                 verified = verified,
                 source = source,
             )
-        // The loved track outscores everything, so the near-greedy draw puts it right after the
-        // opener. It is unverified only so it cannot BE the opener, which the tail never moves.
-        // Without the tail step it would sit at position two, outside the last ten of 21.
+        // The loved track is placed rather than drawn, and as the only loved track of the mix it
+        // is the one kept for the tail. It is unverified, which the tail step does not hold
+        // against a loved track it keeps; an unverified discovery could never close the mix.
         val discovery = (1..20).map { candidate("d$it", "Artist $it", 0.5, CandidateSource.DISCOVERY) }
         val loved = candidate("loved", "Loved Artist", 0.99, CandidateSource.OWN_LOVED, verified = false)
 
