@@ -1,2 +1,3 @@
 Audiobooks and podcasts: next and previous on headphones, in the car or on a watch can skip 10, 15 or 30 seconds, and podcasts get the quick skip buttons in Now Playing.
 Smart Mix has more variety and always includes your loved tracks, and foldables keep the Now Playing controls on screen.
+Speaker groups work again on Music Assistant 2.11.

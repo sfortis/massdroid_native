@@ -62,6 +62,7 @@ MassDroid is a full-featured Music Assistant companion app built around music ex
 
 ### Fixed
 - Foldables: Now Playing keeps the controls on screen in portrait. (#93)
+- Speaker groups work again on Music Assistant 2.11.
 
 ## Screenshots
 
