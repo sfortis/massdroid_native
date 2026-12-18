@@ -124,4 +124,22 @@ class AiMixSelectionTest {
         assertFalse(AiMixSelection(listOf(withGuest), 1, recency(blockedNames = listOf("Blocked Act"))).accept(track, own = true))
         assertTrue(AiMixSelection(listOf(withGuest), 1, recency()).accept(track, own = true))
     }
+
+    @Test
+    fun `a sample track under another uri is still the sample track`() {
+        val selection = AiMixSelection(listOf(liked, played), ownCount = 2, recency())
+        val playedOnDeezer = mixTrack("Own played", "Song played", "deezer://track/9")
+
+        assertFalse("taste only", selection.allows(playedOnDeezer))
+        assertFalse(selection.accept(playedOnDeezer, own = false))
+        assertTrue(selection.accept(mixTrack("Own liked", "Song liked", "deezer://track/8"), own = false))
+        assertFalse("counted as own", AiMixSelection(listOf(liked), ownCount = 0, recency()).accept(mixTrack("Own liked", "Song liked", "deezer://track/8"), own = false))
+    }
+
+    @Test
+    fun `an artist in the set is found under either spelling of and`() {
+        val selection = AiMixSelection(emptyList(), ownCount = 0, recency())
+        selection.accept(mixTrack("Simon & Garfunkel", "The Boxer"), own = false)
+        assertTrue(selection.hasArtist("Simon and Garfunkel"))
+    }
 }

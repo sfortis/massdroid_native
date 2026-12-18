@@ -44,7 +44,8 @@ class AiMixResponseParserTest {
 
     @Test
     fun `an object without both names is ignored`() {
-        assertNull(parse("""{"artist": "A"}"""))
+        // An artist alone is an artist-only line, which only a described mix keeps.
+        assertEquals(AiMixLine.ArtistOnly("A"), parse("""{"artist": "A"}"""))
         assertNull(parse("""{"artist": "A", "title": ""}"""))
         assertNull(parse("""{"artist": "A", "title": 7}"""))
         assertNull(parse("""{"artist": ["A"], "title": "B"}"""))
@@ -147,5 +148,12 @@ class AiMixResponseParserTest {
     fun `a joiner in a pick title is kept, and tag characters are removed`() {
         val pick = parseAiMixLine("""{"artist": "A", "title": "می\u200Cخواهم\uDB40\uDC41"}""", json) as AiMixLine.Pick
         assertEquals("می\u200Cخواهم", pick.title)
+    }
+
+    @Test
+    fun `a line with an artist and no title is an artist-only line`() {
+        assertEquals(AiMixLine.ArtistOnly("Anna Vissi"), parseAiMixLine("""{"artist": "Anna Vissi"}""", json))
+        assertEquals("an empty title is no artist-only line", null, parseAiMixLine("""{"artist": "Anna Vissi", "title": ""}""", json))
+        assertEquals(AiMixLine.Header("Night", null), parseAiMixLine("""{"artist": "X", "name": "Night"}""", json))
     }
 }

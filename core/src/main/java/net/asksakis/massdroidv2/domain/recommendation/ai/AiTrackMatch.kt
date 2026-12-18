@@ -237,6 +237,47 @@ internal fun <T> matchArtistSpelling(artist: String, title: String, candidates: 
     }?.item
 }
 
+/**
+ * The search result whose title is the asked [title] with other word breaks ("guddobai" and
+ * "Guddo Bai"), under the artist rule of [matchPick], or null. It is meant only for a title the
+ * model gave as a transliteration, which has no fixed word breaks. In an original title the
+ * breaks tell words apart ("Nowhere" and "Now Here"), so it must not be used there.
+ */
+internal fun <T> matchSpacedTitle(artist: String, title: String, candidates: List<MatchCandidate<T>>): T? {
+    val artistKey = artistNameKey(artist)
+    val key = spacelessTitleKey(title)
+    if (artistKey.isEmpty() || key.isEmpty()) return null
+    fun List<String>.credits() = any { artistNameKey(it) == artistKey }
+    return (candidates.filter { it.leadArtists.credits() } + candidates.filter { it.artists.credits() })
+        .firstOrNull { spacelessTitleKey(it.title) == key }?.item
+}
+
+private fun spacelessTitleKey(title: String): String = plainTitleKey(comparableTitle(title)).replace(" ", "")
+
+/** An artist name as the matcher compares it: accents removed, "&" read as "and", flattened. */
+internal fun artistNameKey(name: String): String = normalizeArtistKey(comparable(name))
+
+/**
+ * Whether a provider's title, with its version note ([titleWithVersion]), names another
+ * recording than the plain track: a note that holds a word of [OTHER_RECORDING_WORDS] and is not
+ * a [SameRecordingNote]. "Song (Live)" and "Song - Radio Edit" do, "Song (2011 Remaster)" and
+ * "Live and Let Die" do not.
+ */
+internal fun isOtherRecordingTitle(title: String): Boolean {
+    val text = comparableTitle(title)
+    fun names(note: String, bracketed: Boolean) =
+        !isSameRecordingNote(note, bracketed) && OTHER_RECORDING_WORDS.containsMatchIn(note)
+    if (BRACKETED_NOTE.findAll(text).any { names(it.groupValues[1], bracketed = true) }) return true
+    // Trailing same-recording notes are passed over, so "Song - Live - 2011 Remaster" is still live.
+    var rest = BRACKETED_NOTE.replace(text, " ").trim()
+    while (true) {
+        val dash = DASH_NOTE.find(rest) ?: return false
+        val note = dash.groupValues[1]
+        if (!isSameRecordingNote(note, bracketed = false)) return OTHER_RECORDING_WORDS.containsMatchIn(note)
+        rest = rest.removeRange(dash.range).trim()
+    }
+}
+
 /** Keys shorter than this are compared exactly: one letter makes another name ("Yello", "Yellow"). */
 private const val MIN_SPELLING_KEY = 6
 

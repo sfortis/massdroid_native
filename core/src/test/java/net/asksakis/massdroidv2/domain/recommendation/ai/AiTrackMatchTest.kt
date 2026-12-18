@@ -2,7 +2,9 @@ package net.asksakis.massdroidv2.domain.recommendation.ai
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AiTrackMatchTest {
@@ -361,5 +363,24 @@ class AiTrackMatchTest {
     fun `a bracket that only begins like a part number is a subtitle`() {
         assertEquals("s", matchPick("Sabrina", "Boys", listOf(candidate("s", "Boys (Parts Unknown)", "Sabrina"))))
         assertNull(matchPick("Sabrina", "Boys", listOf(candidate("s", "Boys (Parts One and Two)", "Sabrina"))))
+    }
+
+    @Test
+    fun `a transliteration may differ by its spaces alone, under the strict artist rule`() {
+        val guddo = listOf(candidate("g", "Guddo Bai", "toe"))
+        assertEquals("g", matchSpacedTitle("toe", "guddobai", guddo))
+        assertEquals("g", matchSpacedTitle("toe", "Guddo Bai (Remastered)", listOf(candidate("g", "Guddobai", "toe"))))
+        assertNull("another artist", matchSpacedTitle("Toe Jam", "guddobai", guddo))
+        assertNull("the strict match keeps the spaces", matchPick("Artist", "Nowhere", listOf(candidate("n", "Now Here", "Artist"))))
+    }
+
+    @Test
+    fun `a catalogue title with a note of another recording is recognised`() {
+        for (title in listOf("Angel (Live)", "Teardrop - Radio Edit", "Protection (Mixed)", "Song [Acoustic Version]", "Boys (Remastered Live)", "Song - Live - 2011 Remaster")) {
+            assertTrue(title, isOtherRecordingTitle(title))
+        }
+        for (title in listOf("Teardrop", "Live and Let Die", "Teardrop (2011 Remaster)", "Song - Remastered 2009", "Boys (Summertime Love)", "Nani Jan (Original)")) {
+            assertFalse(title, isOtherRecordingTitle(title))
+        }
     }
 }

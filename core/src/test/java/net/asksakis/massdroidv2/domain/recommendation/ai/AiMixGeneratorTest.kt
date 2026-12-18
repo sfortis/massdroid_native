@@ -22,6 +22,7 @@ import net.asksakis.massdroidv2.data.ai.AiMixSettings
 import net.asksakis.massdroidv2.data.ai.AiMixSettingsStore
 import net.asksakis.massdroidv2.data.ai.AiProviderPreset
 import net.asksakis.massdroidv2.data.ai.AiReasoningEffort
+import net.asksakis.massdroidv2.data.ai.AiTextRequest
 import net.asksakis.massdroidv2.data.ai.OpenAiCompatClient
 import net.asksakis.massdroidv2.data.ai.db.AiCacheDao
 import net.asksakis.massdroidv2.data.ai.db.AiMixLogEntity
@@ -45,7 +46,8 @@ class AiMixGeneratorTest {
     private val resolver = mockk<AiTrackResolver>()
     private val music = mockk<MusicRepository>()
     private val dao = mockk<AiCacheDao>(relaxed = true)
-    private val generator = AiMixGenerator(store, client, materialBuilder, resolver, music, dao, Json { ignoreUnknownKeys = true })
+    private val catalog = mockk<AiArtistCatalog>()
+    private val generator = AiMixGenerator(store, client, materialBuilder, resolver, catalog, music, dao, Json { ignoreUnknownKeys = true })
 
     private val material = AiMixMaterial(
         tracks = (1..7).map { materialTrack("$it") } + materialTrack("played", MaterialSource.PLAYED),
@@ -53,8 +55,8 @@ class AiMixGeneratorTest {
         recentMixes = emptyList(),
     )
 
-    private fun settings(enabled: Boolean = true) =
-        AiMixSettings(enabled, AiProviderPreset.OPENAI, "https://api.example/v1", "model-x", AiReasoningEffort.LOW, hasApiKey = true)
+    private fun settings(enabled: Boolean = true, effort: AiReasoningEffort = AiReasoningEffort.LOW) =
+        AiMixSettings(enabled, AiProviderPreset.OPENAI, "https://api.example/v1", "model-x", effort, hasApiKey = true)
 
     private fun pick(artist: String, title: String = "Song of $artist") = """{"artist": "$artist", "title": "$title"}"""
 
@@ -76,6 +78,7 @@ class AiMixGeneratorTest {
         every { music.serverId() } returns "s1"
         coEvery { materialBuilder.build(any(), any(), any(), any()) } returns material
         coEvery { resolver.resolve(any(), any(), any(), any(), any()) } answers { mixTrack(secondArg(), thirdArg()) }
+        coEvery { catalog.list(any(), any(), any(), any()) } returns emptyList()
     }
 
     @Test
@@ -484,5 +487,229 @@ class AiMixGeneratorTest {
 
         assertEquals("Night Drive", logged.captured.name)
         assertEquals(listOf("A - Song of A", "B - Song of B"), logged.captured.tracks)
+    }
+
+    // Repair round
+
+    private val repairRequests = mutableListOf<AiTextRequest>()
+
+    private fun answerWithRepair(main: Flow<String>, repair: Flow<String>) {
+        every { client.streamText(any(), any()) } answers {
+            val request = secondArg<AiTextRequest>()
+            if (request.userPrompt.contains("Below are artists")) {
+                repairRequests += request
+                repair
+            } else {
+                main
+            }
+        }
+    }
+
+    private fun missing(vararg artists: String) {
+        for (artist in artists) coEvery { resolver.resolve(any(), artist, any(), any(), any()) } returns null
+    }
+
+    private fun listed(vararg artists: String) {
+        coEvery { catalog.list(any(), any(), any(), any()) } returns artists.mapIndexed { index, artist ->
+            RepairArtist("${index + 1}", artist, "Song of $artist", listOf(mixTrack(artist, "Real $artist", "deezer://track/$artist")))
+        }
+    }
+
+    private fun chose(vararg labels: String) = flowOf(*labels.map { """{"artist": "$it", "track": 1}""" }.toTypedArray())
+
+    @Test
+    fun `a plain mix that started gets the tracks the repair round chose, after its own`() {
+        missing("M1", "M2")
+        listed("M1", "M2")
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("M1"), pick("M2")), chose("1", "2"))
+        val wants = slot<List<RepairWant>>()
+        coEvery { catalog.list(capture(wants), 15, any(), any()) } coAnswers {
+            listOf("M1", "M2").mapIndexed { i, a -> RepairArtist("${i + 1}", a, "Song of $a", listOf(mixTrack(a, "Real $a", "deezer://track/$a"))) }
+        }
+
+        val events = events()
+
+        assertEquals(listOf("Song of A", "Song of B", "Song of C", "Real M1", "Real M2"), events.titles())
+        assertEquals(AiMixEvent.Finished(5, complete = true), events.last())
+        assertEquals(listOf(RepairWant("M1", "Song of M1"), RepairWant("M2", "Song of M2")), wants.captured)
+        assertEquals(AiReasoningEffort.LOW, repairRequests.single().effort)
+    }
+
+    private fun repairEffortsWith(effort: AiReasoningEffort, repair: (AiTextRequest) -> Flow<String>): List<AiReasoningEffort> {
+        every { store.settings } returns flowOf(settings(effort = effort))
+        missing("M1", "M2")
+        listed("M1", "M2")
+        every { client.streamText(any(), any()) } answers {
+            val request = secondArg<AiTextRequest>()
+            if (request.userPrompt.contains("Below are artists")) {
+                repairRequests += request
+                repair(request)
+            } else {
+                flowOf(pick("A"), pick("B"), pick("C"), pick("M1"), pick("M2"))
+            }
+        }
+        events()
+        return repairRequests.map { it.effort }
+    }
+
+    @Test
+    fun `the repair call asks at low effort, and a provider default stays the default`() {
+        assertEquals(listOf(AiReasoningEffort.LOW), repairEffortsWith(AiReasoningEffort.HIGH) { chose("1") })
+        repairRequests.clear()
+        assertEquals(listOf(AiReasoningEffort.PROVIDER_DEFAULT), repairEffortsWith(AiReasoningEffort.PROVIDER_DEFAULT) { chose("1") })
+    }
+
+    @Test
+    fun `a model that refuses low effort is asked once more with the set effort`() {
+        val efforts = repairEffortsWith(AiReasoningEffort.HIGH) { request ->
+            if (request.effort == AiReasoningEffort.LOW) flow { throw AiClientException(AiError.Http(400, "effort")) } else chose("1", "2")
+        }
+        assertEquals(listOf(AiReasoningEffort.LOW, AiReasoningEffort.HIGH), efforts)
+        repairRequests.clear()
+        val other = repairEffortsWith(AiReasoningEffort.HIGH) { flow { throw AiClientException(AiError.Http(500, null)) } }
+        assertEquals("only a 400 is asked again", listOf(AiReasoningEffort.LOW), other)
+    }
+
+    @Test
+    fun `one missed pick starts no repair round, and neither does a plain mix that did not start`() {
+        missing("M1", "M2")
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("M1")), chose("1"))
+        events()
+        answerWithRepair(flowOf(pick("A"), pick("M1"), pick("M2")), chose("1"))
+        assertEquals(AiMixEvent.Finished(1, complete = true), events().last())
+        coVerify(exactly = 0) { catalog.list(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a described mix can start from the repair round, and asks for its artist-only lines`() {
+        missing("M1")
+        listed("Only", "M1")
+        answerWithRepair(flowOf(pick("A"), """{"artist": "Only"}""", pick("M1")), chose("1", "2"))
+        val wants = slot<List<RepairWant>>()
+        coEvery { catalog.list(capture(wants), 25, any(), any()) } coAnswers {
+            listOf("Only", "M1").mapIndexed { i, a -> RepairArtist("${i + 1}", a, null, listOf(mixTrack(a, "Real $a", "deezer://track/$a"))) }
+        }
+
+        val events = describedEvents()
+
+        assertEquals(listOf("Song of A", "Real Only", "Real M1"), events.titles())
+        assertEquals(listOf(RepairWant("Only", null), RepairWant("M1", "Song of M1")), wants.captured)
+        assertTrue("the described request is in the repair prompt", repairRequests.single().userPrompt.contains("trip hop like Massive Attack"))
+    }
+
+    @Test
+    fun `a plain mix drops artist-only lines`() {
+        missing("M1")
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), """{"artist": "Only"}""", pick("M1")), chose("1"))
+        assertEquals(listOf("Song of A", "Song of B", "Song of C"), events().titles())
+        coVerify(exactly = 0) { catalog.list(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `the round asks about no more artists than the mix has room for, and the mix stays at its length`() {
+        missing("M1", "M2", "M3")
+        listed("M1", "M2", "M3")
+        val found = (1..13).map { pick("A$it") }
+        answerWithRepair(flowOf(*(found + listOf(pick("M1"), pick("M2"), pick("M3"))).toTypedArray()), chose("1", "2", "3"))
+        val wants = slot<List<RepairWant>>()
+        coEvery { catalog.list(capture(wants), any(), any(), any()) } coAnswers {
+            listOf("M1", "M2", "M3").mapIndexed { i, a -> RepairArtist("${i + 1}", a, null, listOf(mixTrack(a, "Real $a", "deezer://track/$a"))) }
+        }
+
+        val events = events()
+
+        assertEquals(2, wants.captured.size)
+        assertEquals(AiMixGenerator.MIX_LENGTH, events.titles().size)
+    }
+
+    @Test
+    fun `an artist already in the set is not asked about`() {
+        missing("M1", "M2")
+        coEvery { resolver.resolve(any(), "A", "Other", any(), any()) } returns null
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("A", "Other"), pick("M1"), pick("M2")), chose())
+        val wants = slot<List<RepairWant>>()
+        coEvery { catalog.list(capture(wants), any(), any(), any()) } returns emptyList()
+
+        events()
+
+        assertEquals(listOf("M1", "M2"), wants.captured.map { it.artist })
+    }
+
+    @Test
+    fun `a failed repair call ends the mix with the tracks it has`() {
+        missing("M1", "M2")
+        listed("M1", "M2")
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("M1"), pick("M2")), flow { throw AiClientException(AiError.Malformed) })
+
+        val events = events()
+
+        assertEquals(listOf("Song of A", "Song of B", "Song of C"), events.titles())
+        assertEquals(AiMixEvent.Finished(3, complete = true), events.last())
+    }
+
+    @Test
+    fun `a refused request starts no repair round`() {
+        missing("M1", "M2")
+        answerWithRepair(flowOf(pick("M1"), pick("M2"), refusedLine), chose("1"))
+        assertEquals(AiMixEvent.Declined, describedEvents().last())
+        coVerify(exactly = 0) { catalog.list(any(), any(), any(), any()) }
+    }
+
+    private fun describedEventsWithin(windowMs: Long) = runBlocking {
+        withTimeout(10_000) {
+            generator.build(
+                AiMixRequest(0.5, recency(), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1), described = "trip hop", startWindowMs = windowMs),
+            ).toList()
+        }
+    }
+
+    @Test
+    fun `a round before the start keeps inside the start window, and is skipped when too little of it is left`() {
+        missing("M1", "M2")
+        answerWithRepair(flowOf(pick("A"), pick("M1"), pick("M2")), chose("1"))
+        val catalogueMs = slot<Long>()
+        coEvery { catalog.list(any(), any(), any(), capture(catalogueMs)) } returns emptyList()
+
+        describedEventsWithin(16_000)
+        assertTrue("half of a round of about 14 s: ${catalogueMs.captured}", catalogueMs.captured in 6_000..7_000)
+
+        describedEventsWithin(9_000)
+        coVerify(exactly = 1) { catalog.list(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a refusal after the start keeps the tracks and starts no repair round`() {
+        missing("M1", "M2")
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("M1"), pick("M2"), refusedLine), chose("1"))
+
+        val events = describedEvents()
+
+        assertEquals(listOf("Song of A", "Song of B", "Song of C"), events.titles())
+        coVerify(exactly = 0) { catalog.list(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a chosen track the local rules refuse is not added`() {
+        missing("M1", "M2")
+        coEvery { catalog.list(any(), any(), any(), any()) } returns listOf(
+            RepairArtist("1", "M1", "Song of M1", listOf(mixTrack("A", "Song of A"))),
+            RepairArtist("2", "M2", "Song of M2", listOf(mixTrack("M2", "Real M2"))),
+        )
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("M1"), pick("M2")), chose("1", "2"))
+
+        assertEquals("the same uri as a track of the set", listOf("Song of A", "Song of B", "Song of C", "Real M2"), events().titles())
+    }
+
+    @Test
+    fun `a repair call that outlasts the round ends it with no tracks`() = kotlinx.coroutines.test.runTest {
+        missing("M1", "M2")
+        listed("M1", "M2")
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("M1"), pick("M2")), flow { delay(60_000); emit("""{"artist": "1", "track": 1}""") })
+
+        val events = generator.build(AiMixRequest(0.5, recency(), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1))).toList()
+
+        assertEquals(listOf("Song of A", "Song of B", "Song of C"), events.titles())
+        assertEquals(AiMixEvent.Finished(3, complete = true), events.last())
+        assertEquals(AiMixGenerator.REPAIR_TIMEOUT_MS, testScheduler.currentTime)
     }
 }

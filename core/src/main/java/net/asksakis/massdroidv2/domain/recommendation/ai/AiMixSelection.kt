@@ -48,6 +48,9 @@ internal class AiMixSelection(
     private val tracks = HashSet<String>()
     private val uris = HashSet<String>()
     private val artists = HashSet<String>()
+
+    /** The same artists under [artistNameKey], which reads "&" as "and", for [hasArtist]. */
+    private val artistNames = HashSet<String>()
     private var ownUsed = 0
 
     /** Sorts a pick by its names alone. It keeps no state, so it may run for several picks at once. */
@@ -64,25 +67,56 @@ internal class AiMixSelection(
 
     /** Whether [track] joins the mix. Call it once per track, in the model's order. */
     fun accept(track: Track, own: Boolean): Boolean {
-        val sample = materialByUri[track.uri]
+        val sample = sampleOf(track)
         if (!described && sample != null && !sample.reusable) return false
         val isOwn = !described && (own || sample != null)
+        if (rejects(track, isOwn)) return false
         val artist = trackFirstArtistName(track)
         val artistKey = normalizeArtistKey(artist)
         val trackKey = trackIdentityKey(artist, track.name)
-        val rejected = artistKey.isEmpty() ||
-            (isOwn && ownUsed >= ownCount) ||
+        uris += track.uri
+        if (trackKey.isNotBlank()) tracks += trackKey
+        artists += artistKey
+        artistNames += artistNameKey(artist)
+        if (isOwn) ownUsed++
+        return true
+    }
+
+    /**
+     * Whether a track found outside the answer, which is not one of the listener's own, would
+     * join the mix now. It records nothing, so the repair round can list only tracks the mix
+     * takes. It may run for several tracks at once while no track is accepted.
+     */
+    fun allows(track: Track): Boolean {
+        val sample = sampleOf(track)
+        if (!described && sample != null && !sample.reusable) return false
+        return !rejects(track, own = !described && sample != null)
+    }
+
+    /** Whether [name] (or [uri]) is a blocked artist. */
+    fun blocksArtist(uri: String?, name: String): Boolean = recency.blockedArtists.blocksArtist(uri, name)
+
+    /** Whether the mix already holds a track of the artist [name], compared the way the repair round compares artists. */
+    fun hasArtist(name: String): Boolean = artistNameKey(name) in artistNames
+
+    /**
+     * The sample track [track] is, by uri or else by its names. A provider can hold a played
+     * track under another uri than the history ("deezer://" against "library://").
+     */
+    private fun sampleOf(track: Track): MaterialTrack? =
+        materialByUri[track.uri] ?: materialByKey[trackIdentityKey(trackFirstArtistName(track), track.name)]
+
+    private fun rejects(track: Track, own: Boolean): Boolean {
+        val artist = trackFirstArtistName(track)
+        val artistKey = normalizeArtistKey(artist)
+        val trackKey = trackIdentityKey(artist, track.name)
+        return artistKey.isEmpty() ||
+            (own && ownUsed >= ownCount) ||
             track.uri in uris || (trackKey.isNotBlank() && trackKey in tracks) || artistKey in artists ||
             track.uri in recency.recentMixTrackUris ||
             recency.blockedArtists.blocksAnyArtistOf(track) ||
             isExcludedFromMixes(track.uri, artist, track.name, recency.excludedTrackUris, recency.excludedTrackKeys) ||
             isExcludedRecording(artist, track.name)
-        if (rejected) return false
-        uris += track.uri
-        if (trackKey.isNotBlank()) tracks += trackKey
-        artists += artistKey
-        if (isOwn) ownUsed++
-        return true
     }
 
     /**

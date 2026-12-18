@@ -314,6 +314,8 @@ private const val AI_MIX_DISCLOSURE =
         "(titles of your local files included) and which of them you liked, the names of artists you blocked " +
         "or marked Not for me, the themes, artists and tracks of your recent AI mixes, and the day and time. " +
         "When you describe a mix, the text you type is sent as well. " +
+        "When a mix needs tracks it could not find, the names, track titles and album names of those artists " +
+        "from your music providers and local files are sent too. " +
         "Your Music Assistant address and account are not sent. The key is stored encrypted on this device only. " +
         "A local server with a plain http:// address is sent the same data unencrypted on that network."
 

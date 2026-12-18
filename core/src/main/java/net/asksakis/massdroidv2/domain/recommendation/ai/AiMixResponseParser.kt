@@ -22,6 +22,12 @@ sealed interface AiMixLine {
      */
     data class Pick(val artist: String, val title: String, val altTitle: String? = null) : AiMixLine
 
+    /**
+     * An artist that fits a described mix, given without a title because the model was not sure
+     * of one. The repair round lists the artist's tracks for the model to choose from.
+     */
+    data class ArtistOnly(val artist: String) : AiMixLine
+
     /** The model's answer to a described mix whose text does not describe music: `{"refused": true}`. */
     data object Refused : AiMixLine
 }
@@ -75,6 +81,7 @@ private fun JsonObject.toLine(): AiMixLine? {
         return AiMixLine.Pick(artist, title, altTitle)
     }
     if ((this["refused"] as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true") return AiMixLine.Refused
+    if (artist != null && keys.none { it == "title" || it == "name" || it == "theme" }) return AiMixLine.ArtistOnly(artist)
     val name = text("name")?.let { cutText(it, MAX_MIX_NAME_CHARS) }?.takeIf { it.isNotEmpty() }
     val theme = text("theme")?.let { cutText(it, MAX_MIX_THEME_CHARS) }?.takeIf { it.isNotEmpty() }
     return if (name == null && theme == null) null else AiMixLine.Header(name, theme)

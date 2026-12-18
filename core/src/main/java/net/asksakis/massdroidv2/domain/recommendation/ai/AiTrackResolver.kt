@@ -76,11 +76,17 @@ class AiTrackResolver @Inject constructor(
         // only and with no extra query. Its answer is stored under the title, so the next mix
         // that names the title finds it at once.
         val byAlt = if (byTitle.track == null) pick.altTitle?.let { search(pick.artist, it, ALT_SEARCH) } else null
+        // A transliteration has no fixed word breaks, so the other spelling may differ by spaces alone.
+        val spaced = if (byTitle.track == null && byAlt?.track == null) {
+            pick.altTitle?.let { alt -> matchSpacedTitle(pick.artist, alt, byTitle.seen + byAlt?.seen.orEmpty()) }
+        } else {
+            null
+        }
+        val strict = byTitle.track ?: byAlt?.track ?: spaced
         // An artist spelled slightly differently is the last resort, after every search of the pick.
-        val found = byTitle.track ?: byAlt?.track
+        val found = strict
             ?: matchArtistSpelling(pick.artist, pick.title, byTitle.seen)
             ?: pick.altTitle?.let { alt -> byAlt?.let { matchArtistSpelling(pick.artist, alt, it.seen) } }
-        val strict = byTitle.track ?: byAlt?.track
         if (strict == null && (byTitle.failed || byAlt?.failed == true)) {
             // The search that failed may have held the exact artist, so neither "not found" nor
             // a spelling match is stored. A spelling match still plays in this mix.
@@ -285,7 +291,7 @@ class AiTrackResolver @Inject constructor(
          * Raised with every change of the match or the searches, so a not-found row written by
          * the older rules is searched again. See [writerVersion].
          */
-        internal const val MATCHER_VERSION = 3L
+        internal const val MATCHER_VERSION = 4L
         private const val MATCHER_VERSIONS = 1000L
 
         init {

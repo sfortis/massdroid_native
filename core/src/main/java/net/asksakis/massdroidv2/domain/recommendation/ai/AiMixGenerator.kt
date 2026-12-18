@@ -13,12 +13,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import net.asksakis.massdroidv2.data.ai.AiClientException
+import net.asksakis.massdroidv2.data.ai.AiError
 import net.asksakis.massdroidv2.data.ai.AiConnection
 import net.asksakis.massdroidv2.data.ai.AiMixSettings
 import net.asksakis.massdroidv2.data.ai.AiMixSettingsStore
+import net.asksakis.massdroidv2.data.ai.AiReasoningEffort
 import net.asksakis.massdroidv2.data.ai.AiTextRequest
 import net.asksakis.massdroidv2.data.ai.OpenAiCompatClient
 import net.asksakis.massdroidv2.data.ai.db.AiCacheDao
@@ -49,6 +53,11 @@ class AiMixRequest(
      * [sanitizeMixRequest]; a request that is blank after it counts as none.
      */
     val described: String? = null,
+    /**
+     * How long the caller waits for playback to start, counted from [AiMixGenerator.build], or
+     * null for no limit. A repair round before the start must end inside it.
+     */
+    val startWindowMs: Long? = null,
 )
 
 /** Why no AI mix can be built. The caller runs the classic engine then. */
@@ -114,11 +123,13 @@ class AiMixGenerator @Inject constructor(
     private val client: OpenAiCompatClient,
     private val materialBuilder: AiMixMaterialBuilder,
     private val resolver: AiTrackResolver,
+    private val catalog: AiArtistCatalog,
     private val musicRepository: MusicRepository,
     private val aiCacheDao: AiCacheDao,
     private val json: Json,
 ) {
     fun build(request: AiMixRequest): Flow<AiMixEvent> = flow {
+        val buildNs = System.nanoTime()
         val settings = settingsStore.settings.first()
         if (!settings.enabled || settings.modelId.isBlank() || settings.baseUrl.isBlank()) {
             emit(AiMixEvent.Unavailable(AiMixUnavailable.NOT_CONFIGURED))
@@ -145,14 +156,25 @@ class AiMixGenerator @Inject constructor(
                 when (step) {
                     is Step.Header -> if (!run.named) {
                         run.named = true
+                        run.name = step.name
+                        run.theme = step.theme
                         (step.name ?: step.theme)?.let { emit(AiMixEvent.Header(it, step.theme)) }
                     }
+                    is Step.ArtistOnly -> run.wants += RepairWant(step.artist, missedTitle = null)
                     // A refusal counts until playback can start; after it the start may be on the queue already.
-                    Step.Refused -> if (!run.started) run.declined = true else Log.d(TAG, "refusal after the start, ignored")
+                    // A refusal after the start keeps the tracks out, but no repair round runs for it.
+                    Step.Refused -> if (!run.started) {
+                        run.declined = true
+                    } else {
+                        run.refusedLate = true
+                        Log.d(TAG, "refusal after the start, ignored")
+                    }
                     is Step.Candidate -> if (step.track != null && run.selection.accept(step.track, step.own)) {
                         run.delivered += step.track
                         if (run.delivered.size >= START_TRACKS) run.started = true
                         emit(AiMixEvent.TrackReady(step.track))
+                    } else if (step.missed != null) {
+                        run.wants += step.missed
                     }
                     is Step.Broken -> {
                         if (run.delivered.isEmpty()) throw step.cause
@@ -163,7 +185,18 @@ class AiMixGenerator @Inject constructor(
             }.collect { emit(it) }
         } finally {
             val callMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+            run.answerMs = callMs
             Log.d(TAG, "answer: ${run.delivered.size} tracks in $callMs ms, complete=${run.complete}")
+        }
+        if (!run.declined && !run.refusedLate) {
+            val windowLeftMs = request.startWindowMs?.let { it - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - buildNs) }
+            for (track in repairTracks(settings, run, described, windowLeftMs)) {
+                if (run.delivered.size >= MIX_LENGTH) break
+                if (!run.selection.accept(track, own = false)) continue
+                run.delivered += track
+                if (run.delivered.size >= START_TRACKS) run.started = true
+                emit(AiMixEvent.TrackReady(track))
+            }
         }
         emit(if (run.declined) AiMixEvent.Declined else AiMixEvent.Finished(run.delivered.size, run.complete))
     }
@@ -195,6 +228,11 @@ class AiMixGenerator @Inject constructor(
                                     picks++
                                     emit(async { candidate(parsed, run, nowMs) })
                                 }
+                                // Only a described mix asks for artist-only lines.
+                                is AiMixLine.ArtistOnly -> if (run.described) {
+                                    picks++
+                                    emit(CompletableDeferred(Step.ArtistOnly(parsed.artist)))
+                                }
                                 AiMixLine.Refused -> if (run.described) {
                                     refused = true
                                     emit(CompletableDeferred(Step.Refused))
@@ -221,17 +259,110 @@ class AiMixGenerator @Inject constructor(
             PickKind.Unknown -> {
                 // Until playback can start, one slow pick must not hold the ready ones behind it.
                 val budgetMs = if (run.started) null else START_PICK_BUDGET_MS
-                Step.Candidate(resolver.resolve(run.serverId, pick.artist, pick.title, nowMs, budgetMs, pick.altTitle), own = false)
+                val track = resolver.resolve(run.serverId, pick.artist, pick.title, nowMs, budgetMs, pick.altTitle)
+                // A pick the server does not have goes to the repair round. One the local rules refuse does not.
+                Step.Candidate(track, own = false, missed = if (track == null) RepairWant(pick.artist, pick.title) else null)
             }
         }
-        // Debug builds only. A pick with no track was not found, or is a sample track the mix may
-        // not reuse. The picks of a described mix tell its subject, so only their outcome is logged.
-        if (run.described) {
-            Log.d(TAG, "pick: ${if (candidate.track == null) "none" else "found"}")
+        // Debug builds only, and a debug log can reach a public issue. The picks of a described mix
+        // tell its subject, and a pick of the listener's own tracks tells their history, so only
+        // the outcome of those is logged. A pick with no track was not found, or is a sample
+        // track the mix may not reuse.
+        if (run.described || kind !is PickKind.Unknown) {
+            val what = when (kind) {
+                is PickKind.Own -> " (own)"
+                PickKind.Rejected -> " (rejected)"
+                PickKind.Unknown -> ""
+            }
+            Log.d(TAG, "pick$what: ${if (candidate.track == null) "none" else "found"}")
         } else {
             Log.d(TAG, "pick: ${pick.artist} - ${pick.title}${pick.altTitle?.let { " / $it" }.orEmpty()} -> ${candidate.track?.let { "${it.artistNames} - ${it.name}" }}")
         }
         return candidate
+    }
+
+    /**
+     * The repair round: the tracks the providers really have for the artists of the missed
+     * picks and of the artist-only lines, and one short model call that chooses among them by
+     * number. It runs once, after the answer, when the mix has room left: for a plain mix only
+     * once it started, for a described mix also before, so a narrow request can start from
+     * these tracks. It needs at least [MIN_REPAIR_MISSES] missed picks, or one artist-only
+     * line. Any failure ends it with no tracks: the mix keeps what it has. Only counts are logged.
+     *
+     * Before the start it must end inside what is left of the caller's start window
+     * ([windowLeftMs]), with [REPAIR_START_MARGIN_MS] to spare, and it is skipped when that leaves
+     * less than [MIN_REPAIR_WINDOW_MS]: a mix that ends with too few tracks in time is better
+     * than one the caller gives up on.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun repairTracks(settings: AiMixSettings, run: MixRun, described: String?, windowLeftMs: Long?): List<Track> {
+        val room = MIX_LENGTH - run.delivered.size
+        if (room <= 0 || (described == null && !run.started)) return emptyList()
+        val roundMs = if (run.started || windowLeftMs == null) {
+            REPAIR_TIMEOUT_MS
+        } else {
+            minOf(REPAIR_TIMEOUT_MS, windowLeftMs - REPAIR_START_MARGIN_MS)
+        }
+        if (roundMs < MIN_REPAIR_WINDOW_MS) {
+            Log.d(TAG, "repair: skipped, $roundMs ms left of the start window")
+            return emptyList()
+        }
+        val wants = run.wants
+            .filter { artistNameKey(it.artist).isNotEmpty() && !run.selection.hasArtist(it.artist) }
+            .distinctBy { artistNameKey(it.artist) }
+        if (wants.count { it.missedTitle != null } < MIN_REPAIR_MISSES && wants.none { it.missedTitle == null }) return emptyList()
+        val asked = wants.take(minOf(MAX_REPAIR_ARTISTS, room))
+        val perArtist = if (described != null) REPAIR_TITLES_DESCRIBED else REPAIR_TITLES_PLAIN
+        val startedNs = System.nanoTime()
+        var catalogueMs: Long? = null
+        var secondCallMs: Long? = null
+        val chosen = try {
+            withTimeoutOrNull(roundMs) {
+                val artists = catalog.list(asked, perArtist, run.selection, minOf(REPAIR_CATALOGUE_TIMEOUT_MS, roundMs / 2))
+                catalogueMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+                if (artists.isEmpty()) return@withTimeoutOrNull emptyList()
+                val prompt = buildAiRepairPrompt(RepairContext(described, run.name, run.theme, run.delivered.toList()), artists)
+                val callNs = System.nanoTime()
+                val lines = repairCall(settings, prompt)
+                secondCallMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - callNs)
+                Log.d(TAG, "repair: ${artists.size} artists listed with ${artists.sumOf { it.tracks.size }} tracks")
+                parseRepairAnswer(lines, artists, json)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "repair failed: ${e.javaClass.simpleName}")
+            null
+        }
+        // The three steps of a mix that may start from these tracks, against its start window.
+        Log.d(
+            TAG,
+            "repair: ${asked.size} artists asked, ${chosen?.size ?: "no answer, no"} tracks chosen; " +
+                "first call ${run.answerMs} ms, catalogue ${catalogueMs ?: "-"} ms, second call ${secondCallMs ?: "-"} ms",
+        )
+        return chosen.orEmpty()
+    }
+
+    /**
+     * The second call, at low effort: choosing a number needs little reasoning. A model the
+     * connection test checked with an effort takes the field, but some take one value only and
+     * answer 400 to "low", so the call is repeated once with the effort of the settings. One set
+     * to the provider's default is sent as such.
+     */
+    private suspend fun repairCall(settings: AiMixSettings, prompt: AiMixPrompt): List<String> {
+        val connection = AiConnection(settings.preset, settings.baseUrl, settingsStore.apiKey())
+        fun request(effort: AiReasoningEffort) = AiTextRequest(settings.modelId, prompt.user, prompt.system, effort)
+        if (settings.effort == AiReasoningEffort.PROVIDER_DEFAULT || settings.effort == AiReasoningEffort.LOW) {
+            return client.streamText(connection, request(settings.effort)).toList()
+        }
+        return try {
+            client.streamText(connection, request(AiReasoningEffort.LOW)).toList()
+        } catch (e: AiClientException) {
+            val status = (e.error as? AiError.Http)?.status
+            if (status != HTTP_BAD_REQUEST) throw e
+            Log.d(TAG, "repair: low effort refused, asking with the set effort")
+            client.streamText(connection, request(settings.effort)).toList()
+        }
     }
 
     /**
@@ -316,7 +447,18 @@ class AiMixGenerator @Inject constructor(
 
         /** True once a header line was seen. A later one is ignored. */
         var named = false
+        var name: String? = null
+        var theme: String? = null
+
+        /** How long the first answer took, for the repair round's log line. */
+        var answerMs = 0L
+
+        /** The missed picks and the artist-only lines, in the order of the answer, for the repair round. */
+        val wants = mutableListOf<RepairWant>()
         var declined = false
+
+        /** True when a refusal came after the start. The mix keeps its tracks but gets no repair round. */
+        var refusedLate = false
         var complete = true
 
         /** True once [START_TRACKS] tracks are out. Read by the searches, which run on other threads. */
@@ -326,7 +468,10 @@ class AiMixGenerator @Inject constructor(
     private sealed interface Step {
         data class Header(val name: String?, val theme: String?) : Step
         data object Refused : Step
-        data class Candidate(val track: Track?, val own: Boolean) : Step
+        data class ArtistOnly(val artist: String) : Step
+
+        /** [missed] is set for a pick the server does not have, which the repair round may replace. */
+        data class Candidate(val track: Track?, val own: Boolean, val missed: RepairWant? = null) : Step
         data class Broken(val cause: AiClientException) : Step
     }
 
@@ -355,6 +500,30 @@ class AiMixGenerator @Inject constructor(
          * the tracks behind it are ready. After the start each search has its own limit.
          */
         const val START_PICK_BUDGET_MS = 6_000L
+
+        /** The repair round runs with at least this many missed picks, or with one artist-only line. */
+        const val MIN_REPAIR_MISSES = 2
+
+        /** The repair round asks about at most this many artists, and never more than the mix has room for. */
+        const val MAX_REPAIR_ARTISTS = 15
+
+        /** Catalogue titles listed per artist: more for a described mix, whose request may want a less known track. */
+        const val REPAIR_TITLES_DESCRIBED = 25
+        const val REPAIR_TITLES_PLAIN = 15
+
+        /** The repair round, from the first catalogue call to the end of its answer. */
+        const val REPAIR_TIMEOUT_MS = 20_000L
+
+        /** The catalogue's part of the round at most. Measured: 10 artists in 2.5 s on four lanes. */
+        const val REPAIR_CATALOGUE_TIMEOUT_MS = 10_000L
+
+        /** Kept free at the end of the start window, for the delivery to start playback. */
+        const val REPAIR_START_MARGIN_MS = 2_000L
+
+        /** A round before the start needs at least this much of the window, or it is skipped. */
+        const val MIN_REPAIR_WINDOW_MS = 8_000L
+
+        private const val HTTP_BAD_REQUEST = 400
 
         /** With the track being waited for and the one being handed over, about four searches run at once. */
         private const val RESOLVE_AHEAD = 2

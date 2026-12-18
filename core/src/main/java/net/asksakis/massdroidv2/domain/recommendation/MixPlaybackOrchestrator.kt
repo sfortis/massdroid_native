@@ -599,9 +599,9 @@ class MixPlaybackOrchestrator @Inject constructor(
         }
         _aiBuilding.value = true
         try {
-            val run = aiMixDelivery.launch(scope, queueId, aiMixRequest(described))
             // A described mix has no classic mix to fall back to and searches more, so it may take longer.
             val timeoutMs = if (described == null) AI_MIX_START_TIMEOUT_MS else DESCRIBED_MIX_START_TIMEOUT_MS
+            val run = aiMixDelivery.launch(scope, queueId, aiMixRequest(described, timeoutMs))
             val inTime = try {
                 withTimeoutOrNull(timeoutMs) { run.start.await() }
             } catch (e: CancellationException) {
@@ -680,8 +680,9 @@ class MixPlaybackOrchestrator @Inject constructor(
         }
     }
 
-    private fun aiMixRequest(described: String?) = AiMixRequest(
+    private fun aiMixRequest(described: String?, startWindowMs: Long) = AiMixRequest(
         described = described,
+        startWindowMs = startWindowMs,
         discovery = smartMixDiscovery,
         recency = currentRecency(),
         nowMs = System.currentTimeMillis(),

@@ -628,4 +628,17 @@ class AiTrackResolverTest {
 
         coVerify(exactly = 0) { music.search("Charitodiplomenos Lost in the Night", any(), any(), any()) }
     }
+
+    @Test
+    fun `an other spelling that differs from the catalogue by spaces alone is found and stored`() {
+        noCache()
+        val guddo = mixTrack("toe", "Guddo Bai")
+        coEvery { music.search(any(), any(), any(), any()) } returns SearchResult()
+        coEvery { music.search("toe guddobai", any(), any(), SearchScope.ALL) } returns SearchResult(tracks = listOf(guddo))
+
+        val found = runBlocking { resolver.resolve("s1", "toe", "グッドバイ", now, null, "guddobai") }
+
+        assertEquals(guddo, found)
+        coVerify(exactly = 1) { dao.putResolution(match { it.uri == guddo.uri }) }
+    }
 }
