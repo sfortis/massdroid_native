@@ -18,6 +18,7 @@ import okhttp3.Response
 import okio.BufferedSource
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -100,6 +101,9 @@ class OpenAiCompatClient @Inject constructor(
                 .post(body.toRequestBody(JSON_MEDIA_TYPE))
                 .build(),
         )
+        // Set only when the collector cancels. call.isCanceled() is no substitute: OkHttp's call
+        // timeout cancels the call too, and a stream cut by it must stay a network error.
+        val cancelledByCollector = AtomicBoolean(false)
         launch(Dispatchers.IO) {
             try {
                 readStream(call, connection) { line -> send(line) }
@@ -107,10 +111,16 @@ class OpenAiCompatClient @Inject constructor(
             } catch (e: AiClientException) {
                 close(e)
             } catch (e: IOException) {
-                close(AiClientException(AiError.Network(e.javaClass.simpleName)))
+                // A call the collector cancelled fails with a closed socket. That is the cancel,
+                // not a network error, and reporting it as one could fail the collector instead
+                // of cancelling it.
+                if (cancelledByCollector.get()) close() else close(AiClientException(AiError.Network(e.javaClass.simpleName)))
             }
         }
-        awaitClose { call.cancel() }
+        awaitClose {
+            cancelledByCollector.set(true)
+            call.cancel()
+        }
     }
 
     private suspend fun readStream(call: Call, connection: AiConnection, emit: suspend (String) -> Unit) {
