@@ -69,7 +69,10 @@ data class ServerPlayer(
     @SerialName("active_source") val activeSource: String? = null,
     @SerialName("active_group") val activeGroup: String? = null,
     @SerialName("synced_to") val syncedTo: String? = null,
-    @SerialName("group_childs") val groupChilds: List<String> = emptyList(),
+    /** The members of a group or of a sync leader. MA 2.11.0 sends only this key. */
+    @SerialName("group_members") val groupMembers: List<String>? = null,
+    /** The older name of [groupMembers]. MA 2.10 sends both, and 2.11.0 removed this one. */
+    @SerialName("group_childs") val legacyGroupChilds: List<String>? = null,
     @SerialName("static_group_members") val staticGroupMembers: List<String> = emptyList(),
     @SerialName("supported_features") val supportedFeatures: List<String> = emptyList(),
     @SerialName("can_group_with") val canGroupWith: List<String> = emptyList(),
@@ -77,7 +80,13 @@ data class ServerPlayer(
     val icon: String? = null,
     @SerialName("output_protocols") val outputProtocols: List<ServerOutputProtocol> = emptyList(),
     @SerialName("active_output_protocol") val activeOutputProtocol: String? = null,
-)
+) {
+    /**
+     * The player ids grouped under this player. `group_members` is read first, also when it is
+     * empty, and `group_childs` only when the server did not send `group_members` at all.
+     */
+    val groupChilds: List<String> get() = groupMembers ?: legacyGroupChilds ?: emptyList()
+}
 
 @Serializable
 data class ServerOutputProtocol(
