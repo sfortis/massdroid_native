@@ -7,6 +7,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
@@ -143,50 +144,21 @@ class AiMixGenerator @Inject constructor(
             emit(AiMixEvent.Unavailable(AiMixUnavailable.NOT_ENOUGH_MATERIAL))
             return@flow
         }
-        // The length only: a debug log can be shared in a public issue.
-        if (described != null) Log.d(TAG, "request: ${described.length} characters")
+        // Debug builds only. The owner decided on 2026-12-19 that the request text is logged, to
+        // read a described mix that went wrong. It travels with any debug log that is shared.
+        if (described != null) Log.d(TAG, "request: ${described.length} characters: $described")
         val ownCount = seedTrackInjectCount(request.discovery, MIX_LENGTH)
         val prompt = buildAiMixPrompt(material, request.localNow, REQUESTED_TRACKS, ownCount, described)
         val selection = AiMixSelection(material.tracks, ownCount, request.recency, described = described != null)
         val run = MixRun(serverId, settings.modelId, selection, described = described != null)
         val startedNs = System.nanoTime()
         emit(AiMixEvent.Call(serverId, settings.modelId))
-        try {
-            steps(settings, prompt, run, request.nowMs).transformWhile<Step, AiMixEvent> { step ->
-                when (step) {
-                    is Step.Header -> if (!run.named) {
-                        run.named = true
-                        run.name = step.name
-                        run.theme = step.theme
-                        (step.name ?: step.theme)?.let { emit(AiMixEvent.Header(it, step.theme)) }
-                    }
-                    is Step.ArtistOnly -> run.wants += RepairWant(step.artist, missedTitle = null)
-                    // A refusal counts until playback can start; after it the start may be on the queue already.
-                    // A refusal after the start keeps the tracks out, but no repair round runs for it.
-                    Step.Refused -> if (!run.started) {
-                        run.declined = true
-                    } else {
-                        run.refusedLate = true
-                        Log.d(TAG, "refusal after the start, ignored")
-                    }
-                    is Step.Candidate -> if (step.track != null && run.selection.accept(step.track, step.own)) {
-                        run.delivered += step.track
-                        if (run.delivered.size >= START_TRACKS) run.started = true
-                        emit(AiMixEvent.TrackReady(step.track))
-                    } else if (step.missed != null) {
-                        run.wants += step.missed
-                    }
-                    is Step.Broken -> {
-                        if (run.delivered.isEmpty()) throw step.cause
-                        run.complete = false
-                    }
-                }
-                !run.declined && run.delivered.size < MIX_LENGTH
-            }.collect { emit(it) }
-        } finally {
-            val callMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
-            run.answerMs = callMs
-            Log.d(TAG, "answer: ${run.delivered.size} tracks in $callMs ms, complete=${run.complete}")
+        var asked = 0
+        while (true) {
+            readAnswer(settings, prompt, run, request.nowMs, startedNs, second = asked > 0)
+            asked++
+            if (asked > 1 || !shouldAskAgain(run, request.startWindowMs, buildNs)) break
+            Log.d(TAG, "answer: ${run.lines} lines, asking once more")
         }
         if (!run.declined && !run.refusedLate) {
             val windowLeftMs = request.startWindowMs?.let { it - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - buildNs) }
@@ -199,6 +171,83 @@ class AiMixGenerator @Inject constructor(
             }
         }
         emit(if (run.declined) AiMixEvent.Declined else AiMixEvent.Finished(run.delivered.size, run.complete))
+    }
+
+    /**
+     * Reads one answer into [run] and emits its accepted tracks. A broken stream with no track
+     * throws. The [second] answer, asked after a short first one, never throws and never
+     * declines: the first answer took the request as music, and its lines still go to the
+     * repair round. A refusal there only ends that answer.
+     */
+    private suspend fun FlowCollector<AiMixEvent>.readAnswer(
+        settings: AiMixSettings,
+        prompt: AiMixPrompt,
+        run: MixRun,
+        nowMs: Long,
+        startedNs: Long,
+        second: Boolean,
+    ) {
+        var ended = false
+        try {
+            steps(settings, prompt, run, nowMs).transformWhile<Step, AiMixEvent> { step ->
+                when (step) {
+                    is Step.Header -> if (!run.named) {
+                        run.named = true
+                        run.name = step.name
+                        run.theme = step.theme
+                        (step.name ?: step.theme)?.let { emit(AiMixEvent.Header(it, step.theme)) }
+                    }
+                    is Step.ArtistOnly -> {
+                        run.lines++
+                        run.wants += RepairWant(step.artist, missedTitle = null)
+                    }
+                    // A refusal counts until playback can start; after it the start may be on the queue already.
+                    // A refusal after the start keeps the tracks out, but no repair round runs for it.
+                    Step.Refused -> if (second) {
+                        ended = true
+                        Log.d(TAG, "refusal in the second answer, ends it")
+                    } else if (!run.started) {
+                        run.declined = true
+                    } else {
+                        run.refusedLate = true
+                        Log.d(TAG, "refusal after the start, ignored")
+                    }
+                    is Step.Candidate -> {
+                        run.lines++
+                        if (step.track != null && run.selection.accept(step.track, step.own)) {
+                            run.delivered += step.track
+                            if (run.delivered.size >= START_TRACKS) run.started = true
+                            emit(AiMixEvent.TrackReady(step.track))
+                        } else if (step.missed != null) {
+                            run.wants += step.missed
+                        }
+                    }
+                    is Step.Broken -> {
+                        if (run.delivered.isEmpty() && !second) throw step.cause
+                        run.complete = false
+                    }
+                }
+                !ended && !run.declined && run.delivered.size < MIX_LENGTH
+            }.collect { emit(it) }
+        } finally {
+            val callMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+            run.answerMs = callMs
+            Log.d(TAG, "answer: ${run.lines} lines, ${run.delivered.size} tracks in $callMs ms, complete=${run.complete}")
+        }
+    }
+
+    /**
+     * Whether a described answer was so short that the same prompt is sent once more. A model can
+     * stop after two lines although the request fits many tracks: on 2026-12-19 one request got
+     * 2 lines and, 12 s later, 20. Only an answer that ended normally, was not refused and has
+     * fewer than [MIN_DESCRIBED_LINES] lines is asked again, and before the start only while
+     * [MIN_ASK_AGAIN_WINDOW_MS] of the start window is left.
+     */
+    private fun shouldAskAgain(run: MixRun, startWindowMs: Long?, buildNs: Long): Boolean {
+        if (!run.described || run.declined || run.refusedLate || !run.complete) return false
+        if (run.lines >= MIN_DESCRIBED_LINES || run.delivered.size >= MIX_LENGTH) return false
+        if (run.started || startWindowMs == null) return true
+        return startWindowMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - buildNs) >= MIN_ASK_AGAIN_WINDOW_MS
     }
 
     /**
@@ -338,7 +387,7 @@ class AiMixGenerator @Inject constructor(
         Log.d(
             TAG,
             "repair: ${asked.size} artists asked, ${chosen?.size ?: "no answer, no"} tracks chosen; " +
-                "first call ${run.answerMs} ms, catalogue ${catalogueMs ?: "-"} ms, second call ${secondCallMs ?: "-"} ms",
+                "answer ${run.answerMs} ms, catalogue ${catalogueMs ?: "-"} ms, second call ${secondCallMs ?: "-"} ms",
         )
         return chosen.orEmpty()
     }
@@ -450,8 +499,11 @@ class AiMixGenerator @Inject constructor(
         var name: String? = null
         var theme: String? = null
 
-        /** How long the first answer took, for the repair round's log line. */
+        /** How long the answer took (both, when it was asked twice), for the repair round's log line. */
         var answerMs = 0L
+
+        /** The track and artist-only lines read from the answer. */
+        var lines = 0
 
         /** The missed picks and the artist-only lines, in the order of the answer, for the repair round. */
         val wants = mutableListOf<RepairWant>()
@@ -519,6 +571,12 @@ class AiMixGenerator @Inject constructor(
 
         /** Kept free at the end of the start window, for the delivery to start playback. */
         const val REPAIR_START_MARGIN_MS = 2_000L
+
+        /** A described answer with fewer lines than this is asked once more. */
+        const val MIN_DESCRIBED_LINES = 8
+
+        /** Asking again before the start needs this much of the window: the call, its searches and a repair round. */
+        const val MIN_ASK_AGAIN_WINDOW_MS = 20_000L
 
         /** A round before the start needs at least this much of the window, or it is skipped. */
         const val MIN_REPAIR_WINDOW_MS = 8_000L

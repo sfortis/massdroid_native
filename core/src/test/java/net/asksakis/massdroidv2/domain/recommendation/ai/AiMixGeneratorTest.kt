@@ -712,4 +712,72 @@ class AiMixGeneratorTest {
         assertEquals(AiMixEvent.Finished(3, complete = true), events.last())
         assertEquals(AiMixGenerator.REPAIR_TIMEOUT_MS, testScheduler.currentTime)
     }
+
+    // Asking again after a short described answer
+
+    @Test
+    fun `a short described answer is asked once more with the same prompt`() {
+        every { client.streamText(any(), any()) } returnsMany listOf(
+            flowOf(pick("A"), pick("B")),
+            flowOf(pick("A"), pick("C"), pick("D")),
+            flowOf(pick("E")),
+        )
+
+        val events = describedEvents()
+
+        assertEquals(listOf("Song of A", "Song of B", "Song of C", "Song of D"), events.titles())
+        coVerify(exactly = 2) { client.streamText(any(), any()) }
+    }
+
+    @Test
+    fun `an answer of eight lines, a refused one and a plain one are not asked again`() {
+        answer(flowOf(*(1..8).map { pick("A$it") }.toTypedArray()))
+        describedEvents()
+        answer(flowOf(refusedLine))
+        describedEvents()
+        answer(flowOf(pick("A"), pick("B")))
+        events()
+        coVerify(exactly = 3) { client.streamText(any(), any()) }
+    }
+
+    @Test
+    fun `a short answer is not asked again when too little of the start window is left`() {
+        answer(flowOf(pick("A")))
+        describedEventsWithin(15_000)
+        coVerify(exactly = 1) { client.streamText(any(), any()) }
+    }
+
+    private fun answersThenRepair(vararg main: Flow<String>, repair: Flow<String>) {
+        var call = 0
+        every { client.streamText(any(), any()) } answers {
+            if (secondArg<AiTextRequest>().userPrompt.contains("Below are artists")) repair else main[minOf(call++, main.size - 1)]
+        }
+    }
+
+    @Test
+    fun `a second answer that fails keeps the first answer's lines for the repair round`() {
+        listed("Only", "Other")
+        answersThenRepair(
+            flowOf("""{"artist": "Only"}""", """{"artist": "Other"}"""),
+            flow { throw AiClientException(AiError.Network("SocketException")) },
+            repair = chose("1", "2"),
+        )
+
+        val events = describedEvents()
+
+        assertEquals(listOf("Real Only", "Real Other"), events.titles())
+        assertEquals(AiMixEvent.Finished(2, complete = false), events.last())
+    }
+
+    @Test
+    fun `a refusal in the second answer does not decline the request`() {
+        missing("M1", "M2")
+        listed("M1", "M2")
+        answersThenRepair(flowOf(pick("A"), pick("M1"), pick("M2")), flowOf(refusedLine, pick("B")), repair = chose("1", "2"))
+
+        val events = describedEvents()
+
+        assertFalse(events.contains(AiMixEvent.Declined))
+        assertEquals(listOf("Song of A", "Real M1", "Real M2"), events.titles())
+    }
 }

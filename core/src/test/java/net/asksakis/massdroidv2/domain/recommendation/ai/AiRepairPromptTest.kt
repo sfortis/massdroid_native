@@ -30,7 +30,8 @@ class AiRepairPromptTest {
         assertFalse("a described mix lists no set", prompt.user.contains("The set so far"))
         assertTrue(prompt.user.contains("Artist 1: Kostas Charitodiplomenos (you asked for \"Lost in the Night\", which is not available)\n 1. Lost In The Night (album: Lost In The Night)\n 2. Vradino Banaki"))
         assertTrue("an artist-only line has no note", prompt.user.contains("Artist 2: Anna Vissi\n 1. Autostop (Eurovision 1980)"))
-        assertTrue(prompt.user.contains("choose none"))
+        assertTrue(prompt.user.contains("Each artist fits the set."))
+        assertFalse("no rule makes an unknown track a reason to choose none", prompt.user.contains("in what style a listed track was made"))
         assertEquals(AiMixPromptText.SYSTEM, prompt.system)
     }
 

@@ -196,9 +196,11 @@ class AiMixPromptBuilderTest {
     }
 
     @Test
-    fun `a described mix states the count it may fall short of, and the request is not read for placeholders`() {
+    fun `a described mix asks for the full count, and the request is not read for placeholders`() {
         val text = buildAiMixPrompt(material, sundayEvening, 20, 2, described = "{count} greek disco").user
-        assertTrue(text.contains("If you know fewer than 20 tracks that fit and really exist, return fewer."))
+        assertTrue(text.contains("- Write 20 lines."))
+        assertTrue(text.contains("Write fewer than 20 lines only when you do not know 20 artists that fit."))
+        assertFalse(text.contains("return fewer"))
         assertTrue(text.contains("\"{count} greek disco\""))
         assertTrue(text.contains("- Well-known tracks of the requested style are welcome. The request matters more than novelty."))
         assertFalse(text.contains("Prefer tracks this listener probably does not know yet"))

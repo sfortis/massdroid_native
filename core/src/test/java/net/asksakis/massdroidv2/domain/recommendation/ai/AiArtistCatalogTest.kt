@@ -237,4 +237,41 @@ class AiArtistCatalogTest {
         assertTrue(list(RepairWant("Anna Vissi", null)).isEmpty())
         coVerify(exactly = 0) { music.getArtistTopTracks("2", any(), any()) }
     }
+
+    @Test
+    fun `a short top list is filled from a track search, with tracks of this very artist only`() {
+        artistsFor("Jimpster", artist("Jimpster", "257909"))
+        topTracks("257909", "The Passion")
+        coEvery { music.search("Jimpster", listOf(MediaType.TRACK), any(), SearchScope.ALL) } returns SearchResult(
+            tracks = listOf(
+                mixTrack("Jimpster", "Sanguine", "deezer://track/s1").copy(artistUri = "deezer://artist/257909"),
+                mixTrack("Jimpster", "The Passion", "deezer://track/257909-The Passion").copy(artistUri = "deezer://artist/257909"),
+                mixTrack("Jimpster", "Namesake Song", "deezer://track/s2").copy(artistUri = "deezer://artist/999"),
+                mixTrack("Session Victim", "Behind The Glass", "deezer://track/s3").copy(artistUri = "deezer://artist/378193"),
+            ),
+        )
+
+        assertEquals(listOf("The Passion", "Sanguine"), list(RepairWant("Jimpster", null)).single().tracks.map { it.name })
+    }
+
+    @Test
+    fun `a full top list asks no track search`() {
+        artistsFor("Air", artist("Air", "369"))
+        topTracks("369", *(1..40).map { "Song $it" }.toTypedArray())
+
+        list(RepairWant("Air", null), perArtist = 15)
+
+        coVerify(exactly = 0) { music.search(any(), listOf(MediaType.TRACK), any(), any()) }
+    }
+
+    @Test
+    fun `a library artist with a short list is not filled from a search, which would take a namesake`() {
+        artistsFor("Nirvana", artist("Nirvana", "77", provider = "library"))
+        coEvery { music.getArtistTopTracks("77", "library", any()) } returns listOf(mixTrack("Nirvana", "Rainbow Chaser"))
+        coEvery { music.search("Nirvana", listOf(MediaType.TRACK), any(), any()) } returns
+            SearchResult(tracks = listOf(mixTrack("Nirvana", "Lithium", "deezer://track/l").copy(artistUri = "deezer://artist/415")))
+
+        assertEquals(listOf("Rainbow Chaser"), list(RepairWant("Nirvana", null)).single().tracks.map { it.name })
+        coVerify(exactly = 0) { music.search(any(), listOf(MediaType.TRACK), any(), any()) }
+    }
 }
