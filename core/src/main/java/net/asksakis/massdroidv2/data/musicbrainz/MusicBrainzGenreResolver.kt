@@ -326,7 +326,8 @@ class MusicBrainzGenreResolver @Inject constructor(
             obj["artist-credit"]?.jsonArray.orEmpty().mapNotNull { credit ->
                 val artist = credit.jsonObject["artist"]?.jsonObject ?: return@mapNotNull null
                 val named = artist["name"]?.jsonPrimitive?.content.equals(artistName, ignoreCase = true)
-                artist["id"]?.jsonPrimitive?.content?.takeIf { named && it.isNotEmpty() }
+                // The id goes into the path of the next request, so only the UUID form is kept.
+                artist["id"]?.jsonPrimitive?.content?.takeIf { named }?.let(::validMbidOrNull)
             }
         }
         if (ids.size > 1) {
@@ -401,8 +402,8 @@ class MusicBrainzGenreResolver @Inject constructor(
 
         val scored = artists.mapNotNull { element ->
             val obj = element.jsonObject
-            val id = obj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }
-                ?: return@mapNotNull null
+            // The id goes into the path of the next request, so only the UUID form is kept.
+            val id = validMbidOrNull(obj["id"]?.jsonPrimitive?.content) ?: return@mapNotNull null
             MbArtistCandidate(
                 id = id,
                 name = obj["name"]?.jsonPrimitive?.content.orEmpty(),
