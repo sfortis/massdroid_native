@@ -96,10 +96,10 @@ class AlbumInfoResolver @Inject constructor(
     /**
      * A MusicBrainz GET through the shared gate. A 503 holds every MusicBrainz caller off,
      * as the genre resolver's do: the limit is per address, and the TV's own genre
-     * enrichment runs at the same time.
+     * enrichment runs at the same time. A screen waits for this text, so it asks with priority.
      */
     private suspend fun mbFetch(url: String): WikipediaSummaries.Fetched {
-        rateLimiter.acquire()
+        rateLimiter.acquire(priority = true)
         val fetched = wikipedia.fetch(url)
         when {
             fetched is WikipediaSummaries.Fetched.Failed && fetched.rateLimited ->

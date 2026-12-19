@@ -61,7 +61,7 @@ class ArtistBioMbidTest {
 
         assertThat(bios.resolve("Wild", mbid = "a4884e68-a658-4270-a609-8e7ea5c7bced")).isNull()
 
-        coVerify { limiter.acquire() }
+        coVerify { limiter.acquire(priority = true) }
         coVerify { limiter.backOff(20) }
         coVerify(exactly = 0) { dao.upsertArtistBio(any(), any(), any()) }
     }

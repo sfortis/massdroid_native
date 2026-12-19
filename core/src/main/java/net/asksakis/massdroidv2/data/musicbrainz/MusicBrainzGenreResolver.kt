@@ -372,12 +372,13 @@ class MusicBrainzGenreResolver @Inject constructor(
     /**
      * The name -> MBID step, for callers that need the id rather than the genres.
      * Exposed so the bio resolver does not reimplement the search, the score bar
-     * or the rate limiting. [Lookup.Unavailable] when MusicBrainz did not answer, which
-     * the caller must not store as "no bio".
+     * or the rate limiting. A screen waits for it, so it asks with priority and does not
+     * retry a 503: [Lookup.Unavailable] then, which the caller must not store as "no bio".
      */
-    internal suspend fun findMbidForBio(artistName: String): Lookup<String> = findMbid(artistName)
+    internal suspend fun findMbidForBio(artistName: String): Lookup<String> =
+        findMbid(artistName, forScreen = true)
 
-    private suspend fun findMbid(artistName: String): Lookup<String> {
+    private suspend fun findMbid(artistName: String, forScreen: Boolean = false): Lookup<String> {
         // Quoting the name makes this a phrase match; without it Lucene splits
         // on whitespace and "Pale Saints" matches any artist called "Saints".
         //
@@ -390,7 +391,7 @@ class MusicBrainzGenreResolver @Inject constructor(
             ?.addQueryParameter("fmt", "json")
             ?.addQueryParameter("limit", SEARCH_CANDIDATES.toString())
             ?.build() ?: return Lookup.Missing
-        val body = when (val answer = request(url.toString())) {
+        val body = when (val answer = request(url.toString(), forScreen)) {
             is Lookup.Found -> answer.value
             Lookup.Missing -> return Lookup.Missing
             else -> return Lookup.Unavailable
@@ -445,7 +446,11 @@ class MusicBrainzGenreResolver @Inject constructor(
             .take(MAX_TAGS)
             .map { it.first }
 
-    private suspend fun request(url: String): Lookup<String> {
+    /**
+     * [forScreen]: a screen waits for the answer, so the call asks the limiter with priority
+     * and a 503 ends it at once instead of after up to [RATE_LIMIT_RETRIES] back-offs.
+     */
+    private suspend fun request(url: String, forScreen: Boolean = false): Lookup<String> {
         // MusicBrainz answers 503 when it considers the caller over the rate
         // limit, and it counts more strictly than one-per-second suggests: a
         // background enrichment run hit it repeatedly at a 1.1s interval. A 503
@@ -453,8 +458,8 @@ class MusicBrainzGenreResolver @Inject constructor(
         // that doubles each time (see MusicBrainzRateLimiter.backOff) and only
         // then reported as [Lookup.Unavailable], which the caller must not record
         // as "this artist has no genres".
-        repeat(RATE_LIMIT_RETRIES + 1) { attempt ->
-            rateLimiter.acquire()
+        repeat(if (forScreen) 1 else RATE_LIMIT_RETRIES + 1) { attempt ->
+            rateLimiter.acquire(priority = forScreen)
             val result = try {
                 // MusicBrainz rejects requests without a descriptive User-Agent.
                 val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()

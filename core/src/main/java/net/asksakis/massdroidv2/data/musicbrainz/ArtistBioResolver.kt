@@ -131,11 +131,12 @@ class ArtistBioResolver @Inject constructor(
     }
 
     /**
-     * A MusicBrainz GET through the shared 1 req/s gate; Wikipedia has none. A 503 holds
-     * every MusicBrainz caller off, as the other resolvers' do.
+     * A MusicBrainz GET through the shared 1 req/s gate; Wikipedia has none. A screen waits
+     * for the bio, so it asks with priority. A 503 holds every MusicBrainz caller off, as
+     * the other resolvers' do.
      */
     private suspend fun mbFetch(url: String): WikipediaSummaries.Fetched {
-        rateLimiter.acquire()
+        rateLimiter.acquire(priority = true)
         val fetched = wikipedia.fetch(url)
         when {
             fetched is WikipediaSummaries.Fetched.Failed && fetched.rateLimited -> rateLimiter.backOff(fetched.retryAfterSeconds)
