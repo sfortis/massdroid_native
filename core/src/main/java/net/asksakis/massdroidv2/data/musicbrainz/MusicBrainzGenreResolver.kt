@@ -372,10 +372,10 @@ class MusicBrainzGenreResolver @Inject constructor(
     /**
      * The name -> MBID step, for callers that need the id rather than the genres.
      * Exposed so the bio resolver does not reimplement the search, the score bar
-     * or the rate limiting.
+     * or the rate limiting. [Lookup.Unavailable] when MusicBrainz did not answer, which
+     * the caller must not store as "no bio".
      */
-    suspend fun findMbidForBio(artistName: String): String? =
-        (findMbid(artistName) as? Lookup.Found)?.value
+    internal suspend fun findMbidForBio(artistName: String): Lookup<String> = findMbid(artistName)
 
     private suspend fun findMbid(artistName: String): Lookup<String> {
         // Quoting the name makes this a phrase match; without it Lucene splits

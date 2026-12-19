@@ -108,9 +108,6 @@ class WikipediaSummaries @Inject constructor(
         Fetched.Failed(rateLimited = false, retryAfterSeconds = null)
     }
 
-    /** GET [url] and return the body, or null on any failure or miss. */
-    fun get(url: String): String? = (fetch(url) as? Fetched.Body)?.text
-
     private fun enwikiTitle(body: String, wikidataId: String): String? = runCatching {
         json.parseToJsonElement(body).jsonObject["entities"]?.jsonObject
             ?.get(wikidataId)?.jsonObject?.get("sitelinks")?.jsonObject
