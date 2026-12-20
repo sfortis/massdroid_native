@@ -261,7 +261,12 @@ class AndroidAutoBrowseController(
                             }
                         }
                         Log.i(TAG, "onGetItem($mediaId): ${if (item != null) "found" else "not found"}")
-                        item?.let { LibraryResult.ofItem(it, null) } ?: LibraryResult.ofError(SessionError.ERROR_IO)
+                        // The item answers under the id the car asked for. MA answers a provider
+                        // id with the library item when the artist or album is in the library, and
+                        // the media center drops a link whose item comes back under another id
+                        // ("ID mismatch" in its MediaLinkHandler), so the tap did nothing (#86).
+                        item?.let { LibraryResult.ofItem(it.buildUpon().setMediaId(mediaId).build(), null) }
+                            ?: LibraryResult.ofError(SessionError.ERROR_IO)
                     } catch (e: Exception) {
                         Log.e(TAG, "onGetItem($mediaId) failed", e)
                         LibraryResult.ofError(SessionError.ERROR_IO)
