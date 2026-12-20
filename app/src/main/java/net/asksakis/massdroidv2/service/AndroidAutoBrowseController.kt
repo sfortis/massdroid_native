@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import net.asksakis.massdroidv2.auto.AutoBrowseExtras
 import net.asksakis.massdroidv2.auto.PackageValidator
+import net.asksakis.massdroidv2.domain.car.CarArtistPage
 import net.asksakis.massdroidv2.domain.car.CarNowPlayingLinks
 import net.asksakis.massdroidv2.domain.model.Album
 import net.asksakis.massdroidv2.domain.model.Artist
@@ -829,9 +830,12 @@ class AndroidAutoBrowseController(
         if (parts.size != 3) return emptyList()
         val (type, provider, itemId) = parts
         val items = when (type) {
-            // Discography (provider catalogue), not getArtistAlbums: a library artist's
-            // artist_albums(library) is ~empty on MA 2.9+, so the car would show no albums.
-            "artist" -> musicRepository.getArtistDiscography(itemId, provider).map { it.toBrowsableMediaItem() }
+            // The phone's artist page: library albums, then the provider discography beyond
+            // them, and the artist's tracks when there is no album (#86).
+            "artist" -> when (val artistPage = CarArtistPage.load(musicRepository, itemId, provider)) {
+                is CarArtistPage.Albums -> artistPage.albums.map { it.toBrowsableMediaItem() }
+                is CarArtistPage.Tracks -> artistPage.tracks.map { it.toPlayableMediaItem() }
+            }
             "album" -> {
                 val albumUri = "$provider://album/$itemId"
                 musicRepository.getAlbumTracks(itemId, provider).map { it.toContainerTrackMediaItem(albumUri) }
