@@ -357,8 +357,15 @@ class RemoteControlPlayer(
     private fun buildPlaylist(): ImmutableList<MediaItemData> {
         AaMetrics.onPlaylistRebuild()
         // AA host renders the artist field as the subtitle line and ignores MediaMetadata.subtitle,
-        // so combine "Artist • Album" inside artist for the Now Playing line.
-        val currentArtistLine = artistLine(playback.artist, playback.album)
+        // so combine "Artist • Album" inside artist for the Now Playing line. The AAOS playing
+        // screen draws the artist field and the album field on two lines of its own, so the
+        // automotive build gives the playing item the artist alone; with both packed the album
+        // showed twice (#86). The queue rows keep "Artist • Album", their only line under the title.
+        val currentArtistLine = if (net.asksakis.massdroidv2.BuildConfig.IS_AUTOMOTIVE) {
+            playback.artist.takeIf { it.isNotBlank() }
+        } else {
+            artistLine(playback.artist, playback.album)
+        }
         val currentMetadata = MediaMetadata.Builder()
             .setTitle(playback.title)
             .setArtist(currentArtistLine)
@@ -500,13 +507,8 @@ class RemoteControlPlayer(
      * Compose the subtitle line shown by the AA host. The host renders MediaMetadata.artist as
      * the second-line label and ignores MediaMetadata.subtitle, so we pack "Artist • Album"
      * into artist itself. Returns null when both fields are empty so the line stays clean.
-     *
-     * The AAOS media center draws the artist field and the album field on two lines of its own,
-     * so the automotive build keeps the artist field to the artist alone; with both packed the
-     * album showed twice (#86).
      */
     private fun artistLine(artist: String, album: String): String? {
-        if (net.asksakis.massdroidv2.BuildConfig.IS_AUTOMOTIVE) return artist.takeIf { it.isNotBlank() }
         val parts = listOfNotNull(
             artist.takeIf { it.isNotBlank() },
             album.takeIf { it.isNotBlank() }
