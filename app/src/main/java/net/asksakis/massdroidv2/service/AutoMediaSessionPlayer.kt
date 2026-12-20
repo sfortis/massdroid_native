@@ -500,8 +500,13 @@ class RemoteControlPlayer(
      * Compose the subtitle line shown by the AA host. The host renders MediaMetadata.artist as
      * the second-line label and ignores MediaMetadata.subtitle, so we pack "Artist • Album"
      * into artist itself. Returns null when both fields are empty so the line stays clean.
+     *
+     * The AAOS media center draws the artist field and the album field on two lines of its own,
+     * so the automotive build keeps the artist field to the artist alone; with both packed the
+     * album showed twice (#86).
      */
     private fun artistLine(artist: String, album: String): String? {
+        if (net.asksakis.massdroidv2.BuildConfig.IS_AUTOMOTIVE) return artist.takeIf { it.isNotBlank() }
         val parts = listOfNotNull(
             artist.takeIf { it.isNotBlank() },
             album.takeIf { it.isNotBlank() }
