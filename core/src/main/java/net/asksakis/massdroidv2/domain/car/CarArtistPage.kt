@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.domain.car
 
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import net.asksakis.massdroidv2.domain.model.Album
@@ -25,6 +27,8 @@ sealed interface CarArtistPage {
 
     companion object {
 
+        private const val TAG = "CarArtistPage"
+
         /** The providers whose artist_albums holds only what is in the library, as getArtistDiscography reads them. */
         private val LIBRARY_PROVIDERS = setOf("library", "builtin")
 
@@ -32,9 +36,18 @@ sealed interface CarArtistPage {
             val albums = if (provider.lowercase() in LIBRARY_PROVIDERS) {
                 coroutineScope {
                     val library = async { musicRepository.getArtistAlbums(itemId, provider) }
-                    val discography = async { musicRepository.getArtistDiscography(itemId, provider) }
+                    // Caught inside the async, so a failure does not cancel the library call.
+                    val discography = async { runCatching { musicRepository.getArtistDiscography(itemId, provider) } }
                     val inLibrary = library.await().distinctBy { it.uri }
-                    inLibrary + discographyBeyondLibrary(inLibrary, discography.await())
+                    val loaded = discography.await()
+                    loaded.exceptionOrNull()?.let { failure ->
+                        // With library albums to show, the page shows them, as the phone does
+                        // while a provider is slow. With none, the failure stands, so the host
+                        // gets an error and asks again instead of caching a track list.
+                        if (failure is CancellationException || inLibrary.isEmpty()) throw failure
+                        Log.w(TAG, "Artist discography failed, listing the library albums: ${failure.message}")
+                    }
+                    inLibrary + discographyBeyondLibrary(inLibrary, loaded.getOrDefault(emptyList()))
                 }
             } else {
                 // A provider artist's artist_albums is already its whole catalogue.

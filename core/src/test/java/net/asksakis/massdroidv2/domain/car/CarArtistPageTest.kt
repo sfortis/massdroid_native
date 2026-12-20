@@ -73,6 +73,27 @@ class CarArtistPageTest {
     }
 
     @Test
+    fun `a failed discography still lists the library albums`() = runTest {
+        answers(library = listOf(album("library://album/12")))
+        coEvery { repository.getArtistDiscography("768", "library") } throws IllegalStateException("timeout")
+
+        val page = CarArtistPage.load(repository, "768", "library")
+
+        assertThat((page as CarArtistPage.Albums).albums.map { it.uri }).containsExactly("library://album/12")
+    }
+
+    @Test
+    fun `a failed discography with no library album fails the page instead of listing tracks`() = runTest {
+        answers(tracks = listOf(track("library://track/1")))
+        coEvery { repository.getArtistDiscography("768", "library") } throws IllegalStateException("timeout")
+
+        val failure = runCatching { CarArtistPage.load(repository, "768", "library") }.exceptionOrNull()
+
+        assertThat(failure).isInstanceOf(IllegalStateException::class.java)
+        coVerify(exactly = 0) { repository.getArtistTracks(any(), any()) }
+    }
+
+    @Test
     fun `a provider artist lists its catalogue without asking for the discography again`() = runTest {
         answers(library = listOf(album("deezer://album/9")), provider = "deezer--abc", itemId = "668")
 
