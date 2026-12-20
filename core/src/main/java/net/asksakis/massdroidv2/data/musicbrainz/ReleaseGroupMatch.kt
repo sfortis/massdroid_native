@@ -38,7 +38,8 @@ internal object ReleaseGroupMatch {
     fun parse(json: Json, body: String): List<ReleaseGroupCandidate> = runCatching {
         json.parseToJsonElement(body).jsonObject["release-groups"]?.jsonArray.orEmpty().mapNotNull { element ->
             val group = element as? JsonObject ?: return@mapNotNull null
-            val id = group["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            // The id goes into the release-group URL path, so only the MBID form is accepted.
+            val id = validMbidOrNull(group["id"]?.jsonPrimitive?.contentOrNull) ?: return@mapNotNull null
             ReleaseGroupCandidate(
                 id = id,
                 title = group["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
