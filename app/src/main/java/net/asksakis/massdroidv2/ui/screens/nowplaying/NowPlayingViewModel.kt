@@ -1200,6 +1200,8 @@ class NowPlayingViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 trackLiker.setLiked(track, liked = !track.favorite)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "toggleFavorite failed: ${e.message}")
                 _error.tryEmit(e.failureMessage("Couldn't save that"))

@@ -255,6 +255,7 @@ fun TvNowPlayingScreen(
                         artist = media?.artist.orEmpty(),
                         album = media?.album.orEmpty(),
                         track = track,
+                        trackIsShown = track != null && track.uri == media?.uri,
                         onOpenPage = onOpenPage
                     )
 

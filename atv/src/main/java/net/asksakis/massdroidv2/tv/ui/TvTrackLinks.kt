@@ -23,12 +23,17 @@ private val LINK_PADDING = 8.dp
 /**
  * The artist and the album of the playing track, under its title. Each opens its page when the
  * queue names the item, as on the phone; otherwise, as for a radio stream, it is plain text.
+ *
+ * The names come from the player and the ids from its queue. [trackIsShown] says that both are
+ * about the same track; they are not while another source plays on the player, and for a moment
+ * at a track change. The links then do nothing, but keep the cursor.
  */
 @Composable
 internal fun TvTrackLinks(
     artist: String,
     album: String,
     track: Track?,
+    trackIsShown: Boolean,
     onOpenPage: (TvPage, String, String) -> Unit
 ) {
     // Each link pads its text for the focus highlight, so the row moves back by the same amount
@@ -39,10 +44,10 @@ internal fun TvTrackLinks(
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         val linkWeight = Modifier.weight(1f, fill = false)
-        TrackLink(artist, track?.artistItemId, track?.artistProvider, linkWeight) { itemId, provider ->
+        TrackLink(artist, track?.artistItemId, track?.artistProvider, trackIsShown, linkWeight) { itemId, provider ->
             onOpenPage(TvPage.ARTIST, itemId, provider)
         }
-        TrackLink(album, track?.albumItemId, track?.albumProvider, linkWeight) { itemId, provider ->
+        TrackLink(album, track?.albumItemId, track?.albumProvider, trackIsShown, linkWeight) { itemId, provider ->
             onOpenPage(TvPage.ALBUM, itemId, provider)
         }
     }
@@ -53,6 +58,7 @@ private fun TrackLink(
     text: String,
     itemId: String?,
     provider: String?,
+    enabled: Boolean,
     modifier: Modifier = Modifier,
     onOpen: (itemId: String, provider: String) -> Unit
 ) {
@@ -78,11 +84,14 @@ private fun TrackLink(
         val open = { onOpen(itemId, provider) }
         Surface(
             onClick = open,
-            modifier = modifier.pointerClick(onClick = open),
+            modifier = modifier.pointerClick(enabled = enabled, onClick = open),
+            enabled = enabled,
             shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.primary
+                contentColor = MaterialTheme.colorScheme.primary,
+                disabledContainerColor = Color.Transparent,
+                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
             )
         ) { label() }
     }

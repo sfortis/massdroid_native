@@ -6,7 +6,9 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.QueueItem
@@ -72,6 +74,25 @@ class TrackLikerTest {
 
         runCatching { liker.setLiked(track, liked = true) }
 
+        verify(exactly = 0) { player.updateCurrentTrackFavorite(false) }
+    }
+
+    @Test
+    fun `leaving the player during the save does not lose the learning signal`() = runBlocking<Unit> {
+        val saving = CompletableDeferred<Unit>()
+        val saved = CompletableDeferred<Unit>()
+        coEvery { music.setFavorite(any(), any(), any(), any()) } coAnswers {
+            saving.complete(Unit)
+            saved.await()
+        }
+
+        val press = launch { liker.setLiked(track, liked = true) }
+        saving.await()
+        press.cancel()
+        saved.complete(Unit)
+        press.join()
+
+        coVerify { smartListening.recordLike(track, any()) }
         verify(exactly = 0) { player.updateCurrentTrackFavorite(false) }
     }
 }
