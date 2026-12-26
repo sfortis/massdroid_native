@@ -14,7 +14,6 @@ import net.asksakis.massdroidv2.domain.model.Album
 import net.asksakis.massdroidv2.domain.model.SortOption
 import net.asksakis.massdroidv2.domain.model.loadArtistAlbums
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
-import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import javax.inject.Inject
 
 /**
@@ -29,7 +28,7 @@ import javax.inject.Inject
 @HiltViewModel
 class TvArtistViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val playerRepository: PlayerRepository,
+    private val playbackStarter: TvPlaybackStarter,
     savedStateHandle: SavedStateHandle,
     @ApplicationContext context: Context,
 ) : ViewModel() {
@@ -126,13 +125,7 @@ class TvArtistViewModel @Inject constructor(
 
     /** Play an album on the selected player (or the first available one). */
     fun playMedia(uri: String) {
-        viewModelScope.launch {
-            val target = playerRepository.selectedPlayer.value?.playerId
-                ?: playerRepository.players.value.firstOrNull()?.playerId
-                ?: return@launch
-            playerRepository.selectPlayer(target)
-            runCatching { musicRepository.playMedia(target, uri, option = "replace") }
-        }
+        viewModelScope.launch { playbackStarter.play(uri) }
     }
 
     companion object {

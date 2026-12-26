@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.domain.model.BrowseItem as ServerBrowseItem
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
-import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import javax.inject.Inject
 
 /**
@@ -23,7 +22,7 @@ import javax.inject.Inject
 @HiltViewModel
 class TvServerBrowseViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val playerRepository: PlayerRepository,
+    private val playbackStarter: TvPlaybackStarter,
 ) : ViewModel() {
 
     private data class Crumb(val path: String?, val title: String)
@@ -104,13 +103,7 @@ class TvServerBrowseViewModel @Inject constructor(
     }
 
     private fun play(uri: String) {
-        viewModelScope.launch {
-            val target = playerRepository.selectedPlayer.value?.playerId
-                ?: playerRepository.players.value.firstOrNull()?.playerId
-                ?: return@launch
-            playerRepository.selectPlayer(target)
-            runCatching { musicRepository.playMedia(target, uri, option = "replace") }
-        }
+        viewModelScope.launch { playbackStarter.play(uri) }
     }
 }
 

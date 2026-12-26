@@ -1,6 +1,5 @@
 package net.asksakis.massdroidv2.tv.ui
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -15,11 +14,7 @@ import net.asksakis.massdroidv2.domain.discover.DiscoverFeedStore
 import net.asksakis.massdroidv2.domain.discover.MixLauncher
 import net.asksakis.massdroidv2.presentation.discover.userMessage
 import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
-import net.asksakis.massdroidv2.domain.repository.MusicRepository
-import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import javax.inject.Inject
-
-private const val TAG = "TvHomeVM"
 
 /**
  * The TV's Home: the same Discover feed as the phone, from the shared [DiscoverFeedStore], with
@@ -30,8 +25,7 @@ private const val TAG = "TvHomeVM"
 class TvHomeViewModel @Inject constructor(
     private val feedStore: DiscoverFeedStore,
     private val mixLauncher: MixLauncher,
-    private val musicRepository: MusicRepository,
-    private val playerRepository: PlayerRepository,
+    private val playbackStarter: TvPlaybackStarter,
 ) : ViewModel() {
 
     val sections: StateFlow<List<DiscoverSection>> = feedStore.state.map { it.sections }
@@ -56,36 +50,18 @@ class TvHomeViewModel @Inject constructor(
 
     /** Plays an album, a playlist or a track on the target player, replacing its queue. */
     fun playMedia(uri: String) {
-        val target = targetPlayerId() ?: return
-        viewModelScope.launch {
-            playerRepository.selectPlayer(target)
-            runCatching { musicRepository.playMedia(target, uri, option = "replace") }
-                .onFailure { Log.w(TAG, "playMedia failed for $uri: ${it.message}") }
-        }
+        viewModelScope.launch { playbackStarter.play(uri) }
     }
 
     fun startSmartMix() {
-        val target = targetPlayerId()
-        if (target == null) {
-            _message.value = "Select a player first"
-            return
+        viewModelScope.launch {
+            playbackStarter.selectTarget()?.let { mixLauncher.startSmartMix(it) }
         }
-        playerRepository.selectPlayer(target)
-        mixLauncher.startSmartMix(target)
     }
 
     fun startGenreRadio(genre: String) {
-        val target = targetPlayerId()
-        if (target == null) {
-            _message.value = "Select a player first"
-            return
+        viewModelScope.launch {
+            playbackStarter.selectTarget()?.let { mixLauncher.startGenreRadio(it, genre) }
         }
-        playerRepository.selectPlayer(target)
-        mixLauncher.startGenreRadio(target, genre)
     }
-
-    // The selected player, or the first one while nothing is selected yet.
-    private fun targetPlayerId(): String? =
-        playerRepository.selectedPlayer.value?.playerId
-            ?: playerRepository.players.value.firstOrNull()?.playerId
 }

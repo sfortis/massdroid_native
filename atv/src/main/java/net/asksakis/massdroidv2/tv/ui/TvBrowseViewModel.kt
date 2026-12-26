@@ -27,7 +27,6 @@ import net.asksakis.massdroidv2.domain.model.SortOption
 import net.asksakis.massdroidv2.domain.model.sortOptionFor
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
-import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import javax.inject.Inject
 
@@ -62,7 +61,7 @@ data class BrowseItem(
 @HiltViewModel
 class TvBrowseViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val playerRepository: PlayerRepository,
+    private val playbackStarter: TvPlaybackStarter,
     private val settingsRepository: SettingsRepository,
     @ApplicationContext context: Context,
 ) : ViewModel() {
@@ -237,13 +236,7 @@ class TvBrowseViewModel @Inject constructor(
     }
 
     fun play(uri: String) {
-        viewModelScope.launch {
-            val target = playerRepository.selectedPlayer.value?.playerId
-                ?: playerRepository.players.value.firstOrNull()?.playerId
-                ?: return@launch
-            playerRepository.selectPlayer(target)
-            runCatching { musicRepository.playMedia(target, uri, option = "replace") }
-        }
+        viewModelScope.launch { playbackStarter.play(uri) }
     }
 
     private fun pagerFor(cat: BrowseCategory): LibraryPager<*> = when (cat) {

@@ -6,6 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -35,9 +36,13 @@ import javax.inject.Inject
 class TvRootViewModel @Inject constructor(
     private val wsClient: MaWebSocketClient,
     private val settingsRepository: SettingsRepository,
+    playbackStarter: TvPlaybackStarter,
 ) : ViewModel() {
 
     val connectionState: StateFlow<ConnectionState> = wsClient.connectionState
+
+    /** Why a play did not start; see [TvPlaybackStarter]. */
+    val playbackMessages: SharedFlow<String> = playbackStarter.messages
 
     private val _hasSavedServer = MutableStateFlow(false)
     val hasSavedServer: StateFlow<Boolean> = _hasSavedServer.asStateFlow()

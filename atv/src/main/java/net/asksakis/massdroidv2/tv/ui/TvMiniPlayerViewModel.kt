@@ -19,6 +19,7 @@ import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.model.Player
+import net.asksakis.massdroidv2.domain.player.chosenPlayer
 import net.asksakis.massdroidv2.playback.OfflinePlayPausePolicy
 import net.asksakis.massdroidv2.domain.model.skipAvailability
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
@@ -36,6 +37,7 @@ class TvMiniPlayerViewModel @Inject constructor(
     private val playerRepository: PlayerRepository,
     settingsRepository: SettingsRepository,
     private val volumeKeyController: VolumeKeyController,
+    private val playbackStarter: TvPlaybackStarter,
     wsClient: MaWebSocketClient,
     sendspinManager: SendspinManager,
 ) : ViewModel() {
@@ -44,6 +46,14 @@ class TvMiniPlayerViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val selectedPlayer: StateFlow<Player?> = playerRepository.selectedPlayer
+
+    /** The player the user chose, shown as offline while MA cannot reach it; see [chosenPlayer]. */
+    val chosenPlayer: StateFlow<Player?> = combine(
+        playerRepository.selectedPlayer,
+        playerRepository.players,
+        playerRepository.awaitedPlayerId,
+        ::chosenPlayer,
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), playerRepository.selectedPlayer.value)
 
     /** MA player id of this device's own Sendspin player (the local "MassDroid TV"). */
     val localPlayerId: StateFlow<String?> = settingsRepository.sendspinClientId
@@ -98,10 +108,18 @@ class TvMiniPlayerViewModel @Inject constructor(
         volumeKeyController.step(up = false)
     }
 
+    /** True, with a message, while the player the user chose is offline and takes no commands. */
+    fun reportedOffline(): Boolean {
+        val offline = chosenPlayer.value?.takeIf { !it.available } ?: return false
+        playbackStarter.reportOffline(offline.displayName)
+        return true
+    }
+
     fun playPause() {
-        val id = selectedPlayer.value?.playerId ?: return
         // An offline pause is a pause whatever MA last reported, which the toggle would read.
         val pausedOffline = playPauseButton.value.pausableOffline
+        if (!pausedOffline && reportedOffline()) return
+        val id = selectedPlayer.value?.playerId ?: return
         val willPlay = !pausedOffline && selectedPlayer.value?.state != PlaybackState.PLAYING
         Log.i(TAG, "Play/pause from the mini player: ${if (willPlay) "play" else "pause"}")
         viewModelScope.launch {
@@ -112,6 +130,7 @@ class TvMiniPlayerViewModel @Inject constructor(
     }
 
     fun next() {
+        if (reportedOffline()) return
         val id = selectedPlayer.value?.playerId ?: return
         viewModelScope.launch { runCatching { playerRepository.next(id) } }
     }

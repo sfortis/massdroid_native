@@ -225,8 +225,13 @@ class PlayerRepositoryImpl @Inject constructor(
             ?: player?.syncedTo?.takeIf { it.isNotEmpty() }
             ?: id
     }
-    @Volatile private var pendingRestoredPlayerId: String? = null
-
+    private val _awaitedPlayerId = MutableStateFlow<String?>(null)
+    override val awaitedPlayerId: StateFlow<String?> = _awaitedPlayerId.asStateFlow()
+    private var pendingRestoredPlayerId: String?
+        get() = _awaitedPlayerId.value
+        set(value) {
+            _awaitedPlayerId.value = value
+        }
 
     // Position tracking for smooth seek bar updates
     @Volatile private var positionBaseTime = 0.0

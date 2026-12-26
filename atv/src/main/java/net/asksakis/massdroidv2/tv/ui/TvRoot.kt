@@ -88,6 +88,11 @@ fun TvRoot(
     val sessionEstablished by viewModel.sessionEstablished.collectAsStateWithLifecycle()
     val connected = connection is ConnectionState.Connected
 
+    val toastContext = LocalContext.current
+    LaunchedEffect(viewModel) {
+        viewModel.playbackMessages.collect { Toast.makeText(toastContext, it, Toast.LENGTH_LONG).show() }
+    }
+
     when {
         // Change server stays over a connection, because a failed sign-in connects to the
         // previous server again while the screen shows why.

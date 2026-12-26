@@ -69,13 +69,15 @@ class PendingRestoreSelectionTest {
 
     private fun playerRemoved(id: String) = ServerEvent(event = "player_removed", objectId = id, data = null)
 
-    private fun playerAdded(id: String) = ServerEvent(
-        event = "player_added",
+    private fun playerAdded(id: String) = playerEvent("player_added", id, available = true)
+
+    private fun playerEvent(event: String, id: String, available: Boolean) = ServerEvent(
+        event = event,
         objectId = id,
         data = buildJsonObject {
             put("player_id", id)
             put("display_name", id)
-            put("available", true)
+            put("available", available)
         }
     )
 
@@ -117,6 +119,26 @@ class PendingRestoreSelectionTest {
         assertThat(repo.selectedPlayer.value?.playerId).isEqualTo("saved")
         // The saved choice was never cleared, so a restart restores it too.
         coVerify(exactly = 0) { lastSettings.setSelectedPlayerId(null) }
+    }
+
+    @Test
+    fun `a selected player that goes offline is awaited and selected again when it is back`() = runBlocking {
+        val repo = repository(savedPlayerId = "saved")
+        connection.value = ConnectionState.Connected(ServerInfo("server", "2.10.7", 65, "http://ma"))
+        delay(200)
+        events.emit(playerAdded("saved"))
+        withTimeout(5_000) { while (repo.selectedPlayer.value?.playerId != "saved") delay(10) }
+        withTimeout(5_000) { while (repo.awaitedPlayerId.value != null) delay(10) }
+
+        events.emit(playerEvent("player_updated", "saved", available = false))
+        withTimeout(5_000) { while (repo.selectedPlayer.value != null) delay(10) }
+
+        assertThat(repo.awaitedPlayerId.value).isEqualTo("saved")
+        assertThat(repo.players.value.single().available).isFalse()
+
+        events.emit(playerEvent("player_updated", "saved", available = true))
+        withTimeout(5_000) { while (repo.selectedPlayer.value?.playerId != "saved") delay(10) }
+        withTimeout(5_000) { while (repo.awaitedPlayerId.value != null) delay(10) }
     }
 
     @Test
