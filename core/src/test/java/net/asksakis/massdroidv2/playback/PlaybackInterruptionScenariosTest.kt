@@ -418,6 +418,53 @@ class PlaybackInterruptionScenariosTest {
 
     // endregion
 
+    @Test
+    fun `stop during a prompt gives the volume back`() = scenario {
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertThat(effects()).containsExactly("duck")
+
+        controller.stop()
+
+        assertThat(effects()).contains("full volume")
+        // The watch is gone as well, so nothing touches the volume later.
+        advance(60_000)
+        assertThat(effects()).isEmpty()
+    }
+
+    @Test
+    fun `the lost headset does not start the music while a call is up`() = scenario(sink = BT) {
+        loseSink()
+        advance(6_000)
+        mode(AudioManager.MODE_IN_CALL)
+        connectSink(BT)
+        effects()
+
+        controller.autoPlayOnBtConnect()
+        advance(30_000)
+        assertThat(effects()).isEmpty()
+
+        // The same connect without the call resumes, so the call is what held it.
+        mode(AudioManager.MODE_NORMAL)
+        controller.autoPlayOnBtConnect()
+        advance(30_000)
+        assertThat(effects()).contains("server play")
+    }
+
+    @Test
+    fun `a car that starts again during a call does not wait for the old one`() = scenario(automotive = true) {
+        mode(AudioManager.MODE_IN_CALL)
+        controller.stop()
+        advance(10)
+        effects()
+
+        controller.start()
+        advance(10)
+        mode(AudioManager.MODE_NORMAL)
+        advance(1_000)
+
+        assertThat(effects()).doesNotContain("server play")
+    }
+
     private fun scenario(
         playing: Boolean = true,
         grouped: Boolean = false,
@@ -502,7 +549,7 @@ class PlaybackInterruptionScenariosTest {
             every { isSyncEngineActive } returns grouped
             every { getRoutedDeviceType() } answers { routedType }
             every { getRoutedDeviceProductName() } returns "Headset"
-            every { getRoutedDeviceId() } returns null
+            every { getRoutedDeviceId() } answers { this@Fixture.devices.firstOrNull()?.id }
             every { isMuted } answers { muted }
             every { setOnRoutingChangedCallback(any()) } answers { routeCallback = firstArg() }
             every { setMuted(any()) } answers { if (muted != firstArg<Boolean>()) { muted = firstArg(); log += "mute $muted" } }
@@ -566,6 +613,8 @@ class PlaybackInterruptionScenariosTest {
         /** Start the controller, and with [playing] let the server play on this phone. */
         fun begin(playing: Boolean) {
             controller.start()
+            // Android reports the devices that are already connected as soon as we register.
+            routeCallback()
             advance(10)
             controller.handlePlay()
             if (playing) {
@@ -624,6 +673,11 @@ class PlaybackInterruptionScenariosTest {
         const val SPEAKER = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         const val BT = AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
 
-        fun device(type: Int): AudioDeviceInfo = mockk(relaxed = true) { every { this@mockk.type } returns type }
+        fun device(type: Int): AudioDeviceInfo = mockk(relaxed = true) {
+            every { this@mockk.type } returns type
+            every { id } returns 7
+            every { address } returns "00:11:22:33:44:55"
+            every { productName } returns "Headset"
+        }
     }
 }

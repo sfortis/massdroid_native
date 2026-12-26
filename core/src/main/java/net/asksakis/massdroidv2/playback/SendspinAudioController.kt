@@ -358,8 +358,8 @@ class SendspinAudioController(
             }
         }
         // A focus gain that read the speaker while the car was still connected is waiting for
-        // this. Checked on every call, because the route may have
-        // reached the external sink in an earlier call that the gain's reading lagged behind.
+        // this. Checked on every call, because the route may have reached the external sink in an
+        // earlier call that the gain's reading lagged behind.
         if (newRoute.isExternal) interruptions.onSinkReturned()
     }
 
