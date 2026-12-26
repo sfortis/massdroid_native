@@ -2,7 +2,6 @@ package net.asksakis.massdroidv2.playback
 
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest

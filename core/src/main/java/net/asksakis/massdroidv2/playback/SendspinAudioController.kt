@@ -6,8 +6,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.SystemClock
@@ -25,11 +23,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -60,7 +55,6 @@ import net.asksakis.massdroidv2.domain.repository.LocalPlaybackGate
 import net.asksakis.massdroidv2.domain.repository.PlaybackIntentCause
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
-import net.asksakis.massdroidv2.playback.AudioFocusPolicy.OwedResume
 
 data class SendspinMetadata(
     val title: String,
@@ -85,8 +79,8 @@ class SendspinAudioController(
     // "MassDroid" (phone); other front-ends (e.g. Android TV) override it so the
     // players are distinguishable in Music Assistant.
     private val clientName: String = "MassDroid",
-    // True in the Android Automotive build, where the car itself mixes the apps' sound.
-    private val isAutomotive: Boolean = false,
+    // True in the Android Automotive build, see PlaybackInterruptions.
+    isAutomotive: Boolean = false,
     private val onMetadataChanged: (SendspinMetadata) -> Unit,
     private val onStateChanged: (ready: Boolean, streaming: Boolean, playing: Boolean) -> Unit,
     // A test passes its own dispatcher, so that every timer runs on virtual time.
@@ -103,53 +97,12 @@ class SendspinAudioController(
         private const val BT_STABILIZE_TIMEOUT_MS = 12_000L
         private const val BT_STABILIZE_QUIET_MS = 1_200L
         private const val BT_STABILIZE_POLL_MS = 250L
-        // An external sink that drops to the phone speaker is only believed gone
-        // after the route has stayed off every external sink this long. A message
-        // notification on Android Auto moves the output to the speaker and back
-        // in 2 to 3 s, and the A2DP connect handshake flaps for up to about 5 s;
-        // both used to pause the music for good. The output is silenced for the
-        // whole window, so nothing reaches the speaker on a real disconnect.
-        private const val ROUTE_LOSS_SETTLE_MS = 5_000L
         // How long a reconnect waits for the server to answer the re-asserted
         // pause before refreshing the Sendspin transport anyway. Bounded because
         // an unrefreshed transport is a worse outcome than the short leak the
         // ordering is there to prevent, and because a missing answer means the
         // connection is broken again, in which case the refresh fails too.
         private const val PAUSE_REASSERT_TIMEOUT_MS = 5_000L
-        // How long a duck waits for the other sound to appear before concluding
-        // that nothing is playing. Measured on a phone: when something IS playing
-        // it shows up in the configuration list at once, so this only ever expires
-        // on an app that took focus and made no sound, which is 13 of 122 observed
-        // ducks. Restoring then is right, because there is nothing to be quiet
-        // under.
-        private const val DUCK_INTERRUPTER_WAIT_MS = 10_000L
-        // How long the other sound must stay silent before a duck believes it has
-        // ended. The measured gap inside one spoken prompt was 0.49 s. The focus
-        // gain still restores at once, so this only delays the restore for an app
-        // that never hands focus back.
-        private const val DUCK_END_GRACE_MS = 1_500L
-        // How long a grouped transient focus loss waits before it decides whether a
-        // call caused it. Telecom requests the focus first and sets the call mode
-        // a few milliseconds later, so the mode still reads NORMAL inside the focus
-        // callback: measured 3 to 7 ms on the S25 on 2026-10-21, for an incoming
-        // call, an outgoing call and a Linphone call. The output is frozen silent
-        // for the whole window, so a longer wait only delays the pause of a loss
-        // that turns out not to be a call.
-        private const val CALL_MODE_SETTLE_MS = 500L
-        // Usages that mean "another app is deliberately talking over us". Plain
-        // media is NOT here and cannot be: our own output carries that usage, so
-        // it would match permanently. Another app's media is caught by counting
-        // instead, in AudioFocusPolicy.interrupterAudible.
-        private val INTERRUPTER_USAGES = setOf(
-            AudioAttributes.USAGE_ALARM,
-            AudioAttributes.USAGE_NOTIFICATION,
-            AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
-            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
-            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
-            AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
-            AudioAttributes.USAGE_ASSISTANT,
-            AudioAttributes.USAGE_VOICE_COMMUNICATION,
-        )
     }
 
     private val exceptionHandler = CoroutineExceptionHandler { _, e ->
@@ -159,41 +112,96 @@ class SendspinAudioController(
 
     // Audio focus
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private lateinit var focusRequest: AudioFocusRequest
-    private var hasAudioFocus = false
-    // True while a transient focus loss has FROZEN the solo (DIRECT) output
-    // (buffer preserved) rather than flushing it. The next focus regain unfreezes
-    // and resumes instantly from the intact buffer. Cleared on regain, permanent
-    // loss, and stop().
-    // Composable output freeze: focus interruptions (phone calls) and transient
-    // route losses (BT connect/handshake flap) can both freeze the output. Each
-    // owns a reason; the engine stays frozen until the LAST reason clears, so the
-    // two never fight (e.g. a call ending mid BT-flap won't unfreeze prematurely).
-    private val freezeReasons = mutableSetOf<String>()
+    private val outputFreeze = OutputFreeze(sendspinManager)
 
-    @Synchronized
-    private fun freezeOutput(reason: String) {
-        val wasEmpty = freezeReasons.isEmpty()
-        if (freezeReasons.add(reason) && wasEmpty) {
-            sendspinManager.freezeOutput()
+    // How this phone's playback pauses and resumes when [interruptions] says so.
+    private val interruptedPlayback = object : InterruptedPlayback {
+        override val listenerWants: Boolean get() = _userIntent.value
+        override val isGrouped: Boolean get() = lastObservedInGroup == true
+        override val localPlayerId: String? get() = sendspinPlayerId
+
+        override fun outputRoute(): OutputRoute = resolveOutputRoute()
+        override fun externalSinkConnected(): Boolean = this@SendspinAudioController.externalSinkConnected()
+
+        override fun pauseForInterruption() {
+            // The intent collector clears this only while the transport is up, and during a
+            // dropped connection it is not. A stale intent would let the next MA reconnect
+            // auto-resume over the app that took focus; the owed resume carries the playback
+            // across, and the gain sets the intent again.
+            _userIntent.value = false
+            sendspinManager.pauseAudio()
+            val id = sendspinPlayerId ?: return
+            pauseOnServer(id, PlaybackIntentCause.AUDIO_FOCUS)
         }
-    }
 
-    /** @return true if [reason] was actually holding a freeze. */
-    @Synchronized
-    private fun unfreezeOutput(reason: String): Boolean {
-        if (!freezeReasons.remove(reason)) return false
-        if (freezeReasons.isEmpty()) sendspinManager.unfreezeOutput()
-        return true
-    }
-
-    @Synchronized
-    private fun clearAllFreezes() {
-        if (freezeReasons.isNotEmpty()) {
-            freezeReasons.clear()
-            sendspinManager.unfreezeOutput()
+        override fun stopForGood() {
+            // Align intent with the permanent loss: another app has taken over, the
+            // user is no longer "trying to play". Without this, a later focus gain
+            // would resume against the user's wish, and the start owed by a transient
+            // loss no longer applies either.
+            abandonPlaybackIntent()
+            // A stream held through a dropped connection still plays, and
+            // the server has to hear this pause as well.
+            if (isStreaming || isStreamHeldThroughDrop()) {
+                sendspinPlayerId?.let { pauseOnServer(it, PlaybackIntentCause.LISTENER) }
+            }
+            sendspinManager.pauseAudio()
         }
+
+        override fun resumeAfterInterruption(playerId: String) {
+            reconnectAfterInterruption()
+            _userIntent.value = true
+            sendspinManager.resumeAudio()
+            scope.launch {
+                if (!isReady) ensureSendspinConnected()
+                sendLocalPlay(playerId, "resume after the interruption")
+            }
+        }
+
+        override fun resumeWanted() {
+            if (isStreaming) {
+                sendspinManager.resumeAudio()
+            } else {
+                // Not streaming: during a long interruption (e.g. a
+                // phone call routes audio to the earpiece, the Oboe
+                // stream disconnects and the server ends the idle
+                // stream) the engine drops to IDLE. Re-trigger
+                // playback so the server restarts the stream and
+                // audio comes back; reconnect first if the transport
+                // is no longer ready.
+                reconnectAfterInterruption()
+                sendspinManager.resumeAudio()
+                val id = sendspinPlayerId
+                if (id != null) {
+                    scope.launch {
+                        if (!isReady) ensureSendspinConnected()
+                        playerRepository.play(id)
+                    }
+                }
+            }
+        }
+
+        // On mobile data a call suspends the data, and the MA socket may have dropped and
+        // spent its retry budget meanwhile; reconnect now so the resume does not wait for an
+        // idle retry minutes away (2026-10-12). Not called after a duck: navigation prompts
+        // duck many times an hour, and a server that is really down would then be retried
+        // without end.
+        override fun reconnectAfterInterruption() {
+            if (wsClient.connectionState.value !is ConnectionState.Connected) wsClient.reconnectNow("Audio focus back")
+        }
+
+        override fun abandonIntent() = abandonPlaybackIntent()
     }
+
+    private val interruptions = PlaybackInterruptions(
+        audioManager = audioManager,
+        mainExecutor = ContextCompat.getMainExecutor(context),
+        sendspinManager = sendspinManager,
+        scope = scope,
+        isAutomotive = isAutomotive,
+        freeze = outputFreeze,
+        playback = interruptedPlayback,
+    )
 
     // Noisy audio receiver: fires just before audio would re-route to the phone
     // speaker (BT/headset leaving). On a real disconnect we must not leak audio to
@@ -324,7 +332,7 @@ class SendspinAudioController(
                 // relock for the new route. Resume on a BT reconnect after a real
                 // loss is handled by autoPlayOnBtConnect (A2DP device-added).
                 else -> {
-                    if (newRoute.isExternal) releaseRouteLossHold("route returned to $newRoute")
+                    if (newRoute.isExternal) routeLossHold.release("route returned to $newRoute")
                     relockForRoute(oldRoute, newRoute, gen)
                 }
             }
@@ -350,9 +358,9 @@ class SendspinAudioController(
             }
         }
         // A focus gain that read the speaker while the car was still connected is waiting for
-        // this, see [sinkReturnWindow]. Checked on every call, because the route may have
+        // this. Checked on every call, because the route may have
         // reached the external sink in an earlier call that the gain's reading lagged behind.
-        if (newRoute.isExternal) sinkReturnWindow.onSinkReturned()
+        if (newRoute.isExternal) interruptions.onSinkReturned()
     }
 
     /**
@@ -380,95 +388,57 @@ class SendspinAudioController(
         }
     }
 
-    // ===== External-sink loss: silence at once, pause only on durable loss =====
-    //
-    // When an external sink (BT/wired/USB) drops to the phone speaker the output
-    // is muted and frozen immediately, so nothing leaks to the speaker, and the
-    // pause is committed only if the route is still off every external sink after
-    // ROUTE_LOSS_SETTLE_MS. An active sink does flap mid-playback: on Android Auto
-    // every message notification moved the output to the speaker and back within
-    // 2 to 3 s (issue #68), and the old immediate pause left the music stopped
-    // until the listener pressed play. If a real loss later reconnects,
-    // autoPlayOnBtConnect (driven by the A2DP device-added callback) resumes.
-
-    // The pending confirmation of a route loss, and the mute that was in force
-    // before the hold silenced the output. Main thread only (device callbacks, the
-    // noisy receiver and the engine's routing callback all run there).
-    private var routeLossConfirmJob: Job? = null
-    private var mutedBeforeRouteLossHold = false
+    private val routeLossHold = RouteLossHold(
+        scope = scope,
+        sendspinManager = sendspinManager,
+        freeze = outputFreeze,
+        sinkIsBack = { resolveOutputRoute().isExternal },
+        // No device callback reported the return, so currentRoute still
+        // reads SPEAKER; this runs the relock for the route we are on.
+        onSinkBackUnreported = ::checkRouteChange,
+    )
 
     private fun holdForRouteLoss(source: String) {
-        if (sendspinPlayerId == null) return
-        if (routeLossConfirmJob?.isActive == true) return
+        if (sendspinPlayerId == null || routeLossHold.isPending) return
         // The device being lost, remembered only when the listener wanted playback: its return
         // may resume what it interrupted. Read now, while the identity still names it.
         val lostSink = currentBtSinkIdentity.takeIf { _userIntent.value }
         val pausesAtHold = listenerPauseGeneration
-        mutedBeforeRouteLossHold = sendspinManager.isMuted
-        sendspinManager.setMuted(true)
-        freezeOutput("route")
-        Log.i(TAG, "External sink lost ($source): output silenced, pausing if it is still gone in ${ROUTE_LOSS_SETTLE_MS}ms")
-        routeLossConfirmJob = scope.launch(Dispatchers.Main.immediate) {
-            delay(ROUTE_LOSS_SETTLE_MS)
-            routeLossConfirmJob = null
-            if (resolveOutputRoute().isExternal) {
-                restoreAfterRouteLossHold()
-                Log.i(TAG, "External sink back by the deadline: no pause")
-                // No device callback reported the return, so currentRoute still
-                // reads SPEAKER; this runs the relock for the route we are on.
-                checkRouteChange()
-            } else if (
-                AudioFocusPolicy.onSinkLossConfirmed(owedResume) ==
-                AudioFocusPolicy.SinkLoss.KEEP_INTERRUPTION_RESUME
-            ) {
-                // An interruption already paused playback, so there is nothing to stop. Its
-                // resume stays owed, and the focus gain decides from the route (#68).
-                owedResume = OwedResume.INTERRUPTION_SINK_LOST
-                Log.i(TAG, "External sink still gone after ${ROUTE_LOSS_SETTLE_MS}ms during an interruption: the focus gain decides")
-                applyRouteTiming(OutputRoute.SPEAKER)
-                restoreAfterRouteLossHold()
-                volumeCoordinator.onRouteChanged()
-            } else {
-                Log.i(TAG, "External sink still gone after ${ROUTE_LOSS_SETTLE_MS}ms: pausing")
-                // Read before pauseForRouteLoss drops the intent. A pause the listener made
-                // during the hold must not leave a ticket: it cleared the intent, or, when the
-                // transport was not ready, it only moved the pause generation on.
-                pauseForRouteLoss(
-                    AutoResumePolicy.ticketAfterRouteLoss(
-                        lostSink = lostSink,
-                        intentAtDeadline = _userIntent.value,
-                        pausesAtHold = pausesAtHold,
-                        pausesAtDeadline = listenerPauseGeneration,
-                    )
-                )
-                applyRouteTiming(OutputRoute.SPEAKER)
-                // pauseForRouteLoss returns early without a player id, which would
-                // leave this hold's freeze in place; releasing it is a no-op otherwise.
-                unfreezeOutput("route")
-                sendspinManager.setMuted(mutedBeforeRouteLossHold)
-            }
+        routeLossHold.begin(source) { onRouteLossConfirmed(lostSink, pausesAtHold) }
+    }
+
+    private fun onRouteLossConfirmed(lostSink: String?, pausesAtHold: Long) {
+        if (interruptions.keepsResumeAfterSinkLoss()) {
+            // An interruption already paused playback, so there is nothing to stop.
+            Log.i(TAG, "External sink still gone during an interruption: the focus gain decides")
+            applyRouteTiming(OutputRoute.SPEAKER)
+            routeLossHold.restoreOutput()
+            volumeCoordinator.onRouteChanged()
+            return
         }
+        // Read before pauseForRouteLoss drops the intent. A pause the listener made
+        // during the hold must not leave a ticket: it cleared the intent, or, when the
+        // transport was not ready, it only moved the pause generation on.
+        pauseForRouteLoss(
+            AutoResumePolicy.ticketAfterRouteLoss(
+                lostSink = lostSink,
+                intentAtDeadline = _userIntent.value,
+                pausesAtHold = pausesAtHold,
+                pausesAtDeadline = listenerPauseGeneration,
+            )
+        )
+        applyRouteTiming(OutputRoute.SPEAKER)
+        // pauseForRouteLoss returns early without a player id, which would
+        // leave this hold's freeze in place; releasing it is a no-op otherwise.
+        routeLossHold.restoreOutput()
     }
 
-    /** The route came back to an external sink while a loss was being confirmed. */
-    private fun releaseRouteLossHold(reason: String) {
-        val job = routeLossConfirmJob ?: return
-        job.cancel()
-        routeLossConfirmJob = null
-        restoreAfterRouteLossHold()
-        Log.i(TAG, "External sink loss not confirmed ($reason): playing on")
-    }
-
-    private fun restoreAfterRouteLossHold() {
-        unfreezeOutput("route")
-        sendspinManager.setMuted(mutedBeforeRouteLossHold)
-    }
     /**
      * Drop the listener's intent to play, and with it any start owed to the next
      * audio-focus gain.
      *
      * Every stop except [pauseForTransientFocusLoss] is a decision to stay
-     * stopped, so it has to clear [owedResume] as well. Clearing only
+     * stopped, so it has to clear the owed resume as well. Clearing only
      * `_userIntent` is not enough, because the focus-gain branch deliberately
      * overrides the intent gate when a start is owed: a headphone pulled out
      * during a transient interruption, or a pause pressed while it lasted, would
@@ -482,26 +452,7 @@ class SendspinAudioController(
     private fun abandonPlaybackIntent() {
         _userIntent.value = false
         resumeTicket = null
-        cancelOwedResume()
-    }
-
-    /**
-     * Drop the start owed to the next focus gain, and withdraw a focus request that
-     * is still queued for it.
-     *
-     * A DELAYED request stays in the platform's focus stack until it is abandoned.
-     * Left there after the listener cancelled the play, it took the focus the
-     * moment the lock cleared, with nothing playing, and the app that had been
-     * playing before the call never got its own focus back.
-     */
-    private fun cancelOwedResume() {
-        sinkReturnWindow.cancel()
-        val owed = owedResume ?: return
-        owedResume = null
-        if (owed == OwedResume.DEFERRED_PLAY) {
-            Log.i(TAG, "Delayed play cancelled: withdrawing the queued focus request")
-            abandonAudioFocus()
-        }
+        interruptions.cancelOwedResume()
     }
 
     private fun pauseForRouteLoss(lostSink: String?) {
@@ -511,12 +462,12 @@ class SendspinAudioController(
         // the native output immediately, so it is safe to clear the freeze/mute
         // right after, leaving a clean paused stream.
         sendspinManager.setMuted(true)
-        freezeOutput("route")
+        outputFreeze.freeze(OutputFreeze.Reason.ROUTE_LOSS)
         Log.i(TAG, "External sink lost -> clean pause (resume ticket: ${identityForm(lostSink)})")
         abandonPlaybackIntent()
         resumeTicket = lostSink
         sendspinManager.pauseAudio()
-        unfreezeOutput("route")
+        outputFreeze.release(OutputFreeze.Reason.ROUTE_LOSS)
         sendspinManager.setMuted(false)
         // Debounced release of any car-audio selection lock (a flap reconnect
         // cancels it, so transport stays on the phone through the gap).
@@ -567,50 +518,6 @@ class SendspinAudioController(
 
     // In-flight reconnect reconciliation, kept so a later reconnect supersedes it.
     private var reconnectReassertJob: Job? = null
-
-    // Watches an active duck so the gain is restored when the interrupting sound
-    // ends, rather than on a fixed timer. See [duckUntilInterrupterEnds].
-    private var duckWatchJob: Job? = null
-
-    // Set while a start is owed to the next AUDIOFOCUS_GAIN: either another app
-    // asked us to stop and we paused, or our own focus request came back DELAYED
-    // and we have not started yet. Needed because both states leave `_userIntent`
-    // unable to answer on its own. Every other stop clears it through
-    // [abandonPlaybackIntent], or the gain would restart playback that the
-    // listener, or a pulled headphone, had already stopped.
-    @Volatile
-    private var owedResume: OwedResume? = null
-
-    // The short wait after a focus gain that read the phone speaker while an external sink
-    // was still connected. Open only while [owedResume] is INTERRUPTION_SINK_LOST; every
-    // path that clears the owed resume closes it.
-    private val sinkReturnWindow = SinkReturnWindow(
-        scope = CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate),
-        // The device list as well as the route: with the output released, the route falls
-        // back to isBluetoothA2dpOn, which may still say BT after the car has gone.
-        sinkIsBack = { externalSinkConnected() && resolveOutputRoute().isExternal },
-        onResume = {
-            val owed = owedResume
-            val id = sendspinPlayerId
-            if (owed != null && id != null) {
-                Log.i(TAG, "External sink back after the focus gain")
-                resumeOwedPlayback(owed, id)
-            }
-        },
-        onExpired = {
-            owedResume = null
-            Log.i(TAG, "External sink not back ${SinkReturnWindow.WINDOW_MS}ms after the focus gain: staying paused")
-        },
-    )
-
-    /**
-     * A start is under way, so nothing is owed to a later focus gain, and a wait for the
-     * external sink closes with it.
-     */
-    private fun forgetOwedResume() {
-        sinkReturnWindow.cancel()
-        owedResume = null
-    }
 
     // The play or pause sent from here that the server has not answered yet. While a pause
     // is pending, a server report of PLAYING is older than that pause and must not be read
@@ -788,7 +695,7 @@ class SendspinAudioController(
         // playback-intent collector runs too late to take it back.
         playerRepository.registerLocalPlaybackGate(object : LocalPlaybackGate {
             override fun allowsPlay(playerId: String): Boolean =
-                playerId != sendspinPlayerId || hasAudioFocus || requestFocusToPlay()
+                playerId != sendspinPlayerId || interruptions.mayPlay()
 
             // The MA reconnect sends an owed pause, so the repository's own retry of it
             // would reach MA a second time.
@@ -800,7 +707,7 @@ class SendspinAudioController(
         // Read synchronously when the engine configures a stream, so a stream that has to stay
         // silent never plays before settleFocusForStreamStart decides.
         sendspinManager.setOutputAllowed {
-            hasAudioFocus && pauseOwedToServer == null && !listenerPausedWithMaDown()
+            interruptions.holdsFocus && pauseOwedToServer == null && !listenerPausedWithMaDown()
         }
         // Note: volumeCoordinator is started once by SendspinCoordinator with
         // its longer-lived scope; this controller's per-start lifecycle would
@@ -816,8 +723,7 @@ class SendspinAudioController(
         // AudioTrack routing change listener (canonical route detection from actual track)
         sendspinManager.setOnRoutingChangedCallback { checkRouteChange() }
 
-        setupAudioFocus()
-        callModeWatch?.start()
+        interruptions.start()
         registerNoisyReceiver()
 
         // Persist callback for clock offset measurements
@@ -1224,10 +1130,10 @@ class SendspinAudioController(
                     // in place is kept: a play pressed while another app speaks
                     // stays quiet under it, and the duck ends with the focus gain or
                     // with the sound, see [duckUntilInterrupterEnds].
-                    forgetOwedResume()
+                    interruptions.forgetOwedResume()
                     pendingTransport.value = PendingTransportPolicy.afterLocalPlay(SystemClock.elapsedRealtime())
                     clearPauseOwedToServer("play")
-                    if (!hasAudioFocus && !requestFocusToPlay()) return@collect
+                    if (!interruptions.mayPlay()) return@collect
                     if (isReady) {
                         sendspinManager.resumeAudio()
                     } else {
@@ -1255,8 +1161,8 @@ class SendspinAudioController(
                     // does a car's own pause while the interruption lasts.
                     // Now Playing calls the repository directly rather than
                     // handlePause(), so this is the only place that sees it.
-                    if (AudioFocusPolicy.pauseIsListenerDecision(intent.cause, owedResume, hasAudioFocus && !heldForCallMode)) {
-                        cancelOwedResume()
+                    if (interruptions.pauseIsListenerDecision(intent.cause)) {
+                        interruptions.cancelOwedResume()
                         listenerPauseGeneration++
                     } else if (intent.cause == PlaybackIntentCause.EXTERNAL_CONTROL) {
                         Log.i(TAG, "External pause during an interruption: the resume stays owed")
@@ -1394,14 +1300,7 @@ class SendspinAudioController(
             playerRepository.selectedPlayer
                 .map { it?.playerId }
                 .distinctUntilChanged()
-                .collect { selectedId ->
-                    if (owedResume == null) return@collect
-                    if (!AudioFocusPolicy.selectionCancelsOwedResume(selectedId, sendspinPlayerId)) {
-                        return@collect
-                    }
-                    Log.i(TAG, "Another player was chosen: dropping the resume owed to this phone")
-                    cancelOwedResume()
-                }
+                .collect(interruptions::onPlayerSelected)
         }
 
         // Collector: adopt playback the SERVER started as the listener's intent.
@@ -1456,7 +1355,7 @@ class SendspinAudioController(
                     }
                     Log.i(TAG, "Adopting server-started playback as the listener's intent")
                     _userIntent.value = true
-                    if (!hasAudioFocus) requestAudioFocus()
+                    interruptions.takeFocus()
                 }
         }
 
@@ -1640,23 +1539,12 @@ class SendspinAudioController(
         plannedPlayerId.value = null
         autoRecoveryJob?.cancel()
         autoRecoveryJob = null
-        // A duck left in place would be a silent player on the next start, and
-        // nothing else restores the gain once this watch is gone.
         reconnectReassertJob?.cancel()
         reconnectReassertJob = null
-        clearDuck()
-        callModeWatch?.stop()
-        heldForCallMode = false
-        cancelHeldCallGain()
-        cancelCallModeCheck()
-        routeLossConfirmJob?.let {
-            it.cancel()
-            routeLossConfirmJob = null
-            sendspinManager.setMuted(mutedBeforeRouteLossHold)
-        }
+        interruptions.stop()
+        routeLossHold.stop()
         reconnectJob?.cancel()
         reconnectJob = null
-        abandonAudioFocus()
         unregisterNoisyReceiver()
         releaseLocks()
         // volumeCoordinator outlives this controller — stopped by SendspinCoordinator.
@@ -1671,7 +1559,7 @@ class SendspinAudioController(
         sendspinManager.setLocalPausePending(false)
         serverPlaybackRecord.value = ServerPlaybackRecord()
         _currentIsPlaying.value = false
-        clearAllFreezes()
+        outputFreeze.clear()
         isReady = false
         isStreaming = false
         sendspinPlayerId = null
@@ -1692,8 +1580,8 @@ class SendspinAudioController(
         playerRepository.selectPlayer(id)
         _userIntent.value = true
         resumeTicket = null
-        forgetOwedResume()
-        if (!hasAudioFocus && !requestFocusToPlay()) return
+        interruptions.forgetOwedResume()
+        if (!interruptions.mayPlay()) return
         if (isReady) sendspinManager.resumeAudio()
         scope.launch {
             if (!isReady && !ensureSendspinConnected()) {
@@ -1755,7 +1643,7 @@ class SendspinAudioController(
                 )
                 return@launch
             }
-            if (isInActiveCall()) {
+            if (interruptions.isInActiveCall()) {
                 Log.d(TAG, "BT connect auto-play skipped: active call/communication")
                 return@launch
             }
@@ -1800,7 +1688,7 @@ class SendspinAudioController(
         // could not say which: an interruption that produced several commands
         // was indistinguishable from one handler firing repeatedly.
         Log.i(TAG, "Pause from an external control (session, car or watch), cause=$cause")
-        if (!AudioFocusPolicy.pauseIsListenerDecision(cause, owedResume, hasAudioFocus && !heldForCallMode)) {
+        if (!interruptions.pauseIsListenerDecision(cause)) {
             // The interruption already paused the output and the server, so there is
             // nothing to stop, and its resume stays owed.
             Log.i(TAG, "External pause during an interruption: the resume stays owed")
@@ -1820,8 +1708,8 @@ class SendspinAudioController(
         if (wantPlay) {
             _userIntent.value = true
             resumeTicket = null
-            forgetOwedResume()
-            if (!hasAudioFocus && !requestFocusToPlay()) return
+            interruptions.forgetOwedResume()
+            if (!interruptions.mayPlay()) return
             if (isReady) sendspinManager.resumeAudio()
         } else {
             abandonPlaybackIntent()
@@ -1866,384 +1754,6 @@ class SendspinAudioController(
     // region Audio focus
 
     /**
-     * The focus transitions below log at INFO, not DEBUG, on purpose. ProGuard
-     * strips `Log.d` and `Log.v` from release builds (`app/proguard-rules.pro`),
-     * so on a release build the only focus line that used to survive was the duck
-     * safety timeout. A field report then cannot be answered: two reports about an
-     * alarm and an Android Auto notification interrupting playback came in with no
-     * way to tell which focus event had arrived or what we did with it. Focus
-     * changes happen a handful of times a day, so keeping them costs nothing in
-     * log volume. Do not demote them back to `Log.d`.
-     */
-    private fun setupAudioFocus() {
-        val audioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
-
-        focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(audioAttrs)
-            .setAcceptsDelayedFocusGain(true)
-            // On a phone, always be told about a duckable loss, and never let the
-            // framework attenuate us on our behalf.
-            //
-            // The flag's name says pause, but what it selects is who handles the
-            // duck: false lets the platform duck the player itself and may skip
-            // the callback entirely, true guarantees the callback and leaves the
-            // handling to us. We must have the callback, because the only thing
-            // that attenuates this app is the manual duck on the native output
-            // gain. On this phone the policy happens to notify anyway, verified in
-            // dumpsys and by 27 duck events in the logs, so this changes nothing
-            // here; on a device whose policy does not, we would be neither told
-            // nor turned down, and the music would play over the interruption at
-            // full volume. Safe under either reading of what the framework can do
-            // to an AAudio stream: if it cannot shape ours, this is the fix, and
-            // if it can, this simply keeps the decision in one place.
-            //
-            // A car is the exception. Its audio service reads the flag literally and
-            // sends a full transient loss, so every navigation prompt stopped the
-            // stream and started it again (issue #96). Without the flag we keep the
-            // focus and the car lowers the music itself.
-            .setWillPauseWhenDucked(!isAutomotive)
-            .setOnAudioFocusChangeListener { focusChange ->
-                when (focusChange) {
-                    AudioManager.AUDIOFOCUS_GAIN -> {
-                        Log.i(TAG, "Audio focus gained, isStreaming=$isStreaming isReady=$isReady userIntent=${_userIntent.value}")
-                        hasAudioFocus = true
-                        heldForCallMode = false
-                        // A gain inside the check window ends the loss it was
-                        // judging; the freeze stays and the gain below lifts it.
-                        cancelCallModeCheck()
-                        // Phone call still up: do not resume yet (mid-call focus
-                        // blip). Keep the output frozen or paused and act on this
-                        // gain once the call is over, see [holdFocusGainUntilCallEnds].
-                        if (isInActiveCall()) {
-                            Log.i(TAG, "Focus gained during active call (mode=${audioManager.mode}); holding it until the call ends")
-                            holdFocusGainUntilCallEnds()
-                            return@setOnAudioFocusChangeListener
-                        }
-                        cancelHeldCallGain()
-                        handleFocusGain()
-                    }
-                    AudioManager.AUDIOFOCUS_LOSS -> {
-                        Log.i(TAG, "Audio focus lost permanently")
-                        hasAudioFocus = false
-                        heldForCallMode = false
-                        cancelHeldCallGain()
-                        cancelCallModeCheck()
-                        clearDuck()
-                        // Align intent with the permanent loss: another app
-                        // has taken over, the user is no longer "trying to
-                        // play". Without this, a later AUDIOFOCUS_GAIN would
-                        // resume against the user's wish, and the start owed by
-                        // a transient loss no longer applies either.
-                        abandonPlaybackIntent()
-                        // A stream held through a dropped connection still plays, and
-                        // the server has to hear this pause as well.
-                        if (isStreaming || isStreamHeldThroughDrop()) {
-                            sendspinPlayerId?.let { pauseOnServer(it, PlaybackIntentCause.LISTENER) }
-                        }
-                        sendspinManager.pauseAudio()
-                        // After the pause, which empties the ring, so a solo output
-                        // does not fade the frozen audio back in first.
-                        unfreezeOutput("focus")
-                    }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                        hasAudioFocus = false
-                        heldForCallMode = false
-                        cancelHeldCallGain()
-                        // A wait for the external sink belongs to the gain that opened it.
-                        // The resume stays owed, and the next gain decides again.
-                        sinkReturnWindow.cancel()
-                        // Asked BEFORE the pause below, which is what clears the
-                        // intent, and above the call split so the freeze path is
-                        // covered too: a loss while nothing plays must not owe a
-                        // resume or freeze an idle output.
-                        val transientLoss = AudioFocusPolicy.onTransientLoss(
-                            listenerWantsPlayback = _userIntent.value,
-                            localStreamActive = sendspinManager.streamActive.value,
-                        )
-                        if (transientLoss == AudioFocusPolicy.TransientLoss.NOTHING_PLAYING) {
-                            Log.i(TAG, "Focus lost while nothing was playing: nothing to pause, no resume owed")
-                            clearDuck()
-                            return@setOnAudioFocusChangeListener
-                        }
-                        // No transport check: the stream check above is the gate.
-                        // During a dropped connection the transport is down while
-                        // the buffer still plays, and a call has to stop that too.
-                        val callModeSet = isInActiveCall()
-                        when (AudioFocusPolicy.interruptionHold(isGroupedForCallFreeze(), callModeSet)) {
-                            AudioFocusPolicy.InterruptionHold.PAUSE -> {
-                                // Another app asked us to STOP, not to turn down:
-                                // this code arrives from AUDIOFOCUS_GAIN_TRANSIENT,
-                                // while a notification or an alarm that only wants
-                                // to be heard over us asks for the MAY_DUCK variant
-                                // and lands in the branch below. Honour the
-                                // difference: pause here, duck there.
-                                Log.i(TAG, "Audio focus lost transiently (solo, call=$callModeSet): pausing")
-                                pauseForTransientFocusLoss()
-                            }
-                            AudioFocusPolicy.InterruptionHold.FREEZE -> {
-                                Log.i(TAG, "Audio focus lost transiently (grouped, active call): freezing")
-                                // The freeze supersedes any duck; see the
-                                // AUDIOFOCUS_LOSS branch for why this is tidiness.
-                                clearDuck()
-                                freezeOutput("focus")
-                            }
-                            AudioFocusPolicy.InterruptionHold.FREEZE_AND_CHECK_FOR_CALL -> {
-                                Log.i(TAG, "Audio focus lost transiently (grouped): frozen, call check in ${CALL_MODE_SETTLE_MS}ms")
-                                clearDuck()
-                                freezeOutput("focus")
-                                startCallModeCheck()
-                            }
-                        }
-                    }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                        Log.i(TAG, "Audio focus: ducking (pre-duck vol=${sendspinManager.currentVolume})")
-                        // A duck replaces a pending call check: the loss it was
-                        // judging is over, so its freeze goes too.
-                        if (cancelCallModeCheck()) unfreezeOutput("focus")
-                        duckUntilInterrupterEnds()
-                    }
-                }
-            }
-            .build()
-    }
-
-    /**
-     * Act on a focus gain once no call is in the way: end the duck, then resume
-     * whatever the interruption or a delayed grant left owed.
-     */
-    private fun handleFocusGain() {
-        clearDuck()
-        // We paused because another app was about to play. Pausing
-        // the MA player cleared `_userIntent`, so the intent gate
-        // below would refuse to resume; put the intent back and
-        // play, which is what the listener asked for before the
-        // interruption.
-        val owed = owedResume
-        if (owed != null) {
-            val resumeId = sendspinPlayerId
-            val route = resolveOutputRoute()
-            when (AudioFocusPolicy.onFocusGain(owed, route, externalSinkConnected())) {
-                AudioFocusPolicy.FocusGain.IGNORE -> {
-                    // Only a resume whose sink was lost meanwhile is refused here, and it
-                    // is never started on the phone speaker.
-                    owedResume = null
-                    Log.i(TAG, "Focus regained on $route with no external sink connected: staying paused")
-                    return
-                }
-                AudioFocusPolicy.FocusGain.AWAIT_SINK_RETURN -> {
-                    Log.i(TAG, "Focus regained while the output reads $route: waiting up to ${SinkReturnWindow.WINDOW_MS}ms for the external sink")
-                    sinkReturnWindow.open()
-                    return
-                }
-                AudioFocusPolicy.FocusGain.RESUME -> Unit
-            }
-            if (resumeId == null) {
-                Log.i(TAG, "Focus regained: nothing to resume")
-                return
-            }
-            resumeOwedPlayback(owed, resumeId)
-            return
-        }
-        // If the transient loss FROZE the solo output (buffer
-        // preserved), just unfreeze: playback resumes instantly
-        // and click-free from the intact buffer, no flush/rebuffer.
-        if (unfreezeOutput("focus")) {
-            Log.i(TAG, "Focus regained: unfroze output, buffer preserved")
-            reconnectMaAfterInterruption()
-            return
-        }
-        // Resume is gated on `_userIntent` — the canonical
-        // user-level intent flow. Noisy receiver, BT-to-speaker
-        // fallback, and permanent focus loss all clear it, so the
-        // route-change focus-shuffle that follows a BT disconnect
-        // will not silently hand audio off to the phone speaker.
-        if (!_userIntent.value) {
-            Log.i(TAG, "Focus gained but intent is paused, staying paused")
-            return
-        }
-        if (isStreaming) {
-            sendspinManager.resumeAudio()
-        } else {
-            // Not streaming: during a long interruption (e.g. a
-            // phone call routes audio to the earpiece, the Oboe
-            // stream disconnects and the server ends the idle
-            // stream) the engine drops to IDLE. Re-trigger
-            // playback so the server restarts the stream and
-            // audio comes back; reconnect first if the transport
-            // is no longer ready.
-            reconnectMaAfterInterruption()
-            sendspinManager.resumeAudio()
-            val id = sendspinPlayerId
-            if (id != null) {
-                scope.launch {
-                    if (!isReady) ensureSendspinConnected()
-                    playerRepository.play(id)
-                }
-            }
-        }
-    }
-
-    /** Start the playback [owed] was holding, on the player [resumeId]. */
-    private fun resumeOwedPlayback(owed: OwedResume, resumeId: String) {
-        owedResume = null
-        reconnectMaAfterInterruption()
-        Log.i(
-            TAG,
-            when (owed) {
-                OwedResume.INTERRUPTION ->
-                    "Focus regained: resuming the playback the interruption paused"
-                OwedResume.INTERRUPTION_SINK_LOST ->
-                    "Focus regained on an external sink: resuming the playback the interruption paused"
-                OwedResume.DEFERRED_PLAY ->
-                    "Focus granted: starting the play that was waiting for it"
-            }
-        )
-        _userIntent.value = true
-        sendspinManager.resumeAudio()
-        scope.launch {
-            if (!isReady) ensureSendspinConnected()
-            sendLocalPlay(resumeId, "resume after the interruption")
-        }
-    }
-
-    /**
-     * The end of a phone call or another interruption lands in [handleFocusGain]. On mobile data
-     * a call suspends the data, and the MA socket may have dropped and spent its retry budget
-     * meanwhile; reconnect now so the resume does not wait for an idle retry minutes away
-     * (2026-10-12). Not called after a duck: navigation prompts duck many times an hour, and a
-     * server that is really down would then be retried without end.
-     */
-    private fun reconnectMaAfterInterruption() {
-        if (wsClient.connectionState.value !is ConnectionState.Connected) wsClient.reconnectNow("Audio focus back")
-    }
-
-    // Only in the car build: a phone always takes the focus for a call.
-    private val callModeWatch: CallModeWatch? = if (isAutomotive) {
-        CallModeWatch(audioManager, ContextCompat.getMainExecutor(context), ::holdForCallMode, ::releaseCallModeHold)
-    } else {
-        null
-    }
-
-    // True while a call holds the playback although we still have the focus. The next
-    // focus change takes over from it. Main thread only, like the focus listener.
-    private var heldForCallMode = false
-
-    /**
-     * Hold the playback for a call that did not take the audio focus.
-     *
-     * A call normally arrives as a focus loss, which pauses us before or after the
-     * mode changes. If a car only changes the mode, nothing stopped the music. That
-     * was seen on the emulator and fits the report in issue #96, where a redial from
-     * the car's phone app never paused.
-     */
-    private fun holdForCallMode() {
-        if (!hasAudioFocus) return
-        val transientLoss = AudioFocusPolicy.onTransientLoss(
-            listenerWantsPlayback = _userIntent.value,
-            localStreamActive = sendspinManager.streamActive.value,
-        )
-        if (transientLoss == AudioFocusPolicy.TransientLoss.NOTHING_PLAYING) return
-        Log.i(TAG, "Call started without a focus loss (mode=${audioManager.mode}): holding the playback")
-        heldForCallMode = true
-        if (isGroupedForCallFreeze()) {
-            clearDuck()
-            freezeOutput("focus")
-        } else {
-            pauseForTransientFocusLoss()
-        }
-    }
-
-    /** End [holdForCallMode]. A focus change during the call has already taken over. */
-    private fun releaseCallModeHold() {
-        if (!heldForCallMode) return
-        heldForCallMode = false
-        Log.i(TAG, "Call ended without a focus change: releasing the playback")
-        handleFocusGain()
-    }
-
-    // The mode listener waiting to act on a gain that arrived during a call, or null.
-    // Typed as Any because the listener class only exists from API 31.
-    private var heldCallGainListener: Any? = null
-
-    /**
-     * Act on this gain when the call is over, instead of dropping it.
-     *
-     * Dropping it assumed a second gain follows the end of the call. Telecom does
-     * set the mode back to normal before it abandons the focus, so an ordinary call
-     * arrives in that order, but a VoIP app sets the mode itself and may hand the
-     * focus back first. Then the only gain was thrown away and the music stayed
-     * paused, with a resume still owed for a later unrelated gain to replay.
-     *
-     * Below API 31 there is no listener for the mode, and the next gain stays the
-     * only signal, as before.
-     */
-    private fun holdFocusGainUntilCallEnds() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        if (heldCallGainListener != null) return
-        val listener = AudioManager.OnModeChangedListener { mode ->
-            if (isCallMode(mode)) return@OnModeChangedListener
-            cancelHeldCallGain()
-            if (!hasAudioFocus) return@OnModeChangedListener
-            Log.i(TAG, "Call ended while a focus gain was held: acting on it now")
-            handleFocusGain()
-        }
-        heldCallGainListener = listener
-        audioManager.addOnModeChangedListener(context.mainExecutor, listener)
-    }
-
-    // The pending check of whether a grouped transient focus loss was a call, or null.
-    // Main thread only, like the focus listener that starts it.
-    private var callModeCheckJob: Job? = null
-
-    /**
-     * A call freezes only a phone that is in a group and runs the SYNC engine, whose
-     * unfreeze skips forward to the live group position. Membership not observed yet
-     * counts as solo, which keeps the pause that solo playback has always used.
-     */
-    private fun isGroupedForCallFreeze(): Boolean =
-        lastObservedInGroup == true && sendspinManager.isSyncEngineActive
-
-    /**
-     * Decide whether the grouped loss that froze the output was a call, once the call
-     * mode has had [CALL_MODE_SETTLE_MS] to appear. A call keeps the freeze, so the
-     * group plays on without the phone; anything else pauses, as a solo loss does.
-     */
-    private fun startCallModeCheck() {
-        callModeCheckJob?.cancel()
-        callModeCheckJob = scope.launch(Dispatchers.Main.immediate) {
-            delay(CALL_MODE_SETTLE_MS)
-            callModeCheckJob = null
-            if (isInActiveCall()) {
-                Log.i(TAG, "Call mode set (mode=${audioManager.mode}): keeping the grouped freeze")
-            } else {
-                Log.i(TAG, "No call after ${CALL_MODE_SETTLE_MS}ms: pausing")
-                pauseForTransientFocusLoss()
-                // After the pause, which empties the ring, as in the permanent loss.
-                unfreezeOutput("focus")
-            }
-        }
-    }
-
-    /** @return true if a call check was pending; a newer focus change supersedes it. */
-    private fun cancelCallModeCheck(): Boolean {
-        val job = callModeCheckJob ?: return false
-        job.cancel()
-        callModeCheckJob = null
-        return true
-    }
-
-    /** Stop waiting for the end of a call: a newer focus change supersedes the held gain. */
-    private fun cancelHeldCallGain() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val listener = heldCallGainListener as? AudioManager.OnModeChangedListener ?: return
-        heldCallGainListener = null
-        audioManager.removeOnModeChangedListener(listener)
-    }
-
-    /**
      * Settle audio focus for a stream that is starting, and release or hold the
      * output accordingly.
      *
@@ -2252,17 +1762,15 @@ class SendspinAudioController(
      * keep it paused, or the same stream plays over whatever owns the output.
      */
     private fun settleFocusForStreamStart() {
-        val outcome = AudioFocusPolicy.onStreamStart(
-            holdsFocus = hasAudioFocus,
+        val outcome = interruptions.onStreamStart(
             pauseOwedToServer = pauseOwedToServer != null,
             listenerPausedWithMaDown = listenerPausedWithMaDown(),
-        ) { requestAudioFocus() }
+        )
         when (outcome) {
             AudioFocusPolicy.StreamStart.PLAY ->
                 sendspinManager.resumeAudio()
             AudioFocusPolicy.StreamStart.WAIT_FOR_GAIN -> {
                 Log.i(TAG, "Stream started while the focus grant is delayed: silent until it arrives")
-                owedResume = OwedResume.DEFERRED_PLAY
                 sendspinManager.pauseAudio()
             }
             AudioFocusPolicy.StreamStart.STAY_SILENT -> {
@@ -2281,27 +1789,6 @@ class SendspinAudioController(
                 sendspinManager.pauseAudio()
             }
         }
-    }
-
-    /**
-     * End any duck in place and stop watching for the interrupting sound.
-     *
-     * It runs on the focus gain, on a permanent loss, on teardown and when a
-     * transient loss escalates to a pause. A play does not end a duck: the music
-     * stays quiet under the other app's sound until that sound or the focus ends.
-     */
-    private fun clearDuck() {
-        // Only the watcher's own two endings log, so a duck ended from here left
-        // no trace at all: sixteen ducks in a field day, three of them accounted
-        // for in the log. A duck that stays quiet is a fault we have already had
-        // in the car, and it cannot be chased in a log that does not record the
-        // release.
-        if (duckWatchJob?.isActive == true) {
-            Log.i(TAG, "Duck: released before the interrupting sound ended")
-        }
-        duckWatchJob?.cancel()
-        duckWatchJob = null
-        sendspinManager.restoreVolume()
     }
 
     /**
@@ -2399,213 +1886,6 @@ class SendspinAudioController(
     /** The connection dropped mid-stream and the buffered audio still plays. */
     private fun isStreamHeldThroughDrop(): Boolean =
         sendspinManager.streamActive.value && transportState != SendspinState.STREAMING
-
-    /**
-     * Pause because another app took audio focus with the "stop" variant, and
-     * remember to resume when it hands focus back.
-     *
-     * The platform distinguishes the two kinds of interruption for us and we used
-     * to throw that away. An app that only wants to be heard over the music asks
-     * for AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK, which reaches us as
-     * AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK and still ducks. An app that is about to
-     * play its own audio asks for AUDIOFOCUS_GAIN_TRANSIENT, which reaches us
-     * here. Ducking that one left two sounds playing at once: measured on a phone
-     * with TikTok, the music dropped to a tenth of its level, the duck watch could
-     * not see the other app because it plays as plain media rather than as a
-     * notification, and ten seconds later the music came back to full volume on
-     * top of the video.
-     *
-     * Pausing the MA player clears `_userIntent`, which is the flag the
-     * AUDIOFOCUS_GAIN branch reads to decide whether the listener still wants
-     * music. [owedResume] carries the answer across that gap.
-     *
-     * There is deliberately no timer here. An app that takes focus and never
-     * returns it leaves the music paused until the listener presses play, which is
-     * what every other player on the phone does and is at least visible, unlike
-     * the silent half-volume it used to leave behind.
-     */
-    private fun pauseForTransientFocusLoss() {
-        // A duck may already be in place from a MAY_DUCK interruption that this
-        // one arrived on top of. Drop it, or the gain stays at a tenth after the
-        // resume.
-        clearDuck()
-        if (owedResume != null) return
-        owedResume = OwedResume.INTERRUPTION
-        // The intent collector clears this only while the transport is up, and during a
-        // dropped connection it is not. A stale intent would let the next MA reconnect
-        // auto-resume over the app that took focus; the owed resume carries the playback
-        // across, and the gain sets the intent again.
-        _userIntent.value = false
-        sendspinManager.pauseAudio()
-        val id = sendspinPlayerId ?: return
-        pauseOnServer(id, PlaybackIntentCause.AUDIO_FOCUS)
-    }
-
-    /**
-     * Duck, and let the gain follow the interrupting sound until the focus comes back.
-     *
-     * The documented end of a duck is the AUDIOFOCUS_GAIN, which cancels this watch
-     * and restores the gain itself. Watching the sound as well is our own addition,
-     * because an app that asked to duck us does not always hand the focus back, and
-     * then the gain would never return. The platform reports other apps' players
-     * through [AudioManager.AudioPlaybackCallback]; without MODIFY_AUDIO_ROUTING the
-     * entries are anonymised but keep the usage and the player state, which is all
-     * this needs.
-     *
-     * The gain follows the sound both ways. Ending the watch at the first silence
-     * was wrong twice over. A spoken prompt can arrive in parts: in the car on
-     * 2026-09-30 a first sound ended, full gain came back, and the text-to-speech
-     * voice started 0.49 s later and talked over the music for three and a half
-     * seconds. And while the other app still holds the focus, a second prompt sends
-     * no new callback, because the platform only reports a change in the kind of
-     * loss, so nothing would have lowered the music for it either. So an end is only
-     * believed after [DUCK_END_GRACE_MS] of silence, and a sound that starts again
-     * before the focus returns ducks the music again.
-     *
-     * There is no cap while the sound plays. Two timers used to sit here, at ten and
-     * sixty seconds, and both restored full volume over a ringing alarm. The only
-     * deadline left is for a sound that never appears at all.
-     *
-     * The watch runs on the main thread, where the focus listener runs, so a cancel
-     * from that listener lands before the watch can restore the gain behind it.
-     */
-    private fun duckUntilInterrupterEnds() {
-        // Cancel BEFORE ducking: the other order leaves a window in which the
-        // previous watch restores full gain right after this duck applied it.
-        duckWatchJob?.cancel()
-        sendspinManager.duck()
-        duckWatchJob = scope.launch(Dispatchers.Main.immediate) {
-            // Nothing visible by the deadline means the app took focus and made no
-            // sound, which is 13 of 122 observed ducks. Restore, but keep watching
-            // in case it speaks later while it still holds the focus.
-            val appeared = withTimeoutOrNull(DUCK_INTERRUPTER_WAIT_MS) {
-                interrupterActive().first { it }
-            }
-            if (appeared == null) {
-                Log.i(TAG, "Duck: nothing else is playing after ${DUCK_INTERRUPTER_WAIT_MS}ms, restoring gain")
-                sendspinManager.restoreVolume()
-                interrupterActive().first { it }
-                Log.i(TAG, "Duck: the interrupting app started a sound after all, ducking")
-                sendspinManager.duck()
-            }
-            while (true) {
-                // Each collection is freshly seeded, so a sound that stopped
-                // between two steps is still seen.
-                interrupterActive().first { !it }
-                val cameBack = withTimeoutOrNull(DUCK_END_GRACE_MS) {
-                    interrupterActive().first { it }
-                }
-                if (cameBack != null) {
-                    Log.i(TAG, "Duck: interrupting sound came back within ${DUCK_END_GRACE_MS}ms, staying ducked")
-                    continue
-                }
-                Log.i(TAG, "Duck: interrupting sound ended, restoring gain until the focus returns")
-                sendspinManager.restoreVolume()
-                interrupterActive().first { it }
-                Log.i(TAG, "Duck: interrupting sound started again before the focus returned, ducking")
-                sendspinManager.duck()
-            }
-        }
-    }
-
-    /**
-     * Whether any other app is playing something with an [INTERRUPTER_USAGES]
-     * usage. Emits the current answer on collection, then again on every playback
-     * configuration change.
-     */
-    private fun interrupterActive(): Flow<Boolean> = callbackFlow {
-        fun isActive(configs: List<android.media.AudioPlaybackConfiguration>) =
-            AudioFocusPolicy.interrupterAudible(
-                interrupterUsagePresent = configs.any {
-                    it.audioAttributes.usage in INTERRUPTER_USAGES
-                },
-                mediaPlayerCount = configs.count {
-                    it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA
-                }
-            )
-
-        val callback = object : AudioManager.AudioPlaybackCallback() {
-            override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>) {
-                trySend(isActive(configs))
-            }
-        }
-        audioManager.registerAudioPlaybackCallback(callback, null)
-        // Seed with the state at registration time, so a sound that started (or
-        // stopped) before we began listening is not waited for forever.
-        trySend(isActive(audioManager.activePlaybackConfigurations))
-        awaitClose { audioManager.unregisterAudioPlaybackCallback(callback) }
-    }.distinctUntilChanged()
-
-    /**
-     * Request audio focus for ANY output path (BT, speaker, Android Auto, wired…).
-     * Distinguishes the three platform results instead of collapsing them to
-     * "denied":
-     *  - GRANTED: we hold focus now.
-     *  - DELAYED: accepted but queued (common on Samsung's per-device MultiFocus
-     *    stack during a BT route transition). We do NOT hold focus yet, but the
-     *    system delivers AUDIOFOCUS_GAIN when it frees up and the listener resumes
-     *    then — so this is benign, not a real denial.
-     *  - FAILED: genuinely refused (another app holds non-yielding focus).
-     * Returns true only when focus is held right now; the engine plays regardless
-     * (focus is advisory for our own output), the result just drives ducking/resume.
-     */
-    private fun requestAudioFocus(): FocusRequestResult {
-        val result = when (audioManager.requestAudioFocus(focusRequest)) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-                Log.d(TAG, "Audio focus request: granted")
-                FocusRequestResult.GRANTED
-            }
-            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                Log.d(TAG, "Audio focus request: delayed (gain will arrive when the path frees up)")
-                FocusRequestResult.DELAYED
-            }
-            else -> {
-                Log.d(TAG, "Audio focus request: denied")
-                FocusRequestResult.FAILED
-            }
-        }
-        hasAudioFocus = result == FocusRequestResult.GRANTED
-        return result
-    }
-
-    /**
-     * Ask for audio focus before starting playback, and answer whether to go ahead.
-     *
-     * Only one of the platform's three answers means "play now", and the code used
-     * to act on all three the same way. A DELAYED grant is an accepted request
-     * queued behind whatever currently owns the output, which Samsung returns
-     * routinely while a Bluetooth route settles; the contract is to wait for the
-     * AUDIOFOCUS_GAIN that follows, so the intent is kept and [owedResume]
-     * carries the start across. A refusal means something else owns the output and
-     * playing anyway would put our audio on top of it.
-     */
-    private fun requestFocusToPlay(): Boolean = when (requestAudioFocus()) {
-        FocusRequestResult.GRANTED -> true
-        FocusRequestResult.DELAYED -> {
-            Log.i(TAG, "Play deferred: focus grant delayed, starting when the gain arrives")
-            owedResume = OwedResume.DEFERRED_PLAY
-            false
-        }
-        FocusRequestResult.FAILED -> {
-            Log.w(TAG, "Play refused: audio focus denied")
-            abandonPlaybackIntent()
-            false
-        }
-    }
-
-    // True while a phone call is ringing or active. A transient focus blip
-    // mid-call (ringing -> active transition, call-waiting, speakerphone
-    // toggle, or the Oboe stream reconnecting) can deliver AUDIOFOCUS_GAIN
-    // while the call is still up; resuming then plays music over the call. We
-    // gate the focus-driven resume on this and wait for the real post-call GAIN.
-    private fun isInActiveCall(): Boolean = isCallMode(audioManager.mode)
-
-    private fun abandonAudioFocus() {
-        if (!::focusRequest.isInitialized) return
-        audioManager.abandonAudioFocusRequest(focusRequest)
-        hasAudioFocus = false
-        Log.d(TAG, "Audio focus abandoned")
-    }
 
     // endregion
 
