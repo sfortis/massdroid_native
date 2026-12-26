@@ -86,7 +86,9 @@ class ClockSynchronizerTest {
         sleptUs = 60_000_000L
         repeat(5) { sample() }
 
-        assertThat(kotlin.math.abs(sync.rawDrift())).isLessThan(1e-6)
+        // The two clocks are read one after the other, so a busy machine adds a few microseconds
+        // to the slept time. A sleep read as drift gives 0.1 and more.
+        assertThat(kotlin.math.abs(sync.rawDrift())).isLessThan(1e-4)
         assertThat(sync.rawOffsetUs()).isWithin(1_000.0).of((offsetUs + sleptUs).toDouble())
     }
 }
