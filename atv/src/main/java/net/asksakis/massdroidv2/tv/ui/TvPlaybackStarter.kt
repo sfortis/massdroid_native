@@ -55,6 +55,11 @@ class TvPlaybackStarter @Inject constructor(
         _messages.tryEmit("$playerName is offline. Select another player")
     }
 
+    /** Shows [message] over the current screen. */
+    fun report(message: String) {
+        _messages.tryEmit(message)
+    }
+
     /** Plays [uri] on the target player, replacing its queue. */
     suspend fun play(uri: String) {
         val target = selectTarget() ?: return

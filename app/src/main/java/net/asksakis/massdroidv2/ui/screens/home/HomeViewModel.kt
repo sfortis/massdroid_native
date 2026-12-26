@@ -28,6 +28,8 @@ import net.asksakis.massdroidv2.data.proximity.RoomDetector
 import net.asksakis.massdroidv2.auto.AaProjectionObserver
 import net.asksakis.massdroidv2.domain.model.GroupProviderOption
 import net.asksakis.massdroidv2.domain.model.Player
+import net.asksakis.massdroidv2.domain.player.RowPlayPause
+import net.asksakis.massdroidv2.domain.player.rowPlayPause
 import net.asksakis.massdroidv2.domain.model.PlayerConfig
 import net.asksakis.massdroidv2.domain.player.QueueTransfer
 import net.asksakis.massdroidv2.domain.player.QueueTransferOutcome
@@ -196,15 +198,17 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun playPause() {
-        val player = selectedPlayer.value ?: return
+    /** The play/pause button on [player]'s own card, which need not be the selected player. */
+    fun playPause(player: Player) {
         viewModelScope.launch {
             try {
-                if (player.state == net.asksakis.massdroidv2.domain.model.PlaybackState.PLAYING) {
-                    playerRepository.pause(player.playerId)
-                } else {
-                    playerRepository.play(player.playerId)
+                when (rowPlayPause(player)) {
+                    RowPlayPause.PAUSE -> playerRepository.pause(player.playerId)
+                    RowPlayPause.PLAY -> playerRepository.play(player.playerId)
+                    RowPlayPause.NONE -> Unit
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "playPause failed: ${e.message}")
                 _error.tryEmit(e.failureMessage("Couldn't change playback"))

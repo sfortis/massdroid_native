@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.combine
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -19,7 +20,9 @@ import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.model.Player
+import net.asksakis.massdroidv2.domain.player.RowPlayPause
 import net.asksakis.massdroidv2.domain.player.chosenPlayer
+import net.asksakis.massdroidv2.domain.player.rowPlayPause
 import net.asksakis.massdroidv2.playback.OfflinePlayPausePolicy
 import net.asksakis.massdroidv2.domain.model.skipAvailability
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
@@ -126,6 +129,24 @@ class TvMiniPlayerViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 if (pausedOffline) playerRepository.pause(id) else playerRepository.playPause(id)
+            }
+        }
+    }
+
+    /** The play/pause button on [player]'s row in the player list, which need not be the selected player. */
+    fun playPause(player: Player) {
+        viewModelScope.launch {
+            try {
+                when (rowPlayPause(player)) {
+                    RowPlayPause.PAUSE -> playerRepository.pause(player.playerId)
+                    RowPlayPause.PLAY -> playerRepository.play(player.playerId)
+                    RowPlayPause.NONE -> Unit
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Play/pause from the player list failed: ${e.message}")
+                playbackStarter.report("Couldn't change playback")
             }
         }
     }

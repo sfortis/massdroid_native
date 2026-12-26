@@ -70,6 +70,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.model.Player
+import net.asksakis.massdroidv2.domain.player.RowPlayPause
+import net.asksakis.massdroidv2.domain.player.rowPlayPause
 import net.asksakis.massdroidv2.domain.player.switchablePlayers
 
 private const val FOCUS_ATTACH_TRIES = 10
@@ -90,6 +92,10 @@ private const val HINT_KEY_OPEN_PLAYER = "mini_player_open_hint_shown"
 private const val HINT_VISIBLE_MS = 12_000L
 
 private val BAR_ART = 44.dp
+
+/** The player picker: the card and, right of it, the slot of the play/pause button. */
+private val PICKER_BUTTON_SLOT = 48.dp
+private val PICKER_WIDTH = 340.dp + PICKER_BUTTON_SLOT
 // The gap between the one-time hint and the bar's top edge.
 private val HINT_LIFT = (-8).dp
 
@@ -284,6 +290,7 @@ fun TvMiniPlayer(
                 viewModel.selectPlayer(playerId)
                 showPicker = false
             },
+            onPlayPause = viewModel::playPause,
             onDismiss = { showPicker = false }
         )
     }
@@ -454,19 +461,23 @@ private fun MiniArtwork(player: Player?, modifier: Modifier) {
     }
 }
 
-/** Player switcher: OK selects the player and closes; the current one is highlighted. */
+/**
+ * Player switcher: OK on a player selects it and closes; the current one is highlighted. RIGHT
+ * reaches the player's own play/pause button, which leaves the selection and the dialog as they are.
+ */
 @Composable
 private fun TvPlayerPickerDialog(
     players: List<Player>,
     selectedPlayerId: String?,
     localPlayerId: String?,
     onSelect: (String) -> Unit,
+    onPlayPause: (Player) -> Unit,
     onDismiss: () -> Unit
 ) {
     val initialFocus = remember { FocusRequester() }
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp)) {
-            Column(modifier = Modifier.padding(20.dp).width(340.dp)) {
+            Column(modifier = Modifier.padding(20.dp).width(PICKER_WIDTH)) {
                 Text("Players", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(12.dp))
                 val listed = remember(players, selectedPlayerId) { switchablePlayers(players, selectedPlayerId) }
@@ -480,23 +491,42 @@ private fun TvPlayerPickerDialog(
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
                 ) {
                     items(listed, key = { it.playerId }) { p ->
-                        PlayerPickerCard(
-                            player = p,
-                            selected = p.playerId == selectedPlayerId,
-                            local = p.playerId == localPlayerId,
-                            modifier = if (p.playerId == initialFocusId) {
-                                Modifier.focusRequester(initialFocus)
-                            } else {
-                                Modifier
-                            },
-                            onClick = { onSelect(p.playerId) }
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PlayerPickerCard(
+                                player = p,
+                                selected = p.playerId == selectedPlayerId,
+                                local = p.playerId == localPlayerId,
+                                modifier = if (p.playerId == initialFocusId) {
+                                    Modifier.weight(1f).focusRequester(initialFocus)
+                                } else {
+                                    Modifier.weight(1f)
+                                },
+                                onClick = { onSelect(p.playerId) }
+                            )
+                            // The slot stays when there is no button, so all the cards have one width.
+                            Box(modifier = Modifier.width(PICKER_BUTTON_SLOT), contentAlignment = Alignment.CenterEnd) {
+                                PickerPlayPauseButton(player = p, onClick = { onPlayPause(p) })
+                            }
+                        }
                     }
                 }
             }
         }
     }
     LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
+}
+
+@Composable
+private fun PickerPlayPauseButton(player: Player, onClick: () -> Unit) {
+    val action = rowPlayPause(player)
+    if (action == RowPlayPause.NONE) return
+    val pauses = action == RowPlayPause.PAUSE
+    IconButton(onClick = onClick, modifier = Modifier.pointerClick(onClick = onClick)) {
+        Icon(
+            if (pauses) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            contentDescription = "${if (pauses) "Pause" else "Play"} ${player.displayName}"
+        )
+    }
 }
 
 @Composable
