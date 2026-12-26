@@ -3,7 +3,6 @@ package net.asksakis.massdroidv2.domain.feedback
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import net.asksakis.massdroidv2.domain.model.Track
-import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.domain.repository.DislikeReceipt
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
@@ -44,7 +43,7 @@ class TrackDisliker @Inject constructor(
      */
     suspend fun dislike(track: Track, playerId: String?): Outcome = try {
         // Null when Smart Listening is off; the server dislike below does not depend on it.
-        val receipt = smartListeningRepository.recordDislike(track, trackArtists(track))
+        val receipt = smartListeningRepository.recordDislike(track, track.primaryArtist())
         val serverDislike = try {
             dislikeOnServer(track)
         } catch (e: CancellationException) {
@@ -93,18 +92,6 @@ class TrackDisliker @Inject constructor(
     private suspend fun dislikeOnServer(track: Track): ServerDislike? {
         if (track.uri.isBlank()) return null
         return if (musicRepository.dislikeOnServer(track.uri)) ServerDislike(track.uri, track.favorite) else null
-    }
-
-    private fun trackArtists(track: Track): List<Pair<String, String>> {
-        val uri = MediaIdentity.canonicalArtistKey(itemId = track.artistItemId, uri = track.artistUri)
-            ?: return emptyList()
-        val name = track.artistNames
-            .split(",")
-            .firstOrNull()
-            ?.trim()
-            .orEmpty()
-            .ifBlank { "Artist" }
-        return listOf(uri to name)
     }
 
     private companion object {

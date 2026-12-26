@@ -229,7 +229,10 @@ fun TvRoot(
                     route = "nowplaying/{playerId}",
                     arguments = listOf(navArgument("playerId") { type = NavType.StringType })
                 ) {
-                    TvNowPlayingScreen(onOpenQueue = { nav.navigate("queue") })
+                    TvNowPlayingScreen(
+                        onOpenQueue = { nav.navigate("queue") },
+                        onOpenPage = openPage
+                    )
                 }
                 composable("queue") { TvQueueScreen() }
                 composable(
