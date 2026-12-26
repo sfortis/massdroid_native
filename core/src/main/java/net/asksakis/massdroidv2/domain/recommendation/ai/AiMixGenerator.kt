@@ -199,6 +199,7 @@ class AiMixGenerator @Inject constructor(
                     }
                     is Step.ArtistOnly -> {
                         run.lines++
+                        run.artistLines++
                         run.wants += RepairWant(step.artist, missedTitle = null)
                     }
                     // A refusal counts until playback can start; after it the start may be on the queue already.
@@ -218,8 +219,9 @@ class AiMixGenerator @Inject constructor(
                             run.delivered += step.track
                             if (run.delivered.size >= START_TRACKS) run.started = true
                             emit(AiMixEvent.TrackReady(step.track))
-                        } else if (step.missed != null) {
-                            run.wants += step.missed
+                        } else {
+                            if (step.track != null) run.refused++
+                            step.missed?.let { run.wants += it }
                         }
                     }
                     is Step.Broken -> {
@@ -232,7 +234,11 @@ class AiMixGenerator @Inject constructor(
         } finally {
             val callMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
             run.answerMs = callMs
-            Log.d(TAG, "answer: ${run.lines} lines, ${run.delivered.size} tracks in $callMs ms, complete=${run.complete}")
+            Log.d(
+                TAG,
+                "answer: ${run.lines} lines (${run.artistLines} artist-only), ${run.delivered.size} tracks, " +
+                    "${run.refused} refused by the mix rules, in $callMs ms, complete=${run.complete}",
+            )
         }
     }
 
@@ -297,20 +303,33 @@ class AiMixGenerator @Inject constructor(
             }
         }.buffer(RESOLVE_AHEAD).map { it.await() }
 
+    /**
+     * What the repair round is asked when the server has the pick but the mix rules refuse it,
+     * mostly because a recent mix played it. In a described mix the artist still fits the
+     * request, and the same request asked again names many of the same tracks, so another track
+     * of the artist is looked for. The artist is named as the server credits it, so one that is
+     * already in the set is recognised. A plain mix does without the artist.
+     */
+    private fun otherTrackWant(track: Track?, run: MixRun): RepairWant? =
+        if (run.described && track != null) RepairWant(trackFirstArtistName(track), missedTitle = null, refused = true) else null
+
     private suspend fun candidate(pick: AiMixLine.Pick, run: MixRun, nowMs: Long): Step.Candidate {
         val kind = run.selection.kindOf(pick.artist, pick.title).let { kind ->
             val alt = pick.altTitle
             if (kind == PickKind.Unknown && alt != null) run.selection.kindOf(pick.artist, alt) else kind
         }
         val candidate = when (kind) {
-            is PickKind.Own -> Step.Candidate(materialMixTrack(kind.track), own = true)
+            is PickKind.Own -> {
+                val track = materialMixTrack(kind.track)
+                Step.Candidate(track, own = true, missed = otherTrackWant(track, run))
+            }
             PickKind.Rejected -> Step.Candidate(null, own = false)
             PickKind.Unknown -> {
                 // Until playback can start, one slow pick must not hold the ready ones behind it.
                 val budgetMs = if (run.started) null else START_PICK_BUDGET_MS
                 val track = resolver.resolve(run.serverId, pick.artist, pick.title, nowMs, budgetMs, pick.altTitle)
-                // A pick the server does not have goes to the repair round. One the local rules refuse does not.
-                Step.Candidate(track, own = false, missed = if (track == null) RepairWant(pick.artist, pick.title) else null)
+                val missed = if (track == null) RepairWant(pick.artist, pick.title) else otherTrackWant(track, run)
+                Step.Candidate(track, own = false, missed = missed)
             }
         }
         // Debug builds only, and a debug log can reach a public issue. The picks of a described mix
@@ -335,8 +354,8 @@ class AiMixGenerator @Inject constructor(
      * picks and of the artist-only lines, and one short model call that chooses among them by
      * number. It runs once, after the answer, when the mix has room left: for a plain mix only
      * once it started, for a described mix also before, so a narrow request can start from
-     * these tracks. It needs at least [MIN_REPAIR_MISSES] missed picks, or one artist-only
-     * line. Any failure ends it with no tracks: the mix keeps what it has. Only counts are logged.
+     * these tracks. It needs at least [MIN_REPAIR_MISSES] picks that were missed or refused,
+     * or one artist-only line. Any failure ends it with no tracks: the mix keeps what it has. Only counts are logged.
      *
      * Before the start it must end inside what is left of the caller's start window
      * ([windowLeftMs]), with [REPAIR_START_MARGIN_MS] to spare, and it is skipped when that leaves
@@ -359,7 +378,7 @@ class AiMixGenerator @Inject constructor(
         val wants = run.wants
             .filter { artistNameKey(it.artist).isNotEmpty() && !run.selection.hasArtist(it.artist) }
             .distinctBy { artistNameKey(it.artist) }
-        if (wants.count { it.missedTitle != null } < MIN_REPAIR_MISSES && wants.none { it.missedTitle == null }) return emptyList()
+        if (wants.size < MIN_REPAIR_MISSES && wants.none { it.artistOnly }) return emptyList()
         val asked = wants.take(minOf(MAX_REPAIR_ARTISTS, room))
         val perArtist = if (described != null) REPAIR_TITLES_DESCRIBED else REPAIR_TITLES_PLAIN
         val startedNs = System.nanoTime()
@@ -506,7 +525,11 @@ class AiMixGenerator @Inject constructor(
         /** The track and artist-only lines read from the answer. */
         var lines = 0
 
-        /** The missed picks and the artist-only lines, in the order of the answer, for the repair round. */
+        /** For the log: the artist-only lines among [lines], and the tracks found that the mix rules refused. */
+        var artistLines = 0
+        var refused = 0
+
+        /** What the repair round is asked, in the order of the answer. */
         val wants = mutableListOf<RepairWant>()
         var declined = false
 
@@ -523,7 +546,7 @@ class AiMixGenerator @Inject constructor(
         data object Refused : Step
         data class ArtistOnly(val artist: String) : Step
 
-        /** [missed] is set for a pick the server does not have, which the repair round may replace. */
+        /** [missed] is what the repair round is asked when [track] does not join the mix, or null for nothing. */
         data class Candidate(val track: Track?, val own: Boolean, val missed: RepairWant? = null) : Step
         data class Broken(val cause: AiClientException) : Step
     }

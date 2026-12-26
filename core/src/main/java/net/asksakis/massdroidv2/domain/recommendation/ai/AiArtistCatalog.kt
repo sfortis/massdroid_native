@@ -17,8 +17,14 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 
-/** An artist the repair round asks about. [missedTitle] is the title the model asked for and that was not found, or null for an artist-only line. */
-internal data class RepairWant(val artist: String, val missedTitle: String?)
+/**
+ * An artist the repair round asks about. [missedTitle] is the title the model asked for and that
+ * was not found. It is null for an artist-only line, and for a track that was found but
+ * [refused] by the mix rules.
+ */
+internal data class RepairWant(val artist: String, val missedTitle: String?, val refused: Boolean = false) {
+    val artistOnly: Boolean get() = missedTitle == null && !refused
+}
 
 /**
  * One artist as the repair prompt lists it. [label] is what the model answers with: "3", or

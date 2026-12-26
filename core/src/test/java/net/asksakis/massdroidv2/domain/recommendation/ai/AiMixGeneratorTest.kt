@@ -64,10 +64,13 @@ class AiMixGeneratorTest {
         every { client.streamText(any(), any()) } returns lines
     }
 
-    private fun build(discovery: Double = 0.5) =
-        generator.build(AiMixRequest(discovery, recency(), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1)))
+    private fun build(discovery: Double = 0.5, recentUris: Set<String> = emptySet()) =
+        generator.build(AiMixRequest(discovery, recency(recentUris = recentUris), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1)))
 
-    private fun events(discovery: Double = 0.5) = runBlocking { withTimeout(10_000) { build(discovery).toList() } }
+    private fun events(discovery: Double = 0.5, recentUris: Set<String> = emptySet()) =
+        runBlocking { withTimeout(10_000) { build(discovery, recentUris).toList() } }
+
+    private fun uriOf(artist: String) = mixTrack(artist, "Song of $artist").uri
 
     private fun List<AiMixEvent>.titles() = filterIsInstance<AiMixEvent.TrackReady>().map { it.track.name }
 
@@ -351,9 +354,16 @@ class AiMixGeneratorTest {
         }
     }
 
-    private fun describedEvents(request: String = "trip hop like Massive Attack") = runBlocking {
+    private fun describedEvents(
+        request: String = "trip hop like Massive Attack",
+        recentUris: Set<String> = emptySet(),
+    ) = runBlocking {
         withTimeout(10_000) {
-            generator.build(AiMixRequest(0.5, recency(), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1), described = request)).toList()
+            generator.build(
+                AiMixRequest(
+                    0.5, recency(recentUris = recentUris), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1), described = request,
+                ),
+            ).toList()
         }
     }
 
@@ -595,6 +605,36 @@ class AiMixGeneratorTest {
         assertEquals(listOf("Song of A", "Real Only", "Real M1"), events.titles())
         assertEquals(listOf(RepairWant("Only", null), RepairWant("M1", "Song of M1")), wants.captured)
         assertTrue("the described request is in the repair prompt", repairRequests.single().userPrompt.contains("trip hop like Massive Attack"))
+    }
+
+    @Test
+    fun `a described mix asks another track of an artist whose track a recent mix played`() {
+        answerWithRepair(flowOf(pick("A"), pick("Played"), pick("B"), pick("Also")), chose("1"))
+        val wants = slot<List<RepairWant>>()
+        coEvery { catalog.list(capture(wants), any(), any(), any()) } returns
+            listOf(RepairArtist("1", "Played", null, listOf(mixTrack("Played", "Another", "deezer://track/another"))))
+
+        val events = describedEvents(recentUris = setOf(uriOf("Played"), uriOf("Also")))
+
+        assertEquals(listOf("Song of A", "Song of B", "Another"), events.titles())
+        assertEquals(listOf("Played", "Also").map { RepairWant(it, null, refused = true) }, wants.captured)
+    }
+
+    @Test
+    fun `one refused pick, or a second track of an artist in the set, starts no repair round`() {
+        coEvery { resolver.resolve(any(), "The A", any(), any(), any()) } returns mixTrack("A", "Second of A")
+        answerWithRepair(flowOf(pick("A"), pick("Played"), pick("B"), pick("The A")), chose("1"))
+
+        assertEquals(listOf("Song of A", "Song of B"), describedEvents(recentUris = setOf(uriOf("Played"))).titles())
+        coVerify(exactly = 0) { catalog.list(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a plain mix asks nothing for a track a recent mix played`() {
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("Played"), pick("Also")), chose("1"))
+
+        assertEquals(listOf("Song of A", "Song of B", "Song of C"), events(recentUris = setOf(uriOf("Played"), uriOf("Also"))).titles())
+        coVerify(exactly = 0) { catalog.list(any(), any(), any(), any()) }
     }
 
     @Test
