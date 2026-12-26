@@ -10,7 +10,10 @@ import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import org.junit.Test
 
-/** The car's artist page lists what the phone's artist page lists, and never ends empty while the artist has tracks (#86). */
+/**
+ * The car's artist page lists the artist's albums and never ends empty while the artist has
+ * tracks (#86). Which albums are listed is tested in ArtistAlbumsTest.
+ */
 class CarArtistPageTest {
 
     private val repository = mockk<MusicRepository>()
@@ -32,25 +35,13 @@ class CarArtistPageTest {
     }
 
     @Test
-    fun `a local-files artist lists its library album although the discography is empty`() = runTest {
+    fun `an artist with albums lists them and not its tracks`() = runTest {
         answers(library = listOf(album("library://album/12")), tracks = listOf(track("library://track/1")))
 
         val page = CarArtistPage.load(repository, "768", "library")
 
         assertThat((page as CarArtistPage.Albums).albums.map { it.uri }).containsExactly("library://album/12")
-    }
-
-    @Test
-    fun `library albums come first and the discography adds only what they do not hold`() = runTest {
-        answers(
-            library = listOf(album("library://album/4"), album("library://album/4")),
-            discography = listOf(album("library://album/4"), album("deezer://album/9"), album("deezer://album/9"))
-        )
-
-        val page = CarArtistPage.load(repository, "768", "library")
-
-        assertThat((page as CarArtistPage.Albums).albums.map { it.uri })
-            .containsExactly("library://album/4", "deezer://album/9").inOrder()
+        coVerify(exactly = 0) { repository.getArtistTracks(any(), any()) }
     }
 
     @Test
@@ -73,16 +64,6 @@ class CarArtistPageTest {
     }
 
     @Test
-    fun `a failed discography still lists the library albums`() = runTest {
-        answers(library = listOf(album("library://album/12")))
-        coEvery { repository.getArtistDiscography("768", "library") } throws IllegalStateException("timeout")
-
-        val page = CarArtistPage.load(repository, "768", "library")
-
-        assertThat((page as CarArtistPage.Albums).albums.map { it.uri }).containsExactly("library://album/12")
-    }
-
-    @Test
     fun `a failed discography with no library album fails the page instead of listing tracks`() = runTest {
         answers(tracks = listOf(track("library://track/1")))
         coEvery { repository.getArtistDiscography("768", "library") } throws IllegalStateException("timeout")
@@ -90,17 +71,6 @@ class CarArtistPageTest {
         val failure = runCatching { CarArtistPage.load(repository, "768", "library") }.exceptionOrNull()
 
         assertThat(failure).isInstanceOf(IllegalStateException::class.java)
-        coVerify(exactly = 0) { repository.getArtistTracks(any(), any()) }
-    }
-
-    @Test
-    fun `a provider artist lists its catalogue without asking for the discography again`() = runTest {
-        answers(library = listOf(album("deezer://album/9")), provider = "deezer--abc", itemId = "668")
-
-        val page = CarArtistPage.load(repository, "668", "deezer--abc")
-
-        assertThat((page as CarArtistPage.Albums).albums.map { it.uri }).containsExactly("deezer://album/9")
-        coVerify(exactly = 0) { repository.getArtistDiscography(any(), any()) }
         coVerify(exactly = 0) { repository.getArtistTracks(any(), any()) }
     }
 }

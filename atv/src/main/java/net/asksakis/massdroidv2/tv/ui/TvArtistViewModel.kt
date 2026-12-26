@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.domain.model.Album
 import net.asksakis.massdroidv2.domain.model.SortOption
+import net.asksakis.massdroidv2.domain.model.loadArtistAlbums
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import javax.inject.Inject
@@ -21,8 +22,8 @@ import javax.inject.Inject
  * directly from the home — they drill into their releases first). Plays the chosen
  * album on the currently selected player.
  *
- * The albums come from the provider's discography in one answer, with no play counts or
- * dates added, so they are sorted here and only by what every album carries: name and year.
+ * The albums are the library albums plus the provider discography beyond them, with no play
+ * counts or dates added, so they are sorted here and only by what every album carries: name and year.
  * One order serves every artist and is kept across restarts, like the Browse categories.
  */
 @HiltViewModel
@@ -77,12 +78,11 @@ class TvArtistViewModel @Inject constructor(
     private fun loadAlbums() {
         _load.value = TvLoad.LOADING
         viewModelScope.launch {
-            // Discography (provider catalogue): a library artist's artist_albums(library) is
-            // ~empty on MA 2.9+, so the TV artist screen would otherwise show no albums.
-            runCatching { musicRepository.getArtistDiscography(itemId, provider) }
+            // The library albums and the provider discography beyond them, each uri once: the
+            // discography alone is empty for a local-files artist (#97).
+            runCatching { loadArtistAlbums(musicRepository, itemId, provider) }
                 .onSuccess { list ->
-                    // The grid keys albums by uri, and MA before 2.9 can repeat one (#87).
-                    loadedAlbums = list.distinctBy { it.uri }
+                    loadedAlbums = list
                     applySort()
                     _load.value = TvLoad.READY
                 }

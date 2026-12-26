@@ -1284,22 +1284,23 @@ class MusicRepositoryImpl @Inject constructor(
                 .firstOrNull { it.size >= 2 && it[0] == MUSICBRAINZ_ARTIST_ID }
                 ?.get(1)
                 ?.takeIf { it.isNotBlank() },
-            providerUris = artistProviderUris()
+            providerUris = providerUris("artist")
         )
     }
 
     /**
-     * The uris of this artist under each provider that carries them.
+     * The uris of this item under each provider that carries it.
      *
      * A library artist's own uri says nothing about how it will arrive from a
-     * queue event, where the provider's uri is what turns up. `provider_mappings`
-     * is the server's own statement that these are the same artist, so it beats
-     * matching on the name, which is not unique.
+     * queue event, where the provider's uri is what turns up, and a library album
+     * turns up again under its provider uri in that provider's discography.
+     * `provider_mappings` is the server's own statement that these are the same
+     * item, so it beats matching on the name, which is not unique.
      */
-    private fun ServerMediaItem.artistProviderUris(): List<String> =
+    private fun ServerMediaItem.providerUris(mediaType: String): List<String> =
         providerMappings
             .filter { it.providerInstance.isNotBlank() && it.itemId.isNotBlank() }
-            .map { "${it.providerInstance}://artist/${it.itemId}" }
+            .map { "${it.providerInstance}://$mediaType/${it.itemId}" }
             .filter { it != uri }
             .distinct()
 
@@ -1320,7 +1321,8 @@ class MusicRepositoryImpl @Inject constructor(
             label = metadata?.label,
             artists = artists?.mapNotNull { it.toArtist() } ?: emptyList(),
             albumType = albumType,
-            providerDomains = extractProviderDomains()
+            providerDomains = extractProviderDomains(),
+            providerUris = providerUris("album")
         )
     }
 
