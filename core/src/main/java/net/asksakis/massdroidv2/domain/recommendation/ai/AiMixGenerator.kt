@@ -375,6 +375,7 @@ class AiMixGenerator @Inject constructor(
                 val lines = repairCall(settings, prompt)
                 secondCallMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - callNs)
                 Log.d(TAG, "repair: ${artists.size} artists listed with ${artists.sumOf { it.tracks.size }} tracks")
+                Log.d(TAG, "repair: answer has ${describeRepairAnswer(lines, artists, json)}")
                 parseRepairAnswer(lines, artists, json)
             }
         } catch (e: CancellationException) {

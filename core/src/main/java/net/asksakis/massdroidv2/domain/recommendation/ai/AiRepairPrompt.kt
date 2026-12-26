@@ -79,24 +79,55 @@ private fun artistBlock(artist: RepairArtist): String {
 }
 
 /**
- * The tracks the model chose, in the order of its answer. Each line names an artist label and a
- * track number, or null for none. A label that is not listed, a number out of range, a second
- * line for the same label, and anything else are ignored.
+ * The tracks the model chose, in the order of its answer. Each line names an artist (see
+ * [answeredArtist]) and a track number, or null for none. An artist that is not listed, a number
+ * out of range, a second line for the same artist, and anything else are ignored.
  */
 internal fun parseRepairAnswer(lines: List<String>, artists: List<RepairArtist>, json: Json): List<Track> {
-    val byLabel = artists.associateBy { it.label.lowercase() }
     val answered = HashSet<String>()
     val chosen = mutableListOf<Track>()
     for (obj in lines.flatMap { repairObjects(it, json) }) {
-        val label = (obj["artist"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.trim()?.lowercase() ?: continue
-        val artist = byLabel[label] ?: continue
-        if (!answered.add(label)) continue
+        val artist = answeredArtist(obj, artists) ?: continue
+        if (!answered.add(artist.label)) continue
         val number = (obj["track"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.let { it.intOrNull ?: it.content.trim().toIntOrNull() }
             ?: continue
         artist.tracks.getOrNull(number - 1)?.let(chosen::add)
     }
     return chosen
 }
+
+/**
+ * The artist an answer object is about. The label counts first. A model may also repeat the
+ * heading of the artist ("Artist 3", "Artist 3: Name", "3: Name") or give the name alone; a name
+ * that two listed artists share names neither.
+ */
+private fun answeredArtist(obj: JsonObject, artists: List<RepairArtist>): RepairArtist? {
+    val text = (obj["artist"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.trim() ?: return null
+    fun labelled(label: String) = artists.firstOrNull { it.label.equals(label, ignoreCase = true) }
+    labelled(text)?.let { return it }
+    HEADING.matchEntire(text)?.let { heading -> labelled(heading.groupValues[1])?.let { return it } }
+    val key = artistNameKey(text)
+    return if (key.isEmpty()) null else artists.filter { artistNameKey(it.name) == key }.singleOrNull()
+}
+
+/** The heading [artistBlock] writes, with or without the name. */
+private val HEADING = Regex("""(?:artist\s+)?(\w+)\s*(?::.*)?""", RegexOption.IGNORE_CASE)
+
+/**
+ * What the lines of a repair answer were, for the log: an answer that chose
+ * nothing can be one that refused every artist or one in a form that is not read. The first few
+ * artists that are not known are added as the model wrote them, cleaned and cut, to show that form.
+ */
+internal fun describeRepairAnswer(lines: List<String>, artists: List<RepairArtist>, json: Json): String {
+    val objects = lines.flatMap { repairObjects(it, json) }
+    val unknown = objects.filter { answeredArtist(it, artists) == null }
+    val refused = objects.count { it["track"] is JsonNull }
+    return "${lines.size} lines, ${objects.size} read, ${unknown.size} for an unknown artist, $refused with no track" +
+        unknown.take(LOGGED_UNKNOWN_ARTISTS).joinToString("") { " <${promptName(it["artist"].toString()).take(LOGGED_ARTIST_CHARS)}>" }
+}
+
+private const val LOGGED_UNKNOWN_ARTISTS = 3
+private const val LOGGED_ARTIST_CHARS = 40
 
 /** The objects of one answer line, which may be one object, an array of them, or text with an object in it. */
 private fun repairObjects(line: String, json: Json): List<JsonObject> {

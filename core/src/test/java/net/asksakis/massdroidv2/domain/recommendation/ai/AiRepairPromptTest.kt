@@ -78,6 +78,32 @@ class AiRepairPromptTest {
     }
 
     @Test
+    fun `an answer that repeats the heading or the name of an artist is read`() {
+        fun chosen(artist: String, listed: List<RepairArtist> = listOf(kostas, vissi)) =
+            parseRepairAnswer(listOf("""{"artist": "$artist", "track": 1}"""), listed, json).map { it.name }
+
+        val vissiTrack = listOf("Autostop (Eurovision 1980)")
+        assertEquals(vissiTrack, chosen("Artist 2"))
+        assertEquals(vissiTrack, chosen("artist 2: Anna Vissi"))
+        assertEquals(vissiTrack, chosen("2: Anna Vissi"))
+        assertEquals(vissiTrack, chosen("Anna Vissi"))
+        assertEquals("a listed label wins over a name", vissiTrack, chosen("2", listOf(RepairArtist("1", "2", null, kostas.tracks), vissi)))
+        assertEquals("a name two artists share", emptyList<String>(), chosen("Anna Vissi", listOf(vissi, vissi.copy(label = "2b"))))
+        assertEquals(emptyList<String>(), chosen("Artist 9"))
+    }
+
+    @Test
+    fun `the counts tell a refused artist from an answer that is not read`() {
+        val lines = listOf(
+            """{"artist": "1", "track": null}""",
+            """{"artist": 2, "track": 1}""",
+            """{"artist": "Somebody Else", "track": 1}""",
+            "Here is my answer:",
+        )
+        assertEquals("4 lines, 3 read, 1 for an unknown artist, 1 with no track <\"Somebody Else\">", describeRepairAnswer(lines, listOf(kostas, vissi), json))
+    }
+
+    @Test
     fun `a plain mix header holds only the parts the answer gave`() {
         fun header(name: String?, theme: String?, set: List<net.asksakis.massdroidv2.domain.model.Track> = emptyList()) =
             buildAiRepairPrompt(RepairContext(null, name, theme, set), listOf(vissi)).user.substringBefore("\n\n")
