@@ -108,8 +108,10 @@ class TvMainActivity : ComponentActivity() {
         }
         // The microphone key of TV remotes (Sony, among others) reaches the app as SEARCH or
         // VOICE_ASSIST before the system's own voice search takes it. Handled here, it opens
-        // Search listening, so a query never needs the on-screen keyboard.
-        if (keyCode == KeyEvent.KEYCODE_SEARCH || keyCode == KeyEvent.KEYCODE_VOICE_ASSIST) {
+        // Search listening, so a query never needs the on-screen keyboard. With no server
+        // connected there is no Search, and the key is left to the system.
+        val voiceKey = keyCode == KeyEvent.KEYCODE_SEARCH || keyCode == KeyEvent.KEYCODE_VOICE_ASSIST
+        if (voiceKey && voiceSearchShortcut.subscriptionCount.value > 0) {
             if (event.repeatCount == 0) voiceSearchShortcut.tryEmit(Unit)
             return true
         }

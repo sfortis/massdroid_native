@@ -471,14 +471,6 @@ private fun SeekBar(
 
 private const val SEEK_STEP_S = 10.0
 
-private fun formatTime(seconds: Double): String {
-    val t = seconds.toInt().coerceAtLeast(0)
-    val h = t / 3600
-    val m = (t % 3600) / 60
-    val s = t % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
-}
-
 /** The cover's edge with nothing under it. */
 private val COVER_SIZE = 360.dp
 

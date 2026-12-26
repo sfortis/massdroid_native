@@ -61,10 +61,22 @@ class TvPlaybackStarter @Inject constructor(
     }
 
     /** Plays [uri] on the target player, replacing its queue. */
-    suspend fun play(uri: String) {
+    suspend fun play(uri: String) = start { target -> musicRepository.playMedia(target, uri, option = "replace") }
+
+    /**
+     * Plays a track of the album on screen, as the phone does: the album goes on from the track
+     * when the server's default for a track starts it now
+     * ([MusicRepository.playTappedTrack]).
+     */
+    suspend fun playAlbumTrack(trackUri: String, albumUri: String) =
+        start { target -> musicRepository.playTappedTrack(target, trackUri, albumUri) }
+
+    private suspend fun start(command: suspend (target: String) -> Unit) {
         val target = selectTarget() ?: return
         try {
-            musicRepository.playMedia(target, uri, option = "replace")
+            // The filter of an earlier Smart Mix or radio must not apply to what the user picked.
+            playerRepository.setQueueFilterMode(target, PlayerRepository.QueueFilterMode.NORMAL)
+            command(target)
         } catch (e: CancellationException) {
             throw e
         } catch (_: EverythingBlockedException) {

@@ -99,11 +99,14 @@ class TvSearchViewModel @Inject constructor(
         }
         return artists.cards(SearchFilter.ARTISTS) {
             BrowseItem(
-                it.uri, it.imageUrl, it.name, sub(SearchFilter.ARTISTS), circular = true, isArtist = true,
+                it.uri, it.imageUrl, it.name, sub(SearchFilter.ARTISTS), circular = true, opens = TvPage.ARTIST,
                 itemId = it.itemId, provider = it.provider, key = "artist:" + it.uri
             )
         } + albums.cards(SearchFilter.ALBUMS) {
-            BrowseItem(it.uri, it.imageUrl, it.name, sub(SearchFilter.ALBUMS, it.artistNames), key = "album:" + it.uri)
+            BrowseItem(
+                it.uri, it.imageUrl, it.name, sub(SearchFilter.ALBUMS, it.artistNames), opens = TvPage.ALBUM,
+                itemId = it.itemId, provider = it.provider, key = "album:" + it.uri
+            )
         } + tracks.cards(SearchFilter.TRACKS) {
             BrowseItem(it.uri, it.imageUrl, it.name, sub(SearchFilter.TRACKS, it.artistNames), key = "track:" + it.uri)
         } + playlists.cards(SearchFilter.PLAYLISTS) {

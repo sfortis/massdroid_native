@@ -76,7 +76,7 @@ import androidx.tv.material3.Text
 @Composable
 fun TvHomeScreen(
     onOpenSettings: () -> Unit,
-    onOpenArtist: (itemId: String, provider: String) -> Unit,
+    onOpenPage: (page: TvPage, itemId: String, provider: String) -> Unit,
     onOpenBrowse: () -> Unit,
     onOpenSearch: () -> Unit,
     viewModel: TvHomeViewModel = hiltViewModel()
@@ -177,14 +177,16 @@ fun TvHomeScreen(
                     when (section) {
                         is DiscoverSection.AlbumSection -> ContentShelf(
                             section.title,
-                            section.albums.map { MediaCardData(it.uri, it.imageUrl, it.name, it.artistNames) },
-                            onClick = { viewModel.playMedia(it.uri) },
+                            section.albums.map {
+                                MediaCardData(it.uri, it.imageUrl, it.name, it.artistNames, it.itemId, it.provider)
+                            },
+                            onClick = { onOpenPage(TvPage.ALBUM, it.itemId, it.provider) },
                             focusModifierFor = sectionFocus(section.title, focusModifierFor)
                         )
                         is DiscoverSection.ArtistSection -> ContentShelf(
                             section.title,
                             section.artists.map { MediaCardData(it.uri, it.imageUrl, it.name, null, it.itemId, it.provider) },
-                            onClick = { onOpenArtist(it.itemId, it.provider) },
+                            onClick = { onOpenPage(TvPage.ARTIST, it.itemId, it.provider) },
                             circular = true,
                             focusModifierFor = sectionFocus(section.title, focusModifierFor)
                         )

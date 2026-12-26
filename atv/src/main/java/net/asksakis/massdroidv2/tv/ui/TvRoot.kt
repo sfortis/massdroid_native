@@ -68,6 +68,9 @@ import net.asksakis.massdroidv2.data.websocket.ConnectionState
 /** Routes that show the mini player bar (browsing surfaces; never under the full player). */
 private val MINI_PLAYER_ROUTES = setOf("home", "browse", "serverbrowse", "search")
 
+/** Pages of one item, which show the bar as well. */
+private val MINI_PLAYER_PAGES = listOf("artist/", "album/")
+
 /**
  * Top-level TV destination switch:
  *  - Connected            -> navigable home / now-playing graph
@@ -105,9 +108,17 @@ fun TvRoot(
         // previous server again while the screen shows why.
         !changeServer && (connected || (sessionEstablished && hasSavedServer)) -> {
             val nav = rememberNavController()
+            val openPage: (TvPage, String, String) -> Unit = { page, itemId, provider ->
+                val name = when (page) {
+                    TvPage.ARTIST -> "artist"
+                    TvPage.ALBUM -> "album"
+                }
+                nav.navigate("$name/${Uri.encode(itemId)}/${Uri.encode(provider)}")
+            }
             val backStackEntry by nav.currentBackStackEntryAsState()
             val route = backStackEntry?.destination?.route
-            val miniPlayerVisible = route in MINI_PLAYER_ROUTES || route?.startsWith("artist/") == true
+            val miniPlayerVisible = route in MINI_PLAYER_ROUTES ||
+                MINI_PLAYER_PAGES.any { route?.startsWith(it) == true }
             val miniPlayerFocus = remember { FocusRequester() }
             // True while the mini player bar holds the cursor: it owns BACK and the D-pad then,
             // and the home exit-confirmation must stay out of the way regardless of the order
@@ -142,8 +153,10 @@ fun TvRoot(
                     voiceSearchShortcut.collect {
                         voiceRequested = true
                         // Back to the search the listener came from, so the key pressed on an
-                        // artist opened from Search does not stack a second one.
-                        if (!nav.popBackStack("search", inclusive = false)) nav.navigate("search")
+                        // artist opened from Search does not stack a second one. The pop answers
+                        // false both for "not in the stack" and for "already on top".
+                        val onSearch = nav.currentDestination?.route == "search"
+                        if (!onSearch && !nav.popBackStack("search", inclusive = false)) nav.navigate("search")
                     }
                 }
             }
@@ -187,9 +200,7 @@ fun TvRoot(
                     MiniPlayerSpace(miniPlayerHeight) {
                         TvHomeScreen(
                             onOpenSettings = { nav.navigate("settings") },
-                            onOpenArtist = { itemId, provider ->
-                                nav.navigate("artist/${Uri.encode(itemId)}/${Uri.encode(provider)}")
-                            },
+                            onOpenPage = openPage,
                             onOpenBrowse = { nav.navigate("browse") },
                             onOpenSearch = { nav.navigate("search") }
                         )
@@ -198,9 +209,7 @@ fun TvRoot(
                 composable("browse") {
                     MiniPlayerSpace(miniPlayerHeight) {
                         TvBrowseScreen(
-                            onOpenArtist = { itemId, provider ->
-                                nav.navigate("artist/${Uri.encode(itemId)}/${Uri.encode(provider)}")
-                            },
+                            onOpenPage = openPage,
                             onOpenFolders = { nav.navigate("serverbrowse") },
                             onOpenSearch = { nav.navigate("search") }
                         )
@@ -209,9 +218,7 @@ fun TvRoot(
                 composable("search") {
                     MiniPlayerSpace(miniPlayerHeight) {
                         TvSearchScreen(
-                            onOpenArtist = { itemId, provider ->
-                                nav.navigate("artist/${Uri.encode(itemId)}/${Uri.encode(provider)}")
-                            },
+                            onOpenPage = openPage,
                             voiceRequested = voiceRequested,
                             onVoiceHandled = { voiceRequested = false }
                         )
@@ -232,7 +239,18 @@ fun TvRoot(
                         navArgument("provider") { type = NavType.StringType }
                     )
                 ) {
-                    MiniPlayerSpace(miniPlayerHeight) { TvArtistScreen() }
+                    MiniPlayerSpace(miniPlayerHeight) {
+                        TvArtistScreen(onOpenAlbum = { itemId, provider -> openPage(TvPage.ALBUM, itemId, provider) })
+                    }
+                }
+                composable(
+                    route = "album/{itemId}/{provider}",
+                    arguments = listOf(
+                        navArgument("itemId") { type = NavType.StringType },
+                        navArgument("provider") { type = NavType.StringType }
+                    )
+                ) {
+                    MiniPlayerSpace(miniPlayerHeight) { TvAlbumScreen() }
                 }
                 composable("settings") {
                     TvSettingsScreen(

@@ -54,12 +54,12 @@ import net.asksakis.massdroidv2.domain.search.SearchSession
 /**
  * Search across the server and its providers (Spotify, YouTube Music, the local library...),
  * the TV counterpart of the phone's search: a text field for the remote's keyboard, filter
- * chips, and the results as the grid of cards Browse uses. Tracks, albums, playlists, radios
- * and audiobooks play on the selected player; artists open their albums.
+ * chips, and the results as the grid of cards Browse uses. Tracks, playlists, radios
+ * and audiobooks play on the selected player; artists open their albums and albums their tracks.
  */
 @Composable
 fun TvSearchScreen(
-    onOpenArtist: (itemId: String, provider: String) -> Unit,
+    onOpenPage: (page: TvPage, itemId: String, provider: String) -> Unit,
     voiceRequested: Boolean = false,
     onVoiceHandled: () -> Unit = {},
     viewModel: TvSearchViewModel = hiltViewModel()
@@ -183,7 +183,7 @@ fun TvSearchScreen(
                         circular = item.circular,
                         modifier = gridFocus.modifierFor(item.key)
                     ) {
-                        if (item.isArtist) onOpenArtist(item.itemId, item.provider)
+                        if (item.opens != null) onOpenPage(item.opens, item.itemId, item.provider)
                         else viewModel.play(item.uri)
                     }
                 }

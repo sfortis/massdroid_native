@@ -17,9 +17,7 @@ import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import javax.inject.Inject
 
 /**
- * One artist's albums, so the user can pick which to play (artists are not played
- * directly from the home — they drill into their releases first). Plays the chosen
- * album on the currently selected player.
+ * One artist's albums, so the user can pick which to open. Artists are not played directly.
  *
  * The albums are the library albums plus the provider discography beyond them, with no play
  * counts or dates added, so they are sorted here and only by what every album carries: name and year.
@@ -28,7 +26,6 @@ import javax.inject.Inject
 @HiltViewModel
 class TvArtistViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
-    private val playbackStarter: TvPlaybackStarter,
     savedStateHandle: SavedStateHandle,
     @ApplicationContext context: Context,
 ) : ViewModel() {
@@ -121,11 +118,6 @@ class TvArtistViewModel @Inject constructor(
             else -> if (_sortDescending.value) byName.reversed() else byName
         }
         _albums.value = loadedAlbums.sortedWith(comparator)
-    }
-
-    /** Play an album on the selected player (or the first available one). */
-    fun playMedia(uri: String) {
-        viewModelScope.launch { playbackStarter.play(uri) }
     }
 
     companion object {

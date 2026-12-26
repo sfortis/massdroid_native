@@ -4,12 +4,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,7 +35,7 @@ import net.asksakis.massdroidv2.domain.model.sortOptionsFor
 /** Full server library browse: category chips + a paginated grid of everything. */
 @Composable
 fun TvBrowseScreen(
-    onOpenArtist: (itemId: String, provider: String) -> Unit,
+    onOpenPage: (page: TvPage, itemId: String, provider: String) -> Unit,
     onOpenFolders: () -> Unit,
     onOpenSearch: () -> Unit,
     viewModel: TvBrowseViewModel = hiltViewModel()
@@ -59,21 +61,32 @@ fun TvBrowseScreen(
     var entered by rememberSaveable { mutableStateOf(false) }
     val chipFocus = rememberInitialFocus(enabled = !entered) { entered = true }
     val gridFocus = rememberGridItemFocus(itemKeys, gridState, autoFocusOnLoad = false)
-    // Folders is a chip, not a card, so neither of the above brings the cursor back to it, and
-    // a return from Folders left it on the first chip.
+    // Folders and Search are chips, not cards, so neither of the above brings the cursor back to
+    // them, and a return from Folders left it on the first chip.
     var returnToFolders by rememberSaveable { mutableStateOf(false) }
+    var returnToSearch by rememberSaveable { mutableStateOf(false) }
     val foldersFocus = remember { FocusRequester() }
+    val searchFocus = remember { FocusRequester() }
     // Runs when the screen composes again on the way back, not when the flag is set.
     LaunchedEffect(Unit) {
         if (returnToFolders) {
             foldersFocus.requestFocusWhenAttached()
             returnToFolders = false
         }
+        if (returnToSearch) {
+            searchFocus.requestFocusWhenAttached()
+            returnToSearch = false
+        }
     }
     val openFolders = {
         returnToFolders = true
         gridFocus.forget()
         onOpenFolders()
+    }
+    val openSearch = {
+        returnToSearch = true
+        gridFocus.forget()
+        onOpenSearch()
     }
 
     LaunchedEffect(gridState, items.size) {
@@ -85,8 +98,12 @@ fun TvBrowseScreen(
         title = "Browse",
         onSort = { showSortDialog = true },
         header = {
+            // The chips are a little wider than the screen, so the row scrolls to the focused one.
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = TV_GRID_EDGE),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = TV_GRID_EDGE),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 BrowseCategory.entries.forEach { cat ->
@@ -106,7 +123,12 @@ fun TvBrowseScreen(
                 )
                 // Search is a screen of its own as well: the library grid stays the library, and
                 // the results of a query across the providers get their own grid.
-                CategoryChip("Search", selected = false, onClick = onOpenSearch)
+                CategoryChip(
+                    "Search",
+                    selected = false,
+                    modifier = Modifier.focusRequester(searchFocus),
+                    onClick = openSearch
+                )
             }
         }
     ) {
@@ -125,10 +147,10 @@ fun TvBrowseScreen(
                         imageUrl = item.imageUrl,
                         subtitle = item.subtitle,
                         circular = item.circular,
-                        placeholder = if (item.isArtist) Icons.Filled.Person else Icons.Filled.MusicNote,
+                        placeholder = if (item.opens == TvPage.ARTIST) Icons.Filled.Person else Icons.Filled.MusicNote,
                         modifier = gridFocus.modifierFor(item.uri)
                     ) {
-                        if (item.isArtist) onOpenArtist(item.itemId, item.provider)
+                        if (item.opens != null) onOpenPage(item.opens, item.itemId, item.provider)
                         else viewModel.play(item.uri)
                     }
                 }
