@@ -16,6 +16,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -87,7 +88,9 @@ class SendspinAudioController(
     // True in the Android Automotive build, where the car itself mixes the apps' sound.
     private val isAutomotive: Boolean = false,
     private val onMetadataChanged: (SendspinMetadata) -> Unit,
-    private val onStateChanged: (ready: Boolean, streaming: Boolean, playing: Boolean) -> Unit
+    private val onStateChanged: (ready: Boolean, streaming: Boolean, playing: Boolean) -> Unit,
+    // A test passes its own dispatcher, so that every timer runs on virtual time.
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     companion object {
         private const val TAG = "SendspinCtrl"
@@ -152,7 +155,7 @@ class SendspinAudioController(
     private val exceptionHandler = CoroutineExceptionHandler { _, e ->
         Log.e(TAG, "Coroutine exception: ${e.message}")
     }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher + exceptionHandler)
 
     // Audio focus
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
