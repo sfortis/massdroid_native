@@ -3,12 +3,10 @@ package net.asksakis.massdroidv2.tv.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
@@ -16,7 +14,6 @@ import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.data.websocket.SessionEventBus
 import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
-import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SearchResult
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.search.SearchSession
@@ -45,8 +42,8 @@ enum class SearchFilter(val label: String, val mediaType: MediaType?) {
  */
 @HiltViewModel
 class TvSearchViewModel @Inject constructor(
-    private val musicRepository: MusicRepository,
-    private val playerRepository: PlayerRepository,
+    musicRepository: MusicRepository,
+    private val playbackStarter: TvPlaybackStarter,
     private val settingsRepository: SettingsRepository,
     private val sessionEventBus: SessionEventBus,
 ) : ViewModel() {
@@ -56,10 +53,8 @@ class TvSearchViewModel @Inject constructor(
     /** What the screen draws: the query, the results, and whether a search is running. */
     val session: StateFlow<SearchSession> = searchSession.session
 
-    private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 1)
-
-    /** One failure channel for the screen, whether the search or playing a result failed. */
-    val errors: SharedFlow<String> = _errors.asSharedFlow()
+    /** Search failures. A result that does not play is reported by [TvPlaybackStarter]. */
+    val errors: SharedFlow<String> = searchSession.errors
 
     private val _filter = MutableStateFlow(SearchFilter.ALL)
     val filter: StateFlow<SearchFilter> = _filter.asStateFlow()
@@ -74,7 +69,6 @@ class TvSearchViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { sessionEventBus.resets.collect { searchSession.reset() } }
-        viewModelScope.launch { searchSession.errors.collect { _errors.tryEmit(it) } }
     }
 
     fun updateQuery(query: String) = searchSession.updateQuery(query)
@@ -90,14 +84,7 @@ class TvSearchViewModel @Inject constructor(
     }
 
     fun play(uri: String) {
-        viewModelScope.launch {
-            val target = playerRepository.selectedPlayer.value?.playerId
-                ?: playerRepository.players.value.firstOrNull()?.playerId
-                ?: return@launch
-            playerRepository.selectPlayer(target)
-            runCatching { musicRepository.playMedia(target, uri, option = "replace") }
-                .onFailure { _errors.tryEmit("Couldn't play that") }
-        }
+        viewModelScope.launch { playbackStarter.play(uri) }
     }
 
     private fun SearchResult.toItems(filter: SearchFilter): List<BrowseItem> {

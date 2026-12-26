@@ -141,7 +141,9 @@ fun TvRoot(
                 LaunchedEffect(voiceSearchShortcut) {
                     voiceSearchShortcut.collect {
                         voiceRequested = true
-                        if (nav.currentBackStackEntry?.destination?.route != "search") nav.navigate("search")
+                        // Back to the search the listener came from, so the key pressed on an
+                        // artist opened from Search does not stack a second one.
+                        if (!nav.popBackStack("search", inclusive = false)) nav.navigate("search")
                     }
                 }
             }

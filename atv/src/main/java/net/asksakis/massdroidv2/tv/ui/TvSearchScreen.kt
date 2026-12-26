@@ -10,14 +10,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.runtime.Composable
@@ -29,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -94,10 +98,10 @@ fun TvSearchScreen(
         val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         when {
             !heard.isNullOrBlank() -> searchAgain(heard)
-            // The recogniser came back without a word: cancelled, or voice is not set up on
-            // this TV (remote not paired, no Assistant). Said once, so a dead key is not a riddle.
+            // The recogniser came back without a word: BACK was pressed, or voice is not set up
+            // on this TV (remote not paired, no Assistant). The result does not say which.
             result.resultCode != Activity.RESULT_OK ->
-                Toast.makeText(context, "Voice input didn't start. Is voice set up on this TV?", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "No voice input received", Toast.LENGTH_SHORT).show()
         }
     }
     val startVoice = {
@@ -145,7 +149,12 @@ fun TvSearchScreen(
                             imeAction = ImeAction.Search,
                             onImeAction = submit,
                             focusRequester = fieldFocus,
-                            onValueChange = viewModel::updateQuery
+                            onValueChange = { text ->
+                                // Typing after a submitted search that found nothing must not
+                                // hand the cursor to the next results in the middle of a word.
+                                focusResults = false
+                                viewModel.updateQuery(text)
+                            }
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -218,14 +227,17 @@ private fun RecentSearches(recent: List<String>, onSearchAgain: (String) -> Unit
         } else {
             Text("Recent searches", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                recent.take(RECENT_SEARCHES_SHOWN).forEach { q ->
+            // A lazy row scrolls to the chip under the cursor, so a long query does not push the
+            // last chips off the screen.
+            LazyRow(
+                modifier = Modifier.focusRestorer(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                items(recent, key = { it }) { q ->
                     CategoryChip(q, selected = false) { onSearchAgain(q) }
                 }
             }
         }
     }
 }
-
-/** As many recent searches as fit one row of chips on a 1080p screen. */
-private const val RECENT_SEARCHES_SHOWN = 6
