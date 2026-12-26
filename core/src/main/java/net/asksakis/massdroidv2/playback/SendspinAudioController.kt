@@ -84,6 +84,8 @@ class SendspinAudioController(
     // "MassDroid" (phone); other front-ends (e.g. Android TV) override it so the
     // players are distinguishable in Music Assistant.
     private val clientName: String = "MassDroid",
+    // True in the Android Automotive build, where the car itself mixes the apps' sound.
+    private val isAutomotive: Boolean = false,
     private val onMetadataChanged: (SendspinMetadata) -> Unit,
     private val onStateChanged: (ready: Boolean, streaming: Boolean, playing: Boolean) -> Unit
 ) {
@@ -812,6 +814,7 @@ class SendspinAudioController(
         sendspinManager.setOnRoutingChangedCallback { checkRouteChange() }
 
         setupAudioFocus()
+        callModeWatch?.start()
         registerNoisyReceiver()
 
         // Persist callback for clock offset measurements
@@ -1249,7 +1252,7 @@ class SendspinAudioController(
                     // does a car's own pause while the interruption lasts.
                     // Now Playing calls the repository directly rather than
                     // handlePause(), so this is the only place that sees it.
-                    if (AudioFocusPolicy.pauseIsListenerDecision(intent.cause, owedResume, hasAudioFocus)) {
+                    if (AudioFocusPolicy.pauseIsListenerDecision(intent.cause, owedResume, hasAudioFocus && !heldForCallMode)) {
                         cancelOwedResume()
                         listenerPauseGeneration++
                     } else if (intent.cause == PlaybackIntentCause.EXTERNAL_CONTROL) {
@@ -1639,6 +1642,8 @@ class SendspinAudioController(
         reconnectReassertJob?.cancel()
         reconnectReassertJob = null
         clearDuck()
+        callModeWatch?.stop()
+        heldForCallMode = false
         cancelHeldCallGain()
         cancelCallModeCheck()
         routeLossConfirmJob?.let {
@@ -1792,7 +1797,7 @@ class SendspinAudioController(
         // could not say which: an interruption that produced several commands
         // was indistinguishable from one handler firing repeatedly.
         Log.i(TAG, "Pause from an external control (session, car or watch), cause=$cause")
-        if (!AudioFocusPolicy.pauseIsListenerDecision(cause, owedResume, hasAudioFocus)) {
+        if (!AudioFocusPolicy.pauseIsListenerDecision(cause, owedResume, hasAudioFocus && !heldForCallMode)) {
             // The interruption already paused the output and the server, so there is
             // nothing to stop, and its resume stays owed.
             Log.i(TAG, "External pause during an interruption: the resume stays owed")
@@ -1876,8 +1881,8 @@ class SendspinAudioController(
         focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(audioAttrs)
             .setAcceptsDelayedFocusGain(true)
-            // Always be told about a duckable loss, and never let the framework
-            // attenuate us on our behalf.
+            // On a phone, always be told about a duckable loss, and never let the
+            // framework attenuate us on our behalf.
             //
             // The flag's name says pause, but what it selects is who handles the
             // duck: false lets the platform duck the player itself and may skip
@@ -1891,12 +1896,18 @@ class SendspinAudioController(
             // full volume. Safe under either reading of what the framework can do
             // to an AAudio stream: if it cannot shape ours, this is the fix, and
             // if it can, this simply keeps the decision in one place.
-            .setWillPauseWhenDucked(true)
+            //
+            // A car is the exception. Its audio service reads the flag literally and
+            // sends a full transient loss, so every navigation prompt stopped the
+            // stream and started it again (issue #96). Without the flag we keep the
+            // focus and the car lowers the music itself.
+            .setWillPauseWhenDucked(!isAutomotive)
             .setOnAudioFocusChangeListener { focusChange ->
                 when (focusChange) {
                     AudioManager.AUDIOFOCUS_GAIN -> {
                         Log.i(TAG, "Audio focus gained, isStreaming=$isStreaming isReady=$isReady userIntent=${_userIntent.value}")
                         hasAudioFocus = true
+                        heldForCallMode = false
                         // A gain inside the check window ends the loss it was
                         // judging; the freeze stays and the gain below lifts it.
                         cancelCallModeCheck()
@@ -1914,6 +1925,7 @@ class SendspinAudioController(
                     AudioManager.AUDIOFOCUS_LOSS -> {
                         Log.i(TAG, "Audio focus lost permanently")
                         hasAudioFocus = false
+                        heldForCallMode = false
                         cancelHeldCallGain()
                         cancelCallModeCheck()
                         clearDuck()
@@ -1935,6 +1947,7 @@ class SendspinAudioController(
                     }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                         hasAudioFocus = false
+                        heldForCallMode = false
                         cancelHeldCallGain()
                         // A wait for the external sink belongs to the gain that opened it.
                         // The resume stays owed, and the next gain decides again.
@@ -2102,6 +2115,50 @@ class SendspinAudioController(
      */
     private fun reconnectMaAfterInterruption() {
         if (wsClient.connectionState.value !is ConnectionState.Connected) wsClient.reconnectNow("Audio focus back")
+    }
+
+    // Only in the car build: a phone always takes the focus for a call.
+    private val callModeWatch: CallModeWatch? = if (isAutomotive) {
+        CallModeWatch(audioManager, ContextCompat.getMainExecutor(context), ::holdForCallMode, ::releaseCallModeHold)
+    } else {
+        null
+    }
+
+    // True while a call holds the playback although we still have the focus. The next
+    // focus change takes over from it. Main thread only, like the focus listener.
+    private var heldForCallMode = false
+
+    /**
+     * Hold the playback for a call that did not take the audio focus.
+     *
+     * A call normally arrives as a focus loss, which pauses us before or after the
+     * mode changes. If a car only changes the mode, nothing stopped the music. That
+     * was seen on the emulator and fits the report in issue #96, where a redial from
+     * the car's phone app never paused.
+     */
+    private fun holdForCallMode() {
+        if (!hasAudioFocus) return
+        val transientLoss = AudioFocusPolicy.onTransientLoss(
+            listenerWantsPlayback = _userIntent.value,
+            localStreamActive = sendspinManager.streamActive.value,
+        )
+        if (transientLoss == AudioFocusPolicy.TransientLoss.NOTHING_PLAYING) return
+        Log.i(TAG, "Call started without a focus loss (mode=${audioManager.mode}): holding the playback")
+        heldForCallMode = true
+        if (isGroupedForCallFreeze()) {
+            clearDuck()
+            freezeOutput("focus")
+        } else {
+            pauseForTransientFocusLoss()
+        }
+    }
+
+    /** End [holdForCallMode]. A focus change during the call has already taken over. */
+    private fun releaseCallModeHold() {
+        if (!heldForCallMode) return
+        heldForCallMode = false
+        Log.i(TAG, "Call ended without a focus change: releasing the playback")
+        handleFocusGain()
     }
 
     // The mode listener waiting to act on a gain that arrived during a call, or null.
@@ -2539,13 +2596,6 @@ class SendspinAudioController(
     // while the call is still up; resuming then plays music over the call. We
     // gate the focus-driven resume on this and wait for the real post-call GAIN.
     private fun isInActiveCall(): Boolean = isCallMode(audioManager.mode)
-
-    private fun isCallMode(mode: Int): Boolean = when (mode) {
-        AudioManager.MODE_IN_CALL,
-        AudioManager.MODE_IN_COMMUNICATION,
-        AudioManager.MODE_RINGTONE -> true
-        else -> false
-    }
 
     private fun abandonAudioFocus() {
         if (!::focusRequest.isInitialized) return
