@@ -187,7 +187,7 @@ interface PlayerRepository {
      */
     suspend fun pauseConfirmed(playerId: String, cause: PlaybackIntentCause = PlaybackIntentCause.LISTENER)
     suspend fun playPause(playerId: String)
-    fun notifyPlaybackIntent(willPlay: Boolean)
+    fun notifyPlaybackIntent(playerId: String, willPlay: Boolean)
 
     /**
      * Register the gate consulted before a play command is sent, or pass null to

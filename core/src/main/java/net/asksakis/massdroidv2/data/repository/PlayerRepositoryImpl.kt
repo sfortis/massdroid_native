@@ -1704,7 +1704,7 @@ class PlayerRepositoryImpl @Inject constructor(
 
     override suspend fun play(playerId: String) {
         if (!allowedToPlay(playerId)) return
-        _playbackIntent.tryEmit(PlaybackIntent(willPlay = true))
+        _playbackIntent.tryEmit(PlaybackIntent(playerId, willPlay = true))
         // Playing again ends the burst: the next pause is a new decision, however
         // soon it follows.
         lastPauseSentAt.remove(playerId)
@@ -1712,7 +1712,7 @@ class PlayerRepositoryImpl @Inject constructor(
     }
 
     override suspend fun pause(playerId: String, cause: PlaybackIntentCause) {
-        _playbackIntent.tryEmit(PlaybackIntent(willPlay = false, cause = cause))
+        _playbackIntent.tryEmit(PlaybackIntent(playerId, willPlay = false, cause = cause))
         // The handlers a single interruption wakes each pause from their own
         // coroutine on the IO pool, so the decision and the stamp have to be one
         // atomic step. Reading first and stamping after the command would let
@@ -1745,7 +1745,7 @@ class PlayerRepositoryImpl @Inject constructor(
      * or pause came in throws instead of returning as if MA had answered.
      */
     override suspend fun pauseConfirmed(playerId: String, cause: PlaybackIntentCause) {
-        _playbackIntent.tryEmit(PlaybackIntent(willPlay = false, cause = cause))
+        _playbackIntent.tryEmit(PlaybackIntent(playerId, willPlay = false, cause = cause))
         lastPauseSentAt[playerId] = elapsedMs()
         val transport = nextTransport(playerId, pauses = true, sentByController = true)
         if (!playerCmd("pause", playerId, awaitAck = true, transport = transport)) {
@@ -1756,7 +1756,7 @@ class PlayerRepositoryImpl @Inject constructor(
     override suspend fun playPause(playerId: String) {
         val willPlay = _selectedPlayer.value?.state != PlaybackState.PLAYING
         if (willPlay && !allowedToPlay(playerId)) return
-        _playbackIntent.tryEmit(PlaybackIntent(willPlay = willPlay))
+        _playbackIntent.tryEmit(PlaybackIntent(playerId, willPlay = willPlay))
         if (willPlay) lastPauseSentAt.remove(playerId) else lastPauseSentAt[playerId] = elapsedMs()
         playerCmd("play_pause", playerId, transport = nextTransport(playerId, pauses = !willPlay))
     }
@@ -1795,8 +1795,8 @@ class PlayerRepositoryImpl @Inject constructor(
         return false
     }
 
-    override fun notifyPlaybackIntent(willPlay: Boolean) {
-        _playbackIntent.tryEmit(PlaybackIntent(willPlay = willPlay))
+    override fun notifyPlaybackIntent(playerId: String, willPlay: Boolean) {
+        _playbackIntent.tryEmit(PlaybackIntent(playerId, willPlay = willPlay))
     }
 
     override fun registerLocalPlaybackGate(gate: LocalPlaybackGate?) {

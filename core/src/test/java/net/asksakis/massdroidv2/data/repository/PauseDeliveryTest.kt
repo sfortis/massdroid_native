@@ -5,12 +5,15 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import net.asksakis.massdroidv2.data.image.ImageUrlResolver
@@ -21,6 +24,7 @@ import net.asksakis.massdroidv2.data.websocket.SessionEventBus
 import net.asksakis.massdroidv2.domain.repository.CommandNotSentException
 import net.asksakis.massdroidv2.domain.repository.LocalPlaybackGate
 import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
+import net.asksakis.massdroidv2.domain.repository.PlaybackIntent
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
 import org.junit.Test
@@ -269,5 +273,30 @@ class PauseDeliveryTest {
         play.await()
 
         coVerify(exactly = 1) { wsClient.sendCommand("players/cmd/play", any<JsonObject>(), false, any()) }
+    }
+
+    @Test
+    fun `every playback intent names the player it was sent to`() = runBlocking {
+        coEvery { wsClient.sendCommand(any(), any<JsonObject>(), any(), any()) } returns null
+        val repository = repository()
+        val intents = mutableListOf<PlaybackIntent>()
+        val collecting = launch(start = CoroutineStart.UNDISPATCHED) { repository.playbackIntent.collect { intents += it } }
+
+        // The buffer holds one intent, so each is collected before the next is sent.
+        repository.play("a")
+        yield()
+        repository.pause("b")
+        yield()
+        repository.pauseConfirmed("c")
+        yield()
+        repository.playPause("d")
+        yield()
+        repository.notifyPlaybackIntent("e", willPlay = true)
+        yield()
+        collecting.cancel()
+
+        assertThat(intents.map { it.playerId to it.willPlay })
+            .containsExactly("a" to true, "b" to false, "c" to false, "d" to true, "e" to true)
+            .inOrder()
     }
 }

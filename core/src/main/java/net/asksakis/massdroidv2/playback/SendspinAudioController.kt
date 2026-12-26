@@ -1206,8 +1206,10 @@ class SendspinAudioController(
         // `playerRepository.play()/pause()`, so writes here cover both.
         collectorJobs += scope.launch {
             playerRepository.playbackIntent.collect { intent ->
-                val selectedId = playerRepository.selectedPlayer.value?.playerId ?: return@collect
-                if (selectedId != sendspinPlayerId) return@collect
+                // The commanded player decides, not the selected one: the players list can
+                // pause a speaker while this device's player is selected, or start this
+                // device's player while a speaker is.
+                if (intent.playerId != sendspinPlayerId) return@collect
                 if (intent.willPlay) {
                     _userIntent.value = true
                     resumeTicket = null
@@ -1229,7 +1231,7 @@ class SendspinAudioController(
                     // A pause has been sent and the server has not answered yet, so
                     // any PLAYING report still in flight describes the play BEFORE
                     // this pause and must not be adopted as remote playback.
-                    val serverState = reportedServerState(selectedId)
+                    val serverState = reportedServerState(intent.playerId)
                     val now = SystemClock.elapsedRealtime()
                     pendingTransport.update { PendingTransportPolicy.afterLocalPause(it, serverState, now) }
                     // A pause sent again decides nothing new: a resume owed to an
@@ -2316,9 +2318,9 @@ class SendspinAudioController(
     private fun markPauseOwedToServer(id: String) {
         if (pauseOwedToServer == id) return
         pauseOwedToServer = id
-        // An owed pause is a pause awaiting MA's confirmation. The intent collector sets this
-        // only while this phone is the selected player, and a PLAYING report from the player
-        // list reloaded on the reconnect, older than this pause, was then adopted as intent.
+        // An owed pause is a pause awaiting MA's confirmation. It is set here and not left to
+        // the intent collector, which runs later: without it, a PLAYING report from the player
+        // list reloaded on the reconnect, older than this pause, is adopted as intent.
         pendingTransport.value = PendingTransport.Pause
         Log.i(TAG, "Pause owed to the server until MA confirms it")
     }

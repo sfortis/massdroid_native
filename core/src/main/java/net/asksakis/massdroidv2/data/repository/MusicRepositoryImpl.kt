@@ -848,14 +848,11 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     /**
-     * Tell the local playback that the selected player is about to play, which lets the
-     * phone's own Sendspin output take audio focus and resume. The intent names no player,
-     * so it is sent only when [queueId] is the selected player's: a play sent to another
-     * player from the action sheet must not wake the phone's output.
+     * Tell the local playback that the player of [queueId] is about to play. When that is
+     * this device's own player, its Sendspin output takes audio focus and resumes.
      */
     private fun notifyPlaybackFor(queueId: String) {
-        val players = playerRepository.get()
-        if (players.selectedPlayer.value?.playerId == queueId) players.notifyPlaybackIntent(true)
+        playerRepository.get().notifyPlaybackIntent(queueId, willPlay = true)
     }
 
     /** The server-wide queue settings, or null when they cannot be read. */
