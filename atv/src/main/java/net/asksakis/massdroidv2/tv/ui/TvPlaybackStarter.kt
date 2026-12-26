@@ -65,7 +65,7 @@ class TvPlaybackStarter @Inject constructor(
         } catch (_: EverythingBlockedException) {
             _messages.tryEmit("Everything here is by an artist you blocked")
         } catch (e: Exception) {
-            Log.w(TAG, "play failed for $uri: ${e.message}")
+            Log.w(TAG, "play failed: ${e.message}")
             // A play the server is still resolving can start after the timeout.
             if (!(e is MaApiException && e.isTimeout)) _messages.tryEmit("Couldn't play that")
         }

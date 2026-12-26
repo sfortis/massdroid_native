@@ -89,9 +89,10 @@ class TvMiniPlayerViewModel @Inject constructor(
      * group included, is left at full level for the TV or the receiver to set: turning it down
      * here as well would attenuate twice. The keys rarely reach the app on a TV (a remote with
      * IR or CEC control sends them straight to the receiver), so these buttons are the way.
+     * An offline player has none, because it takes no volume commands.
      */
-    val volumeShown: StateFlow<Boolean> = combine(selectedPlayer, localPlayerId) { player, localId ->
-        volumeKeyTarget(player, localId) is VolumeKeyTarget.RemotePlayer
+    val volumeShown: StateFlow<Boolean> = combine(chosenPlayer, localPlayerId) { player, localId ->
+        volumeKeyTarget(player?.takeIf { it.available }, localId) is VolumeKeyTarget.RemotePlayer
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** False when next would do nothing, for example on a radio alone in the queue. */

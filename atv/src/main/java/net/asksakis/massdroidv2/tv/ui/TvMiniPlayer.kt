@@ -263,8 +263,7 @@ fun TvMiniPlayer(
             onElementFocused = { focusedIndex = it },
             onOpen = {
                 showOpenHint = false
-                val player = selected
-                if (player != null) onOpenPlayer(player.playerId) else viewModel.reportedOffline()
+                if (!viewModel.reportedOffline()) selected?.let { onOpenPlayer(it.playerId) }
             },
             onPlayPause = viewModel::playPause,
             onNext = viewModel::next,

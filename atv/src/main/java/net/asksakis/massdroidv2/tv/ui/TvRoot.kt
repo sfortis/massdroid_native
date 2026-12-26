@@ -90,7 +90,13 @@ fun TvRoot(
 
     val toastContext = LocalContext.current
     LaunchedEffect(viewModel) {
-        viewModel.playbackMessages.collect { Toast.makeText(toastContext, it, Toast.LENGTH_LONG).show() }
+        // A new message replaces the one on screen. Android queues toasts otherwise, so repeated
+        // presses kept the same text up long after the last one.
+        var shown: Toast? = null
+        viewModel.playbackMessages.collect { message ->
+            shown?.cancel()
+            shown = Toast.makeText(toastContext, message, Toast.LENGTH_LONG).also { it.show() }
+        }
     }
 
     when {
