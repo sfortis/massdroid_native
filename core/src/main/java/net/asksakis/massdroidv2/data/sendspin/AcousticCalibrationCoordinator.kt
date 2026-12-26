@@ -100,6 +100,7 @@ class AcousticCalibrationCoordinator @Inject constructor(
     // Prompt once per output and app session: when this device joins a group and
     // the output it plays on has no stored calibration, suggest running one (the
     // UI shows a confirm-to-calibrate dialog; the user opts in, never silent).
+    // A listener who chose "Don't ask again" gets no offer on any output (#98).
     private val suggestedThisSession = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val _calibrationSuggested = MutableSharedFlow<OutputInfo>(extraBufferCapacity = 1)
     val calibrationSuggested: SharedFlow<OutputInfo> = _calibrationSuggested.asSharedFlow()
@@ -110,6 +111,7 @@ class AcousticCalibrationCoordinator @Inject constructor(
                 val output = resolveCurrentOutput()
                 val routeKey = output.routeKey ?: return@collect
                 if (!output.canCalibrate) return@collect
+                if (settingsRepository.calibrationOffersDeclined.first()) return@collect
                 if (settingsRepository.acousticRouteCalibrations.first().containsKey(routeKey)) return@collect
                 if (suggestedThisSession.add(routeKey)) _calibrationSuggested.tryEmit(output)
             }
@@ -389,6 +391,11 @@ class AcousticCalibrationCoordinator @Inject constructor(
     /** Removes the calibration stored for output [routeKey]. */
     fun resetCalibration(routeKey: String) {
         scope.launch { settingsRepository.removeAcousticRouteCalibration(routeKey) }
+    }
+
+    /** The listener does not want calibrations offered any more, on any output. */
+    fun declineOffers() {
+        scope.launch { settingsRepository.declineCalibrationOffers() }
     }
 
     /** Stores the fine-tune of output [routeKey]; 0 clears it. */

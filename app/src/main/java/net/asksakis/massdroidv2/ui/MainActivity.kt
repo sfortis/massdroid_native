@@ -385,7 +385,7 @@ class MainActivity : ComponentActivity() {
  * Top-level one-time offer to calibrate the output this phone plays on (its
  * speaker or a Bluetooth device) when it joins a sync group uncalibrated. The
  * dialog's Start button is the user confirmation; Cancel skips (not re-offered
- * for that output again this session).
+ * for that output again this session), and "Don't ask again" ends the offers.
  */
 @Composable
 private fun OutputCalibrationPrompt(
@@ -407,7 +407,8 @@ private fun OutputCalibrationPrompt(
             coordinator = coordinator,
             target = it,
             routeName = routeName,
-            onDismiss = { target = null }
+            onDismiss = { target = null },
+            onDeclineOffers = coordinator::declineOffers
         )
     }
 }

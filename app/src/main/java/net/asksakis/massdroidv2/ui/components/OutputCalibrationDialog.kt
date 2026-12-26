@@ -57,6 +57,9 @@ fun OutputKind.calibrationTarget(): OutputCalibrationTarget? = when (this) {
  * measurement and put back afterwards, so the chirps stand well above the room.
  * A Bluetooth device keeps the listener's volume: it may be a car or a loud
  * speaker, and the measurement does not need it louder.
+ *
+ * [onDeclineOffers] is given when the app opened the dialog by itself: it adds a button that
+ * stops these offers, and says where a calibration can be started later.
  */
 @Composable
 fun OutputCalibrationDialog(
@@ -64,6 +67,7 @@ fun OutputCalibrationDialog(
     target: OutputCalibrationTarget,
     onDismiss: () -> Unit,
     routeName: String = "",
+    onDeclineOffers: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var phase by remember { mutableStateOf(OutputCalPhase.INSTRUCTIONS) }
@@ -148,6 +152,13 @@ fun OutputCalibrationDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (onDeclineOffers != null) {
+                            Text(
+                                "You can also do this later, from this phone's player settings under Sync.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     OutputCalPhase.REQUESTING_PERMISSION, OutputCalPhase.PERMISSION_DENIED -> {
                         Text(
@@ -224,6 +235,9 @@ fun OutputCalibrationDialog(
         // cancels it, and the group's playback is resumed.
         dismissButton = {
             if (phase != OutputCalPhase.RESULT) {
+                if (onDeclineOffers != null && phase == OutputCalPhase.INSTRUCTIONS) {
+                    MdTextButton(onClick = { onDeclineOffers(); onDismiss() }) { Text("Don't ask again") }
+                }
                 MdTextButton(onClick = onDismiss) { Text("Cancel") }
             }
         }
