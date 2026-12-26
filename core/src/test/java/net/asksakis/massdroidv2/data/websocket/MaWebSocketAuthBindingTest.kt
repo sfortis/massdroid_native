@@ -111,6 +111,8 @@ class MaWebSocketAuthBindingTest {
 
         client.connect(home.url, "home token", ConnectOrigin.SAVED_CREDENTIALS)
         withTimeout(WAIT_MS) { client.connectionState.first { it is ConnectionState.Connected || it is ConnectionState.Error } }
+        // The watcher is another coroutine, so the report can arrive after the state.
+        withTimeoutOrNull(WAIT_MS) { while (rejected.isEmpty()) delay(POLL_MS) }
 
         assertThat(rejected.map { it.serverId to it.token }).containsExactly("home" to "home token")
         watcher.cancel()
