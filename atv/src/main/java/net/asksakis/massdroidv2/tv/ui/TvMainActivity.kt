@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -70,11 +71,13 @@ class TvMainActivity : ComponentActivity() {
         if (savedInstanceState == null) requestVoiceSearch(intent)
         setContent {
             MassDroidTvTheme {
-                TvRoot(
-                    miniPlayerShortcut = miniPlayerShortcut,
-                    voiceSearchShortcut = voiceSearchShortcut,
-                    voiceSearchOnLaunch = voiceSearchOnLaunch
-                )
+                CompositionLocalProvider(LocalPlayerKeyHandler provides ::handlePlayerKey) {
+                    TvRoot(
+                        miniPlayerShortcut = miniPlayerShortcut,
+                        voiceSearchShortcut = voiceSearchShortcut,
+                        voiceSearchOnLaunch = voiceSearchOnLaunch
+                    )
+                }
                 DevBuildBadge()
             }
         }
@@ -101,6 +104,16 @@ class TvMainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_VOICE_SEARCH, false)) voiceSearchOnLaunch.value = true
     }
 
+    // ComponentActivity.dispatchKeyEvent carries a library-group restriction, so lint reads an
+    // override calling super as reaching into AndroidX. Overriding it and delegating is exactly
+    // what the method is for.
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        handlePlayerKey(event) || super.dispatchKeyEvent(event)
+
+    /** The keys that act on the chosen player, from the activity's own window and from a [TvDialog]. */
+    private fun handlePlayerKey(event: KeyEvent): Boolean = handleMediaKey(event) || handleVolumeKey(event)
+
     /**
      * The remote's volume keys control the selected player when it is a Music Assistant player
      * elsewhere, the way the phone's rocker does (the same [VolumeKeyController], with its pacing,
@@ -108,18 +121,11 @@ class TvMainActivity : ComponentActivity() {
      * is the output, or nothing is selected, the keys go to the system as before: the TV's own
      * volume, or the receiver's over HDMI-CEC.
      */
-    // ComponentActivity.dispatchKeyEvent carries a library-group restriction, so lint reads an
-    // override calling super as reaching into AndroidX. Overriding it and delegating is exactly
-    // what the method is for.
-    @SuppressLint("RestrictedApi")
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    private fun handleVolumeKey(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
-        if (handleMediaKey(event)) return true
-        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
-            return super.dispatchKeyEvent(event)
-        }
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
         val target = volumeKeyTarget(playerRepository.selectedPlayer.value, sendspinClientId)
-        if (target !is VolumeKeyTarget.RemotePlayer) return super.dispatchKeyEvent(event)
+        if (target !is VolumeKeyTarget.RemotePlayer) return false
 
         val isDown = event.action == KeyEvent.ACTION_DOWN
         if (!isDown && event.action != KeyEvent.ACTION_UP) return true
