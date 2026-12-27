@@ -123,6 +123,14 @@ class DiscoverHomeRowsTest {
     }
 
     @Test
+    fun `one music type with a station beside it becomes a mixed row`() {
+        val all = listOf(item("album", "a1"), item("radio", "1"))
+        val items = RecommendationItems(albums = albums("a").take(1), all = all)
+        val sections = build(listOf(row("provider_row", "For you", items = items)))
+        assertThat(sections).containsExactly(DiscoverSection.BrowseSection("For you", all))
+    }
+
+    @Test
     fun `a row of one music type keeps its own section, from one item`() {
         val items = RecommendationItems(albums = albums("a").take(1), all = listOf(item("album", "a1")))
         val sections = build(listOf(row("random_albums", "Random albums", items = items)))
