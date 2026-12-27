@@ -51,13 +51,32 @@ class ArtistBioResolver @Inject constructor(
         cached(key)?.let { return it.ifEmpty { null } }
         return withContext(Dispatchers.IO) {
             // The id comes from Music Assistant and goes into a URL path; see validMbidOrNull.
-            val resolvedMbid = validMbidOrNull(mbid)
-                ?: genreResolver.findMbidForBio(artistName)
-                ?: run { store(key, "") ; return@withContext null }
-            val bio = describe(resolvedMbid).orEmpty()
-            store(key, bio)
-            bio.ifEmpty { null }
+            // A failed call stores nothing: a 503 cached as "no bio" would hide it for 14 days.
+            val resolvedMbid = validMbidOrNull(mbid) ?: when (val found = genreResolver.findMbidForBio(artistName)) {
+                is Lookup.Found -> found.value
+                Lookup.Unavailable -> return@withContext null
+                Lookup.Missing, Lookup.Ambiguous -> {
+                    store(key, "")
+                    return@withContext null
+                }
+            }
+            when (val described = describe(resolvedMbid)) {
+                is Described.Text -> described.text.also { store(key, it) }
+                is Described.Unsure -> described.text
+                Described.Nothing -> null.also { store(key, "") }
+                Described.Failed -> null
+            }
         }
+    }
+
+    /** What [describe] found: a text, an answer that there is none, or no answer at all. */
+    private sealed interface Described {
+        data class Text(val text: String) : Described
+
+        /** A text to show now but not to store, because a failed call may have hidden a better one. */
+        data class Unsure(val text: String) : Described
+        data object Nothing : Described
+        data object Failed : Described
     }
 
     private suspend fun cached(key: String): String? {
@@ -92,19 +111,38 @@ class ArtistBioResolver @Inject constructor(
      * One request serves both: the artist lookup carries the disambiguation and
      * the relations together.
      */
-    private suspend fun describe(mbid: String): String? {
-        val artist = mbGet("$MB_BASE/artist/$mbid?inc=url-rels&fmt=json")?.jsonObject ?: return null
-        val summary = wikipedia.summaryFor(artist["relations"]?.jsonArray, MIN_MEANINGFUL_BIO)
-        if (summary is WikipediaSummaries.Summary.Text) return summary.text
-        // No article. The disambiguation is not held to the prose threshold: it
-        // is meant to be short, and rejecting it for that would defeat the point.
-        return artist["disambiguation"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+    private suspend fun describe(mbid: String): Described {
+        val body = when (val fetched = mbFetch("$MB_BASE/artist/$mbid?inc=url-rels&fmt=json")) {
+            is WikipediaSummaries.Fetched.Body -> fetched.text
+            WikipediaSummaries.Fetched.Missing -> return Described.Nothing
+            is WikipediaSummaries.Fetched.Failed -> return Described.Failed
+        }
+        val artist = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return Described.Nothing
+        // The disambiguation is not held to the prose threshold: it is meant to be
+        // short, and rejecting it for that would defeat the point.
+        val disambiguation = artist["disambiguation"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+        return when (val summary = wikipedia.summaryFor(artist["relations"]?.jsonArray, MIN_MEANINGFUL_BIO)) {
+            is WikipediaSummaries.Summary.Text -> Described.Text(summary.text)
+            WikipediaSummaries.Summary.None -> disambiguation?.let { Described.Text(it) } ?: Described.Nothing
+            // Whether there is an article is not known: the disambiguation is shown but not
+            // stored, so the next open asks Wikipedia again.
+            WikipediaSummaries.Summary.Failed -> disambiguation?.let { Described.Unsure(it) } ?: Described.Failed
+        }
     }
 
-    /** MusicBrainz calls go through the shared 1 req/s gate; Wikipedia has none. */
-    private suspend fun mbGet(url: String) = run {
-        rateLimiter.acquire()
-        wikipedia.get(url)?.let { body -> runCatching { json.parseToJsonElement(body) }.getOrNull() }
+    /**
+     * A MusicBrainz GET through the shared 1 req/s gate; Wikipedia has none. A screen waits
+     * for the bio, so it asks with priority. A 503 holds every MusicBrainz caller off, as
+     * the other resolvers' do.
+     */
+    private suspend fun mbFetch(url: String): WikipediaSummaries.Fetched {
+        rateLimiter.acquire(priority = true)
+        val fetched = wikipedia.fetch(url)
+        when {
+            fetched is WikipediaSummaries.Fetched.Failed && fetched.rateLimited -> rateLimiter.backOff(fetched.retryAfterSeconds)
+            fetched is WikipediaSummaries.Fetched.Body -> rateLimiter.noteSuccess()
+        }
+        return fetched
     }
 
     private fun cacheKey(artistName: String, mbid: String?): String =

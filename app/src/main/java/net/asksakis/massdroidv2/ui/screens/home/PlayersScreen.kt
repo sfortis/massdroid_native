@@ -50,6 +50,8 @@ import net.asksakis.massdroidv2.ui.nfc.NfcWriteSheet
 import net.asksakis.massdroidv2.ui.nfc.speakerTagChoices
 import net.asksakis.massdroidv2.domain.model.Player
 import net.asksakis.massdroidv2.domain.model.PlayerType
+import net.asksakis.massdroidv2.domain.player.RowPlayPause
+import net.asksakis.massdroidv2.domain.player.rowPlayPause
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 
@@ -251,6 +253,7 @@ fun PlayersScreen(
                                     syncedToName = syncedToName[player.playerId],
                                     onClick = { viewModel.selectPlayer(player) },
                                     onIconLongPress = { iconPickerPlayerId = player.playerId },
+                                    onPlayPause = { viewModel.playPause(player) },
                                     onQueueMenuClick = { queueMenuPlayerId = player.playerId },
                                     onVolumeChange = { viewModel.setVolume(player.playerId, it) }
                                 )
@@ -275,6 +278,7 @@ fun PlayersScreen(
                                     members = groupMembers[group.playerId].orEmpty(),
                                     onClick = { viewModel.selectPlayer(group) },
                                     onIconLongPress = { iconPickerPlayerId = group.playerId },
+                                    onPlayPause = { viewModel.playPause(group) },
                                     onQueueMenuClick = { queueMenuPlayerId = group.playerId },
                                     onVolumeChange = { viewModel.setGroupVolume(group.playerId, it) },
                                     onMemberVolumeChange = { memberId, volume ->
@@ -542,6 +546,7 @@ private fun PlayerListItem(
     members: List<Player> = emptyList(),
     onClick: () -> Unit,
     onIconLongPress: () -> Unit,
+    onPlayPause: () -> Unit,
     onQueueMenuClick: () -> Unit,
     onVolumeChange: (Int) -> Unit,
     onMemberVolumeChange: (String, Int) -> Unit = { _, _ -> }
@@ -667,6 +672,19 @@ private fun PlayerListItem(
                     }
                 }
 
+                val playPause = rowPlayPause(player)
+                if (playPause != RowPlayPause.NONE) {
+                    val pauses = playPause == RowPlayPause.PAUSE
+                    MdIconButton(onClick = onPlayPause, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            if (pauses) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "${if (pauses) "Pause" else "Play"} ${player.displayName}",
+                            tint = accentColor,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
                 MdIconButton(onClick = onQueueMenuClick, modifier = Modifier.size(28.dp)) {
                     Icon(
                         Icons.Default.MoreVert,

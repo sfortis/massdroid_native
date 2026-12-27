@@ -3,9 +3,12 @@ package net.asksakis.massdroidv2.domain.info
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.withTimeoutOrNull
 import net.asksakis.massdroidv2.data.musicbrainz.AlbumInfoResolver
 import net.asksakis.massdroidv2.data.musicbrainz.ArtistBioResolver
 import net.asksakis.massdroidv2.domain.model.Track
@@ -69,13 +72,30 @@ class AboutTextResolver @Inject constructor(
      * only when the album or the artist changes, not for every track of the same album.
      * [AboutText.Loading] while the next one is looked up, so the text of the album before is
      * never shown under a new cover, and so a screen can keep its layout until the answer is in.
+     *
+     * A lookup that takes longer than [LAYOUT_GRACE_MS] gives [AboutText.Absent], so the
+     * screen closes the space under the cover instead of keeping it open and empty, and a
+     * text that arrives later still follows as [AboutText.Shown].
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun follow(tracks: Flow<Track?>): Flow<AboutText> = tracks
         .distinctUntilChanged(::sameAboutSubject)
         .transformLatest { track ->
             emit(AboutText.Loading)
-            emit(track?.let { forTrack(it) } ?: AboutText.Absent)
+            if (track == null) {
+                emit(AboutText.Absent)
+                return@transformLatest
+            }
+            coroutineScope {
+                val answer = async { forTrack(track) }
+                val inTime = withTimeoutOrNull(LAYOUT_GRACE_MS) { answer.await() ?: AboutText.Absent }
+                if (inTime != null) {
+                    emit(inTime)
+                } else {
+                    emit(AboutText.Absent)
+                    answer.await()?.let { emit(it) }
+                }
+            }
         }
 
     private fun String?.usable(): String? =
@@ -91,8 +111,17 @@ class AboutTextResolver @Inject constructor(
         null
     }
 
-    private companion object {
-        const val TAG = "AboutText"
+    internal companion object {
+        private const val TAG = "AboutText"
+
+        /**
+         * How long a screen keeps its layout for a lookup. A cold lookup that ends in the
+         * artist bio makes four MusicBrainz calls 1.5 s apart, so it needs about 6 s; a
+         * shorter grace closes the space and opens it again. The MusicBrainz steps also wait
+         * on the back-off after a 503, which kept a lookup waiting for minutes on 2026-12-19,
+         * with an empty space under the cover all that time.
+         */
+        const val LAYOUT_GRACE_MS = 8_000L
     }
 }
 

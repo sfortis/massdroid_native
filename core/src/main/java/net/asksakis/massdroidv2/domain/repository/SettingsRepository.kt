@@ -242,6 +242,9 @@ interface SettingsRepository : TrustedServerStore {
      */
     val outputFineTuneMs: Flow<Map<String, Int>>
 
+    /** True once the listener asked not to be offered a calibration again, on any output. */
+    val calibrationOffersDeclined: Flow<Boolean>
+
     suspend fun setServerUrl(url: String)
     suspend fun setAuthToken(token: String)
     suspend fun setSelectedPlayerId(playerId: String?)
@@ -346,6 +349,9 @@ interface SettingsRepository : TrustedServerStore {
     suspend fun setSendspinLastVolume(volume: Int)
     suspend fun setAcousticRouteCalibration(routeKey: String, calibration: AcousticRouteCalibration)
     suspend fun removeAcousticRouteCalibration(routeKey: String)
+
+    /** Stops the calibration offers for good; the player settings still start a calibration. */
+    suspend fun declineCalibrationOffers()
 
     /** Stores [routeKey]'s fine-tune, clamped to its range; 0 removes the entry. */
     suspend fun setOutputFineTuneMs(routeKey: String, ms: Int)

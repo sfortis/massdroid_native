@@ -93,6 +93,7 @@ private val KEY_LEGACY_ACOUSTIC_MIC_PATH_US = stringPreferencesKey("acoustic_mic
 private val KEY_LEGACY_ACOUSTIC_PHONE_BASELINE_US = stringPreferencesKey("acoustic_phone_baseline_us")
 private val KEY_ACOUSTIC_ROUTE_CALIBRATIONS = stringPreferencesKey("acoustic_route_calibrations")
 private val KEY_OUTPUT_FINE_TUNE_MS = stringPreferencesKey("output_fine_tune_ms")
+private val KEY_CALIBRATION_OFFERS_DECLINED = booleanPreferencesKey("calibration_offers_declined")
 private val KEY_LEGACY_SYNC_DELAY_RESET = booleanPreferencesKey("legacy_sync_delay_reset")
 
 internal val DEVICE_KEYS: List<Preferences.Key<*>> = listOf(
@@ -825,6 +826,14 @@ class SettingsRepositoryImpl @Inject constructor(
             current.remove(routeKey)
             prefs[KEY_ACOUSTIC_ROUTE_CALIBRATIONS] = encodeCalibrations(current)
         }
+    }
+
+    override val calibrationOffersDeclined: Flow<Boolean> = safeData.map { prefs ->
+        prefs[KEY_CALIBRATION_OFFERS_DECLINED] ?: false
+    }
+
+    override suspend fun declineCalibrationOffers() {
+        context.dataStore.edit { it[KEY_CALIBRATION_OFFERS_DECLINED] = true }
     }
 
     override val outputFineTuneMs: Flow<Map<String, Int>> = deviceData.map { prefs ->

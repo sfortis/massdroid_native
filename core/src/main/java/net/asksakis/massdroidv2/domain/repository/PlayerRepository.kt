@@ -36,6 +36,12 @@ data class PlayerSelectionLock(
 interface PlayerRepository {
     val players: StateFlow<List<Player>>
     val selectedPlayer: StateFlow<Player?>
+
+    /**
+     * The player the user chose that is offline or not listed yet, selected again when it is
+     * back. Null when none is awaited. [selectedPlayer] is null while a chosen player is offline.
+     */
+    val awaitedPlayerId: StateFlow<String?>
     val selectionLock: StateFlow<PlayerSelectionLock?>
     val queueState: StateFlow<QueueState?>
     val elapsedTime: StateFlow<Double>
@@ -181,7 +187,7 @@ interface PlayerRepository {
      */
     suspend fun pauseConfirmed(playerId: String, cause: PlaybackIntentCause = PlaybackIntentCause.LISTENER)
     suspend fun playPause(playerId: String)
-    fun notifyPlaybackIntent(willPlay: Boolean)
+    fun notifyPlaybackIntent(playerId: String, willPlay: Boolean)
 
     /**
      * Register the gate consulted before a play command is sent, or pass null to

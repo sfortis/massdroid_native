@@ -98,22 +98,39 @@ class ReleaseGroupMatchTest {
     @Test
     fun `the search answer is read into candidates`() {
         val body = """
-            {"release-groups":[{"id":"8f2c","score":99,"title":"Warpaint","primary-type":"Album",
+            {"release-groups":[{"id":"$WARPAINT","score":99,"title":"Warpaint","primary-type":"Album",
               "first-release-date":"2014-01-17",
               "artist-credit":[{"name":"Warpaint","artist":{"id":"a1","name":"Warpaint"}}]},
-             {"id":"no-date","score":"x","title":"Exquisite Corpse"}]}
+             {"id":"$NO_DATE","score":"x","title":"Exquisite Corpse"}]}
         """.trimIndent()
 
         val parsed = ReleaseGroupMatch.parse(Json { ignoreUnknownKeys = true }, body)
 
         assertThat(parsed).containsExactly(
-            ReleaseGroupCandidate("8f2c", "Warpaint", "album", listOf("Warpaint"), 2014, 99),
-            ReleaseGroupCandidate("no-date", "Exquisite Corpse", null, emptyList(), null, 0),
+            ReleaseGroupCandidate(WARPAINT, "Warpaint", "album", listOf("Warpaint"), 2014, 99),
+            ReleaseGroupCandidate(NO_DATE, "Exquisite Corpse", null, emptyList(), null, 0),
         ).inOrder()
+    }
+
+    @Test
+    fun `a candidate whose id is not an MBID is dropped before its id reaches a URL`() {
+        val body = """
+            {"release-groups":[{"id":"../release/x","score":99,"title":"Warpaint"},
+             {"id":"$WARPAINT","score":99,"title":"Warpaint"}]}
+        """.trimIndent()
+
+        val parsed = ReleaseGroupMatch.parse(Json { ignoreUnknownKeys = true }, body)
+
+        assertThat(parsed.map { it.id }).containsExactly(WARPAINT)
     }
 
     @Test
     fun `an answer that is not json gives no candidates`() {
         assertThat(ReleaseGroupMatch.parse(Json, "<html>busy</html>")).isEmpty()
+    }
+
+    private companion object {
+        const val WARPAINT = "8f2c3a1e-6b0d-4c2a-9f1e-2d7b5a9c4e10"
+        const val NO_DATE = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
     }
 }

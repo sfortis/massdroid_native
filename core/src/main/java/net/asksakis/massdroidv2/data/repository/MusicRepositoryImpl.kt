@@ -848,14 +848,11 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     /**
-     * Tell the local playback that the selected player is about to play, which lets the
-     * phone's own Sendspin output take audio focus and resume. The intent names no player,
-     * so it is sent only when [queueId] is the selected player's: a play sent to another
-     * player from the action sheet must not wake the phone's output.
+     * Tell the local playback that the player of [queueId] is about to play. When that is
+     * this device's own player, its Sendspin output takes audio focus and resumes.
      */
     private fun notifyPlaybackFor(queueId: String) {
-        val players = playerRepository.get()
-        if (players.selectedPlayer.value?.playerId == queueId) players.notifyPlaybackIntent(true)
+        playerRepository.get().notifyPlaybackIntent(queueId, willPlay = true)
     }
 
     /** The server-wide queue settings, or null when they cannot be read. */
@@ -1284,22 +1281,23 @@ class MusicRepositoryImpl @Inject constructor(
                 .firstOrNull { it.size >= 2 && it[0] == MUSICBRAINZ_ARTIST_ID }
                 ?.get(1)
                 ?.takeIf { it.isNotBlank() },
-            providerUris = artistProviderUris()
+            providerUris = providerUris("artist")
         )
     }
 
     /**
-     * The uris of this artist under each provider that carries them.
+     * The uris of this item under each provider that carries it.
      *
      * A library artist's own uri says nothing about how it will arrive from a
-     * queue event, where the provider's uri is what turns up. `provider_mappings`
-     * is the server's own statement that these are the same artist, so it beats
-     * matching on the name, which is not unique.
+     * queue event, where the provider's uri is what turns up, and a library album
+     * turns up again under its provider uri in that provider's discography.
+     * `provider_mappings` is the server's own statement that these are the same
+     * item, so it beats matching on the name, which is not unique.
      */
-    private fun ServerMediaItem.artistProviderUris(): List<String> =
+    private fun ServerMediaItem.providerUris(mediaType: String): List<String> =
         providerMappings
             .filter { it.providerInstance.isNotBlank() && it.itemId.isNotBlank() }
-            .map { "${it.providerInstance}://artist/${it.itemId}" }
+            .map { "${it.providerInstance}://$mediaType/${it.itemId}" }
             .filter { it != uri }
             .distinct()
 
@@ -1320,7 +1318,8 @@ class MusicRepositoryImpl @Inject constructor(
             label = metadata?.label,
             artists = artists?.mapNotNull { it.toArtist() } ?: emptyList(),
             albumType = albumType,
-            providerDomains = extractProviderDomains()
+            providerDomains = extractProviderDomains(),
+            providerUris = providerUris("album")
         )
     }
 

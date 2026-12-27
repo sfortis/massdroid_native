@@ -190,7 +190,7 @@ class MusicBrainzGenreResolverTest {
     fun `an ambiguous name is not found rather than misidentified`() = runBlocking {
         coEvery { dao.getMusicBrainzTags(any()) } returns null
         val urls = mutableListOf<String>()
-        val search = """{"artists":[{"id":"a","name":"AES Dana","score":100},{"id":"b","name":"Aes Dana","score":95}]}"""
+        val search = """{"artists":[{"id":"aaaaaaaa-0000-0000-0000-000000000001","name":"AES Dana","score":100},{"id":"bbbbbbbb-0000-0000-0000-000000000002","name":"Aes Dana","score":95}]}"""
         val resolver = resolverRecording(urls, search, """{"genres":[{"name":"black metal","count":4}]}""")
 
         val answer = resolver.resolveDetailed("Aes Dana")
@@ -203,7 +203,7 @@ class MusicBrainzGenreResolverTest {
     @Test
     fun `an ambiguous name is cached as such, so the enricher does not ask again`() = runBlocking {
         coEvery { dao.getMusicBrainzTags(any()) } returns null
-        val search = """{"artists":[{"id":"a","name":"AES Dana","score":100},{"id":"b","name":"Aes Dana","score":95}]}"""
+        val search = """{"artists":[{"id":"aaaaaaaa-0000-0000-0000-000000000001","name":"AES Dana","score":100},{"id":"bbbbbbbb-0000-0000-0000-000000000002","name":"Aes Dana","score":95}]}"""
         resolverRecording(mutableListOf(), search, "{}").resolveDetailed("Aes Dana")
 
         coVerify {
@@ -273,12 +273,12 @@ class MusicBrainzGenreResolverTest {
         coEvery { dao.getMusicBrainzTags(any()) } returns null
         val urls = mutableListOf<String>()
         val recordings = """{"recordings":[
-            {"score":100,"artist-credit":[{"artist":{"id":"one","name":"Wild"}}]},
-            {"score":95,"artist-credit":[{"artist":{"id":"two","name":"Wild"}}]}]}"""
+            {"score":100,"artist-credit":[{"artist":{"id":"00000000-0000-0000-0000-000000000001","name":"Wild"}}]},
+            {"score":95,"artist-credit":[{"artist":{"id":"00000000-0000-0000-0000-000000000002","name":"Wild"}}]}]}"""
         val answer = resolverWith(urls) { url ->
             when {
                 "/recording" in url -> 200 to recordings
-                else -> 200 to """{"artists":[{"id":"one","name":"Wild","score":100},{"id":"two","name":"Wild","score":98}]}"""
+                else -> 200 to """{"artists":[{"id":"00000000-0000-0000-0000-000000000001","name":"Wild","score":100},{"id":"00000000-0000-0000-0000-000000000002","name":"Wild","score":98}]}"""
             }
         }.resolveDetailed("Wild", trackHint = "Love")
         assertThat(answer.outcome).isEqualTo(GenreOutcome.NOT_FOUND)
@@ -292,14 +292,14 @@ class MusicBrainzGenreResolverTest {
     @Test
     fun `a namesake's recording below the third result still makes the title shared`() = runBlocking {
         coEvery { dao.getMusicBrainzTags(any()) } returns null
-        val credits = listOf("la-band", "la-band", "la-band", "uk-trio").map { id ->
+        val credits = listOf("1a1a1a1a-0000-0000-0000-000000000001", "1a1a1a1a-0000-0000-0000-000000000001", "1a1a1a1a-0000-0000-0000-000000000001", "2b2b2b2b-0000-0000-0000-000000000002").map { id ->
             """{"score":100,"artist-credit":[{"artist":{"id":"$id","name":"Neve"}}]}"""
         }
         val answer = resolverWith(mutableListOf()) { url ->
             val limit = Regex("[?&]limit=(\\d+)").find(url)?.groupValues?.get(1)?.toInt() ?: credits.size
             when {
                 "/recording" in url -> 200 to """{"recordings":[${credits.take(limit).joinToString(",")}]}"""
-                else -> 200 to """{"artists":[{"id":"la-band","name":"Neve","score":100},{"id":"uk-trio","name":"Neve","score":98}]}"""
+                else -> 200 to """{"artists":[{"id":"1a1a1a1a-0000-0000-0000-000000000001","name":"Neve","score":100},{"id":"2b2b2b2b-0000-0000-0000-000000000002","name":"Neve","score":98}]}"""
             }
         }.identifyByRecording("Neve", "It's Over Now")
         assertThat(answer).isEqualTo(Lookup.Missing)
@@ -345,10 +345,10 @@ class MusicBrainzGenreResolverTest {
         coEvery { dao.getMusicBrainzTags(any()) } returns null
         val genres = """{"genres":[{"name":"ambient","count":1}]}"""
         val byMbid = resolverWith(mutableListOf()) { 200 to genres }.recheck("k", "Aes Dana", mbid = "ed5cd4a2-0eb1-4e3b-a9b5-73547a6447da", trackHint = null)
-        val recording = """{"recordings":[{"score":100,"artist-credit":[{"artist":{"id":"r","name":"AES Dana"}}]}]}"""
+        val recording = """{"recordings":[{"score":100,"artist-credit":[{"artist":{"id":"3c3c3c3c-0000-0000-0000-000000000003","name":"AES Dana"}}]}]}"""
         val byRecording = resolverWith(mutableListOf()) { url -> 200 to (if ("inc=genres" in url) genres else recording) }
             .recheck("k", "Aes Dana", mbid = null, trackHint = "Snöflinga")
-        val name = """{"artists":[{"id":"n","name":"AES Dana","score":100}]}"""
+        val name = """{"artists":[{"id":"4d4d4d4d-0000-0000-0000-000000000004","name":"AES Dana","score":100}]}"""
         val byName = resolverWith(mutableListOf()) { url -> 200 to (if ("inc=genres" in url) genres else name) }
             .recheck("k", "Aes Dana", mbid = null, trackHint = null)
 
@@ -407,5 +407,29 @@ class MusicBrainzGenreResolverTest {
         assertThat(validMbidOrNull("49a5f5b9-44f3-4db2-a9a8-db8773de4edc?inc=x")).isNull()
         assertThat(validMbidOrNull("")).isNull()
         assertThat(validMbidOrNull(null)).isNull()
+    }
+
+    @Test
+    fun `an artist id from a search that is not a MusicBrainz id is not put into a URL`() = runBlocking<Unit> {
+        coEvery { dao.getMusicBrainzTags(any()) } returns null
+        val urls = mutableListOf<String>()
+        val client = mockk<OkHttpClient>()
+        every { client.newCall(any()) } answers {
+            val request = firstArg<Request>()
+            urls += request.url.toString()
+            mockk<Call> {
+                every { execute() } returns Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""{"artists":[{"id":"../recording/x","name":"Wild","score":100}]}""".toResponseBody())
+                    .build()
+            }
+        }
+        val resolver = MusicBrainzGenreResolver(dao, client, Json { ignoreUnknownKeys = true }, rateLimiter)
+
+        assertThat(resolver.findMbidForBio("Wild")).isEqualTo(Lookup.Missing)
+        assertThat(urls.single()).contains("/artist?")
     }
 }

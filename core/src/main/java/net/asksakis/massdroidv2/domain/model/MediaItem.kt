@@ -116,7 +116,13 @@ data class Album(
     val label: String? = null,
     val artists: List<Artist> = emptyList(),
     val albumType: String? = null,
-    val providerDomains: List<String> = emptyList()
+    val providerDomains: List<String> = emptyList(),
+    /**
+     * Every other uri Music Assistant knows this album by, one per provider mapping, as for
+     * [Artist.providerUris]. A library album added from Deezer is `library://album/159` here
+     * and `deezer--GWnPbDSt://album/12972646` in that artist's Deezer discography.
+     */
+    val providerUris: List<String> = emptyList()
 )
 
 @Serializable

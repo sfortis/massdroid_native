@@ -88,6 +88,17 @@ fun TvRoot(
     val sessionEstablished by viewModel.sessionEstablished.collectAsStateWithLifecycle()
     val connected = connection is ConnectionState.Connected
 
+    val toastContext = LocalContext.current
+    LaunchedEffect(viewModel) {
+        // A new message replaces the one on screen. Android queues toasts otherwise, so repeated
+        // presses kept the same text up long after the last one.
+        var shown: Toast? = null
+        viewModel.playbackMessages.collect { message ->
+            shown?.cancel()
+            shown = Toast.makeText(toastContext, message, Toast.LENGTH_LONG).also { it.show() }
+        }
+    }
+
     when {
         // Change server stays over a connection, because a failed sign-in connects to the
         // previous server again while the screen shows why.

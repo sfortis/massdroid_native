@@ -34,8 +34,9 @@ enum class PlaybackIntentCause {
     REPEAT
 }
 
-/** A playback command as it was issued, before the server has answered. */
+/** A playback command for [playerId] as it was issued, before the server has answered. */
 data class PlaybackIntent(
+    val playerId: String,
     val willPlay: Boolean,
     val cause: PlaybackIntentCause = PlaybackIntentCause.LISTENER
 )

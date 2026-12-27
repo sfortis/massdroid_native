@@ -180,6 +180,7 @@ class SendspinCoordinator(
             // Car build registers as a distinct MA player name so it is obvious which
             // entry is the head unit (the phone/TV also register as "MassDroid").
             clientName = if (isAutomotive) "$clientName AAOS" else clientName,
+            isAutomotive = isAutomotive,
             onMetadataChanged = { onMetadata(it) },
             onStateChanged = { _, _, playing ->
                 onConnectionStateChanged()

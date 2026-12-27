@@ -1,0 +1,2 @@
+Every player in the list has its own play/pause button, and offline players are no longer offered for playback.
+Artist pages show the albums in your library first.
