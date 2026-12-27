@@ -2,6 +2,7 @@ package net.asksakis.massdroidv2.domain.recommendation
 
 import com.google.common.truth.Truth.assertThat
 import net.asksakis.massdroidv2.domain.model.Album
+import net.asksakis.massdroidv2.domain.model.Playlist
 import net.asksakis.massdroidv2.domain.model.RecommendationFolder
 import net.asksakis.massdroidv2.domain.model.RecommendationItems
 import net.asksakis.massdroidv2.domain.model.Track
@@ -89,6 +90,23 @@ class DiscoverHomeRowsTest {
         )
         assertThat(titles(sections)).doesNotContain("Recently favorited tracks")
         assertThat(titles(sections)).doesNotContain("In progress")
+    }
+
+    @Test
+    fun `the server's smart playlists row is not drawn beside the app's own`() {
+        val smart = listOf(Playlist(itemId = "p1", provider = "library", name = "Mine", uri = "library://playlist/p1"))
+        val sections = builder.buildSections(
+            serverFolders = emptyList(),
+            suggestedArtists = emptyList(),
+            suggestedAlbums = emptyList(),
+            genreItems = emptyList(),
+            bllGenreScores = emptyList(),
+            smartPlaylists = smart,
+            homeRows = listOf(
+                row("smart_playlists", "Smart Playlists", "smart_playlist", RecommendationItems(playlists = smart))
+            )
+        )
+        assertThat(titles(sections)).containsExactly("Smart Playlists")
     }
 
     @Test

@@ -40,8 +40,11 @@ sealed class DiscoverSection {
 private const val MIN_SECTION_ITEMS = 3
 private val IGNORED_FOLDERS = setOf("in_progress", "favorite_radio", "favorite_playlists")
 
-/** Rows the app draws as its own live sections, so a home row with the same content is skipped. */
-private val APP_DRAWN_ROWS = setOf("recent_favorite_tracks", "recent_favorite_albums")
+/**
+ * Rows the app draws as its own live sections, so a home row with the same content is skipped
+ * and the home rows settings offer no switch for it.
+ */
+val APP_DRAWN_ROWS = setOf("recent_favorite_tracks", "recent_favorite_albums", "smart_playlists")
 
 /** The types with a section of their own; a home row with any other type is a [DiscoverSection.BrowseSection]. */
 private val OWN_SECTION_TYPES = setOf(MediaType.ARTIST, MediaType.ALBUM, MediaType.TRACK, MediaType.PLAYLIST)
@@ -113,8 +116,8 @@ class DiscoverSectionBuilder @Inject constructor() {
             }
         }
 
-        // 7. The MA user's own home rows, in their order. Recently favorited tracks is the
-        // live section above, so its row is not drawn twice.
+        // 7. The MA user's own home rows, in their order. The rows that are already live
+        // sections above are not drawn twice.
         val homeRowIds = homeRows.map { it.itemId }.toSet()
         val usedTitles = sections.map { it.title }.toMutableSet()
         homeRows.filterNot { it.itemId in APP_DRAWN_ROWS }.forEach { folder ->

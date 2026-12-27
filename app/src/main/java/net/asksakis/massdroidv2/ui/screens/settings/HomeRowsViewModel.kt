@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.domain.discover.DiscoverFeedStore
 import net.asksakis.massdroidv2.domain.discover.HomeRowLayout
 import net.asksakis.massdroidv2.domain.model.RecommendationFolder
+import net.asksakis.massdroidv2.domain.recommendation.APP_DRAWN_ROWS
 import net.asksakis.massdroidv2.domain.repository.HomeRowSettingsRepository
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import javax.inject.Inject
@@ -148,7 +149,5 @@ class HomeRowsViewModel @Inject constructor(
     private companion object {
         const val TAG = "HomeRowsVM"
         const val LIBRARY_ROWS_PROVIDER = "recommendations"
-        /** Drawn by the app as its own live sections, so a switch for them would change nothing. */
-        val APP_DRAWN_ROWS = setOf("recent_favorite_tracks", "recent_favorite_albums")
     }
 }
