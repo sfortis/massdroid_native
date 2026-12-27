@@ -16,12 +16,18 @@ data class RecommendationFolder(
     val enabledByDefault: Boolean = true
 )
 
+/**
+ * The items of one row: the four music types as their own models, and [all] with every item the
+ * app can show, stations, audiobooks, podcasts and genres included, in the server's order.
+ */
 @Serializable
 data class RecommendationItems(
     val artists: List<Artist> = emptyList(),
     val albums: List<Album> = emptyList(),
     val tracks: List<Track> = emptyList(),
-    val playlists: List<Playlist> = emptyList()
+    val playlists: List<Playlist> = emptyList(),
+    val all: List<BrowseItem> = emptyList()
 ) {
-    val totalCount: Int get() = artists.size + albums.size + tracks.size + playlists.size
+    val isEmpty: Boolean
+        get() = all.isEmpty() && artists.isEmpty() && albums.isEmpty() && tracks.isEmpty() && playlists.isEmpty()
 }

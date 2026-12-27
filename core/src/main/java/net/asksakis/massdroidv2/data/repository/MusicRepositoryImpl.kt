@@ -1003,7 +1003,9 @@ class MusicRepositoryImpl @Inject constructor(
         imageUrl = imageResolver.resolveItem(this),
         isFolder = mediaType == "folder",
         mediaType = mediaType,
-        isPlayable = ! (mediaType == "folder") && isPlayable == true
+        isPlayable = ! (mediaType == "folder") && isPlayable == true,
+        favorite = favorite,
+        isDynamic = isDynamic == true
     )
 
     override suspend fun clearQueue(queueId: String) {
@@ -1183,8 +1185,15 @@ class MusicRepositoryImpl @Inject constructor(
         return array.mapNotNull { element -> parseRecommendationFolder(element) }
     }
 
-    override suspend fun getRecommendationItems(folder: RecommendationFolder): RecommendationItems =
-        toRecommendationItems(fetchRecommendationItems(folder.provider, folder.itemId))
+    override suspend fun getRecommendationItems(folder: RecommendationFolder): RecommendationItems {
+        val received = fetchRecommendationItems(folder.provider, folder.itemId)
+        return toRecommendationItems(received).also { items ->
+            if (items.isEmpty) {
+                val types = received.groupingBy { it.mediaType }.eachCount()
+                Log.i(TAG, "Home row ${folder.itemId} (${folder.provider}) has nothing to show, received $types")
+            }
+        }
+    }
 
     private fun parseRecommendationFolder(element: JsonElement): RecommendationFolder? = try {
         val obj = element.jsonObject
@@ -1215,7 +1224,12 @@ class MusicRepositoryImpl @Inject constructor(
             artists = serverItems.filter { it.mediaType == "artist" }.mapNotNull { it.toArtist() },
             albums = serverItems.filter { it.mediaType == "album" }.mapNotNull { it.toAlbum() },
             tracks = serverItems.filter { it.mediaType == "track" }.mapNotNull { it.toTrack() },
-            playlists = serverItems.filter { it.mediaType == "playlist" }.mapNotNull { it.toPlaylist() }
+            playlists = serverItems.filter { it.mediaType == "playlist" }.mapNotNull { it.toPlaylist() },
+            // Browse folders and types this app does not know are left out. A server that does
+            // not send is_playable has no way to say an item cannot play, so only false counts.
+            all = serverItems
+                .filter { it.uri.isNotBlank() && it.isPlayable != false && MediaType.fromApi(it.mediaType) != null }
+                .map { it.toBrowseItem() }
         )
     }
 

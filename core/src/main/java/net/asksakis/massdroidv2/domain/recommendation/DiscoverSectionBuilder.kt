@@ -3,9 +3,12 @@ package net.asksakis.massdroidv2.domain.recommendation
 import androidx.annotation.VisibleForTesting
 import net.asksakis.massdroidv2.domain.model.Album
 import net.asksakis.massdroidv2.domain.model.Artist
+import net.asksakis.massdroidv2.domain.model.BrowseItem
 import net.asksakis.massdroidv2.domain.model.GenreItem
+import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.Playlist
 import net.asksakis.massdroidv2.domain.model.RecommendationFolder
+import net.asksakis.massdroidv2.domain.model.RecommendationItems
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.repository.GenreScore
 import kotlinx.serialization.Serializable
@@ -16,16 +19,22 @@ import javax.inject.Singleton
 // (closed-polymorphism sealed hierarchy; kotlinx tags each subclass automatically).
 @Serializable
 sealed class DiscoverSection {
+    abstract val title: String
+
     @Serializable
-    data class ArtistSection(val title: String, val artists: List<Artist>) : DiscoverSection()
+    data class ArtistSection(override val title: String, val artists: List<Artist>) : DiscoverSection()
     @Serializable
-    data class AlbumSection(val title: String, val albums: List<Album>) : DiscoverSection()
+    data class AlbumSection(override val title: String, val albums: List<Album>) : DiscoverSection()
     @Serializable
-    data class PlaylistSection(val title: String, val playlists: List<Playlist>) : DiscoverSection()
+    data class PlaylistSection(override val title: String, val playlists: List<Playlist>) : DiscoverSection()
     @Serializable
-    data class TrackSection(val title: String, val tracks: List<Track>) : DiscoverSection()
+    data class TrackSection(override val title: String, val tracks: List<Track>) : DiscoverSection()
     @Serializable
-    data class GenreRadioSection(val title: String, val genres: List<GenreItem>) : DiscoverSection()
+    data class GenreRadioSection(override val title: String, val genres: List<GenreItem>) : DiscoverSection()
+
+    /** A home row with radio stations, audiobooks, podcasts or genres, or with several types. */
+    @Serializable
+    data class BrowseSection(override val title: String, val items: List<BrowseItem>) : DiscoverSection()
 }
 
 private const val MIN_SECTION_ITEMS = 3
@@ -33,6 +42,9 @@ private val IGNORED_FOLDERS = setOf("in_progress", "favorite_radio", "favorite_p
 
 /** Rows the app draws as its own live sections, so a home row with the same content is skipped. */
 private val APP_DRAWN_ROWS = setOf("recent_favorite_tracks", "recent_favorite_albums")
+
+/** The types with a section of their own; a home row with any other type is a [DiscoverSection.BrowseSection]. */
+private val OWN_SECTION_TYPES = setOf(MediaType.ARTIST, MediaType.ALBUM, MediaType.TRACK, MediaType.PLAYLIST)
 
 /**
  * Providers of Music Assistant's own folders (recently favorited, random albums and artists).
@@ -104,10 +116,10 @@ class DiscoverSectionBuilder @Inject constructor() {
         // 7. The MA user's own home rows, in their order. Recently favorited tracks is the
         // live section above, so its row is not drawn twice.
         val homeRowIds = homeRows.map { it.itemId }.toSet()
-        val usedTitles = sections.map(::sectionTitleOf).toMutableSet()
+        val usedTitles = sections.map { it.title }.toMutableSet()
         homeRows.filterNot { it.itemId in APP_DRAWN_ROWS }.forEach { folder ->
             val title = uniqueTitle(folder, usedTitles)
-            folderToSection(folder, titleOverride = title)?.let {
+            homeRowSection(title, folder.items)?.let {
                 sections.add(it)
                 usedTitles += title
             }
@@ -144,12 +156,24 @@ class DiscoverSectionBuilder @Inject constructor() {
         return generateSequence(2) { it + 1 }.map { "$withSource $it" }.first { it !in used }
     }
 
-    private fun sectionTitleOf(section: DiscoverSection): String = when (section) {
-        is DiscoverSection.ArtistSection -> section.title
-        is DiscoverSection.AlbumSection -> section.title
-        is DiscoverSection.PlaylistSection -> section.title
-        is DiscoverSection.TrackSection -> section.title
-        is DiscoverSection.GenreRadioSection -> section.title
+    /**
+     * The section of a row the MA user switched on. One item is enough, because the user asked
+     * for the row. A row of artists, albums, tracks or playlists alone keeps its own section, and
+     * every other row keeps all its items in the server's order.
+     */
+    private fun homeRowSection(title: String, items: RecommendationItems): DiscoverSection? {
+        val ofOneType = listOfNotNull(
+            items.artists.takeIf { it.isNotEmpty() }?.let { DiscoverSection.ArtistSection(title, it) },
+            items.albums.takeIf { it.isNotEmpty() }?.let { DiscoverSection.AlbumSection(title, it) },
+            items.tracks.takeIf { it.isNotEmpty() }?.let { DiscoverSection.TrackSection(title, it) },
+            items.playlists.takeIf { it.isNotEmpty() }?.let { DiscoverSection.PlaylistSection(title, it) }
+        )
+        val hasOtherTypes = items.all.any { MediaType.fromApi(it.mediaType) !in OWN_SECTION_TYPES }
+        return when {
+            ofOneType.size == 1 && !hasOtherTypes -> ofOneType.single()
+            items.all.isNotEmpty() -> DiscoverSection.BrowseSection(title, items.all)
+            else -> null
+        }
     }
 
     @VisibleForTesting
