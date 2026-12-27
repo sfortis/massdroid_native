@@ -63,6 +63,7 @@ import androidx.navigation.navArgument
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
 
 /** Routes that show the mini player bar (browsing surfaces; never under the full player). */
@@ -82,7 +83,8 @@ private val MINI_PLAYER_PAGES = listOf("artist/", "album/")
 @Composable
 fun TvRoot(
     miniPlayerShortcut: kotlinx.coroutines.flow.SharedFlow<Unit>? = null,
-    voiceSearchShortcut: MutableSharedFlow<Unit>? = null,
+    voiceSearchShortcut: kotlinx.coroutines.flow.SharedFlow<Unit>? = null,
+    voiceSearchOnLaunch: MutableStateFlow<Boolean>? = null,
     viewModel: TvRootViewModel = hiltViewModel()
 ) {
     val connection by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -148,19 +150,21 @@ fun TvRoot(
             // request is a flag the screen clears, because the screen is not composed yet when
             // the key arrives from elsewhere, so a flow emitted now would be missed.
             var voiceRequested by remember { mutableStateOf(false) }
+            val openVoiceSearch: () -> Unit = {
+                voiceRequested = true
+                // Back to the search the listener came from, so the key pressed on an
+                // artist opened from Search does not stack a second one. The pop answers
+                // false both for "not in the stack" and for "already on top".
+                val onSearch = nav.currentDestination?.route == "search"
+                if (!onSearch && !nav.popBackStack("search", inclusive = false)) nav.navigate("search")
+            }
             if (voiceSearchShortcut != null) {
-                LaunchedEffect(voiceSearchShortcut) {
-                    voiceSearchShortcut.collect {
-                        // Acted on: a replayed launch request must not fire again on the next
-                        // collector, after a configuration change for one.
-                        voiceSearchShortcut.resetReplayCache()
-                        voiceRequested = true
-                        // Back to the search the listener came from, so the key pressed on an
-                        // artist opened from Search does not stack a second one. The pop answers
-                        // false both for "not in the stack" and for "already on top".
-                        val onSearch = nav.currentDestination?.route == "search"
-                        if (!onSearch && !nav.popBackStack("search", inclusive = false)) nav.navigate("search")
-                    }
+                LaunchedEffect(voiceSearchShortcut) { voiceSearchShortcut.collect { openVoiceSearch() } }
+            }
+            if (voiceSearchOnLaunch != null) {
+                LaunchedEffect(voiceSearchOnLaunch) {
+                    // Taken once, so a recreated screen does not act on the same request again.
+                    voiceSearchOnLaunch.collect { if (it && voiceSearchOnLaunch.compareAndSet(true, false)) openVoiceSearch() }
                 }
             }
             // The bar is drawn over the screens instead of below them, so opening the full
@@ -314,6 +318,10 @@ fun TvRoot(
             // instead of leaving the app. Composed before the onboarding, whose own BACK
             // (one step back inside it) takes precedence while it has a step to go back to.
             BackHandler(enabled = hasSavedServer && changeServer) { viewModel.closeChangeServer() }
+            if (voiceSearchOnLaunch != null) {
+                // There is no Search before the sign-in, and it must not open listening after it.
+                LaunchedEffect(voiceSearchOnLaunch) { voiceSearchOnLaunch.collect { voiceSearchOnLaunch.value = false } }
+            }
             TvOnboardingScreen(onSignedIn = viewModel::closeChangeServer)
         }
     }
