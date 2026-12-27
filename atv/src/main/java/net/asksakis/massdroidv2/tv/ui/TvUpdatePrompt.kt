@@ -20,7 +20,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Button
@@ -78,7 +77,7 @@ private fun UpdateDialog(
             .take(UPDATE_NOTES_MAX_ENTRIES)
     }
     val running = download is TvUpdateDownload.Running
-    Dialog(onDismissRequest = onLater) {
+    TvDialog(onDismissRequest = onLater) {
         Surface(shape = RoundedCornerShape(16.dp)) {
             Column(modifier = Modifier.padding(24.dp).width(UPDATE_DIALOG_WIDTH)) {
                 Text("Update available", style = MaterialTheme.typography.titleLarge)

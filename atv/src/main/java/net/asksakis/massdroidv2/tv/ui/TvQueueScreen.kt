@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
@@ -86,10 +85,10 @@ fun TvQueueScreen(viewModel: TvQueueViewModel = hiltViewModel()) {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         itemsIndexed(chapters, key = { idx, ch -> "${ch.position}:${ch.start}:$idx" }) { idx, ch ->
-                            ChapterRow(
-                                index = idx,
-                                name = ch.displayName(idx),
-                                startSec = ch.start,
+                            TvNumberedRow(
+                                number = "${idx + 1}",
+                                title = ch.displayName(idx),
+                                time = formatTime(ch.start),
                                 isCurrent = idx == currentChapter,
                                 modifier = if (idx == focusIndex) Modifier.focusRequester(rowFocus) else Modifier,
                                 onClick = { viewModel.seekToChapter(ch) }
@@ -130,55 +129,6 @@ fun TvQueueScreen(viewModel: TvQueueViewModel = hiltViewModel()) {
             }
         }
     }
-}
-
-@Composable
-private fun ChapterRow(
-    index: Int,
-    name: String,
-    startSec: Double,
-    isCurrent: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(onClick = onClick, modifier = modifier.fillMaxWidth().pointerClick(onClick = onClick)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text(
-                "${index + 1}",
-                style = MaterialTheme.typography.titleMedium,
-                color = LocalContentColor.current.copy(alpha = 0.7f),
-                modifier = Modifier.width(36.dp)
-            )
-            Text(
-                name,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                formatChapterTime(startSec),
-                style = MaterialTheme.typography.bodyMedium,
-                color = LocalContentColor.current.copy(alpha = 0.7f)
-            )
-            if (isCurrent) {
-                Icon(Icons.Filled.GraphicEq, contentDescription = "Playing")
-            }
-        }
-    }
-}
-
-private fun formatChapterTime(seconds: Double): String {
-    val t = seconds.toInt().coerceAtLeast(0)
-    val h = t / 3600
-    val m = (t % 3600) / 60
-    val s = t % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
 @Composable
