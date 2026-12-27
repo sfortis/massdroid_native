@@ -177,7 +177,7 @@ class DiscoverContentLoader(
     ): List<RecommendationFolder> = coroutineScope {
         rows.map { row ->
             async {
-                if (row.items.totalCount > 0 || !wanted(row)) row
+                if (!row.items.isEmpty || !wanted(row)) row
                 else row.copy(items = musicRepository.getRecommendationItems(row))
             }
         }.awaitAll()

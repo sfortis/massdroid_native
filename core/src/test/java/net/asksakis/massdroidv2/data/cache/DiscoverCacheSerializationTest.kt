@@ -8,6 +8,12 @@ import net.asksakis.massdroidv2.domain.model.GenreItem
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
 import org.junit.Test
+import net.asksakis.massdroidv2.domain.model.BrowseItem
+import android.content.Context
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.test.runTest
+import java.nio.file.Files
 
 /**
  * Locks the DiscoverCache serialization contract. The cache now persists the
@@ -38,7 +44,11 @@ class DiscoverCacheSerializationTest {
                 DiscoverSection.ArtistSection("Artists You Might Like", listOf(artist("1"), artist("2"))),
                 DiscoverSection.AlbumSection("Recent Favorite Albums", listOf(album("10", "http://img/10"))),
                 DiscoverSection.TrackSection("Recent Favorite Tracks", listOf(track("20"))),
-                DiscoverSection.GenreRadioSection("Genre Radio", listOf(GenreItem("rock", 42, null)))
+                DiscoverSection.GenreRadioSection("Genre Radio", listOf(GenreItem("rock", 42, null))),
+                DiscoverSection.BrowseSection(
+                    "In progress",
+                    listOf(BrowseItem("5", "library", "Book", "library://audiobook/5", mediaType = "audiobook"))
+                )
             ),
             topArtists = listOf(artist("1")),
             lastRefreshed = 123L
@@ -50,7 +60,7 @@ class DiscoverCacheSerializationTest {
         )
 
         assertThat(decoded).isEqualTo(data)
-        assertThat(decoded.sections).hasSize(4)
+        assertThat(decoded.sections).hasSize(5)
         assertThat(decoded.sections[0]).isInstanceOf(DiscoverSection.ArtistSection::class.java)
         assertThat(decoded.sections[3]).isInstanceOf(DiscoverSection.GenreRadioSection::class.java)
     }
@@ -72,5 +82,19 @@ class DiscoverCacheSerializationTest {
             section is DiscoverSection.AlbumSection && section.albums.any { it.imageUrl == null }
         }
         assertThat(hasMissingImages).isTrue()
+    }
+
+    @Test
+    fun `a section type this version does not know empties the cache instead of crashing`() = runTest {
+        val dir = Files.createTempDirectory("discover").toFile()
+        val context = mockk<Context> { every { filesDir } returns dir }
+        val cache = DiscoverCache(context, json)
+        cache.save(DiscoverCache.CacheData(sections = listOf(DiscoverSection.TrackSection("T", listOf(track("1"))))))
+        assertThat(cache.load()?.sections).hasSize(1)
+
+        val file = dir.listFiles()!!.single()
+        file.writeText(file.readText().replace("DiscoverSection.TrackSection", "DiscoverSection.FutureSection"))
+        assertThat(cache.load()).isNull()
+        dir.deleteRecursively()
     }
 }

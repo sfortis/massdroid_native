@@ -123,7 +123,7 @@ class DiscoverSectionCoordinator(
                 if (section.title == "Artists You Might Like") 2 else 100
             is DiscoverSection.TrackSection ->
                 if (section.title == recentFavoriteTracksTitle) 4 else 100
-            is DiscoverSection.PlaylistSection -> 100
+            is DiscoverSection.PlaylistSection, is DiscoverSection.BrowseSection -> 100
         }
     }
 }

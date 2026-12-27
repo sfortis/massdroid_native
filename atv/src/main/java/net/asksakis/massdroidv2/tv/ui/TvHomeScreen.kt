@@ -72,6 +72,10 @@ import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import net.asksakis.massdroidv2.domain.model.HomeItemTap
+import net.asksakis.massdroidv2.domain.model.MediaType
+import net.asksakis.massdroidv2.domain.model.homeTap
+import net.asksakis.massdroidv2.domain.model.typeLabel
 
 @Composable
 fun TvHomeScreen(
@@ -173,7 +177,7 @@ fun TvHomeScreen(
             sections.forEach { section ->
                 // Keyed by title, so each shelf keeps its own saved scroll position (and with it
                 // the card that takes focus after Back) when the feed adds or drops a shelf above.
-                key(section.shelfKey) {
+                key(section.title) {
                     when (section) {
                         is DiscoverSection.AlbumSection -> ContentShelf(
                             section.title,
@@ -202,6 +206,26 @@ fun TvHomeScreen(
                             onClick = { viewModel.playMedia(it.uri) },
                             focusModifierFor = sectionFocus(section.title, focusModifierFor)
                         )
+                        is DiscoverSection.BrowseSection -> ContentShelf(
+                            section.title,
+                            section.items.map {
+                                MediaCardData(it.uri, it.imageUrl, it.name, it.typeLabel, it.itemId, it.provider)
+                            },
+                            onClick = { card ->
+                                section.items.firstOrNull { it.uri == card.uri }?.let { item ->
+                                    when (item.homeTap(TV_PAGE_TYPES)) {
+                                        HomeItemTap.PLAY -> viewModel.playMedia(item.uri)
+                                        HomeItemTap.GENRE_RADIO -> viewModel.startGenreRadio(item.name)
+                                        HomeItemTap.OPEN -> onOpenPage(
+                                            if (MediaType.fromApi(item.mediaType) == MediaType.ALBUM) TvPage.ALBUM else TvPage.ARTIST,
+                                            item.itemId,
+                                            item.provider
+                                        )
+                                    }
+                                }
+                            },
+                            focusModifierFor = sectionFocus(section.title, focusModifierFor)
+                        )
                         // Drawn above, together with Smart Mix.
                         is DiscoverSection.GenreRadioSection -> Unit
                     }
@@ -218,16 +242,6 @@ fun TvHomeScreen(
         }
     }
 }
-
-/** Identity of a shelf across feed updates; the title is what the user sees it by. */
-private val DiscoverSection.shelfKey: String
-    get() = when (this) {
-        is DiscoverSection.AlbumSection -> title
-        is DiscoverSection.ArtistSection -> title
-        is DiscoverSection.PlaylistSection -> title
-        is DiscoverSection.TrackSection -> title
-        is DiscoverSection.GenreRadioSection -> title
-    }
 
 // The same item can be in two shelves (a favourite album that is also recommended), so the
 // key that brings focus back after Back names the shelf as well.
@@ -487,3 +501,6 @@ private fun MediaCard(
         }
     }
 }
+
+/** The pages the TV has for an item of a home row; every other type plays. */
+private val TV_PAGE_TYPES = setOf(MediaType.ARTIST, MediaType.ALBUM)
