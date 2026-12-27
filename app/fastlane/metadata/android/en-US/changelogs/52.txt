@@ -1,0 +1,2 @@
+Every player in the list has its own play/pause button, and pausing another speaker no longer pauses this device.
+The calibration offer has a "Don't ask again" button, and Now Playing no longer leaves an empty space under the cover.
