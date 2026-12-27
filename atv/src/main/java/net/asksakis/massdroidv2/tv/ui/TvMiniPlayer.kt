@@ -53,7 +53,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
@@ -475,7 +474,7 @@ private fun TvPlayerPickerDialog(
     onDismiss: () -> Unit
 ) {
     val initialFocus = remember { FocusRequester() }
-    Dialog(onDismissRequest = onDismiss) {
+    TvDialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp)) {
             Column(modifier = Modifier.padding(20.dp).width(PICKER_WIDTH)) {
                 Text("Players", style = MaterialTheme.typography.titleMedium)

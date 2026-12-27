@@ -128,6 +128,20 @@ import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.domain.recommendation.ai.MAX_MIX_REQUEST_CHARS
 import net.asksakis.massdroidv2.domain.recommendation.ai.cutWhole
 import net.asksakis.massdroidv2.domain.recommendation.ai.sanitizeMixRequest
+import net.asksakis.massdroidv2.domain.model.BrowseItem
+import net.asksakis.massdroidv2.domain.model.HomeItemTap
+import net.asksakis.massdroidv2.domain.model.MediaType
+import net.asksakis.massdroidv2.domain.model.homeTap
+import net.asksakis.massdroidv2.domain.model.toAlbum
+import net.asksakis.massdroidv2.domain.model.toArtist
+import net.asksakis.massdroidv2.domain.model.toPlaylist
+import net.asksakis.massdroidv2.domain.model.typeLabel
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.MusicNote
 
 private val radioStartPhrases = listOf(
     "Tuning the airwaves...",
@@ -266,6 +280,7 @@ fun HomeScreen(
     onArtistClick: (Artist) -> Unit,
     onAlbumClick: (Album) -> Unit,
     onPlaylistClick: (Playlist) -> Unit,
+    onPodcastClick: (BrowseItem) -> Unit,
     onNavigateToSettings: () -> Unit,
     onNavigateToSearch: () -> Unit,
     onConfigureServer: () -> Unit = onNavigateToSettings,
@@ -396,7 +411,7 @@ fun HomeScreen(
                                         SectionHeader(section.title)
                                         TrackRow(
                                             tracks = section.tracks,
-                                            onTrackClick = { track -> viewModel.playTrack(track) },
+                                            onTrackClick = { track -> viewModel.play(track.uri) },
                                             metrics = cardMetrics,
                                             modifier = Modifier.height(rowHeights.track)
                                         )
@@ -410,6 +425,28 @@ fun HomeScreen(
                                             },
                                             metrics = cardMetrics,
                                             modifier = Modifier.height(rowHeights.genre)
+                                        )
+                                    }
+                                    is DiscoverSection.BrowseSection -> {
+                                        SectionHeader(section.title)
+                                        BrowseRow(
+                                            items = section.items,
+                                            onItemClick = { item ->
+                                                when (item.homeTap(PHONE_PAGE_TYPES)) {
+                                                    HomeItemTap.PLAY -> guard { viewModel.play(item.uri) }
+                                                    HomeItemTap.GENRE_RADIO ->
+                                                        guard { viewModel.startGenreRadio(item.name) }
+                                                    HomeItemTap.OPEN -> when (MediaType.fromApi(item.mediaType)) {
+                                                        MediaType.ARTIST -> onArtistClick(item.toArtist())
+                                                        MediaType.ALBUM -> onAlbumClick(item.toAlbum())
+                                                        MediaType.PLAYLIST -> onPlaylistClick(item.toPlaylist())
+                                                        MediaType.PODCAST -> onPodcastClick(item)
+                                                        else -> Unit
+                                                    }
+                                                }
+                                            },
+                                            metrics = cardMetrics,
+                                            modifier = Modifier.height(rowHeights.album)
                                         )
                                     }
                                 }
@@ -1171,18 +1208,8 @@ private fun SectionHeader(title: String) {
     )
 }
 
-private fun sectionTitle(section: DiscoverSection): String {
-    return when (section) {
-        is DiscoverSection.ArtistSection -> section.title
-        is DiscoverSection.AlbumSection -> section.title
-        is DiscoverSection.PlaylistSection -> section.title
-        is DiscoverSection.TrackSection -> section.title
-        is DiscoverSection.GenreRadioSection -> section.title
-    }
-}
-
 private fun sectionKey(section: DiscoverSection): String {
-    return "${section::class.simpleName}:${sectionTitle(section)}"
+    return "${section::class.simpleName}:${section.title}"
 }
 
 @Composable
@@ -1348,14 +1375,65 @@ private fun PlaylistRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         items(playlists, key = { it.uri }) { playlist ->
-            PlaylistCard(playlist = playlist, metrics = metrics, onClick = { onPlaylistClick(playlist) })
+            // A playlist without art (MA's own system playlists among them) gets the app's
+            // placeholder rather than an empty square.
+            SquareCard(
+                title = playlist.name,
+                subtitle = null,
+                imageUrl = playlist.imageUrl,
+                fallbackIcon = Icons.AutoMirrored.Filled.QueueMusic,
+                metrics = metrics,
+                onClick = { onPlaylistClick(playlist) }
+            )
         }
     }
 }
 
+/** The pages the phone has for an item of a home row; every other type plays. */
+private val PHONE_PAGE_TYPES = setOf(MediaType.ARTIST, MediaType.ALBUM, MediaType.PLAYLIST, MediaType.PODCAST)
+
+private fun fallbackIconFor(item: BrowseItem): ImageVector = when (MediaType.fromApi(item.mediaType)) {
+    MediaType.RADIO -> Icons.Default.Radio
+    MediaType.AUDIOBOOK -> Icons.AutoMirrored.Filled.MenuBook
+    MediaType.PODCAST, MediaType.PODCAST_EPISODE -> Icons.Default.Podcasts
+    MediaType.ARTIST -> Icons.Default.Person
+    MediaType.ALBUM -> Icons.Default.Album
+    MediaType.PLAYLIST -> Icons.AutoMirrored.Filled.QueueMusic
+    else -> Icons.Default.MusicNote
+}
+
 @Composable
-private fun PlaylistCard(
-    playlist: Playlist,
+private fun BrowseRow(
+    items: List<BrowseItem>,
+    onItemClick: (BrowseItem) -> Unit,
+    metrics: DiscoverCardMetrics,
+    modifier: Modifier = Modifier
+) {
+    LazyRow(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(items, key = { it.uri }) { item ->
+            SquareCard(
+                title = item.name,
+                subtitle = item.typeLabel,
+                imageUrl = item.imageUrl,
+                fallbackIcon = fallbackIconFor(item),
+                metrics = metrics,
+                onClick = { onItemClick(item) }
+            )
+        }
+    }
+}
+
+/** A square cover with its name; the name takes two lines when there is no [subtitle]. */
+@Composable
+private fun SquareCard(
+    title: String,
+    subtitle: String?,
+    imageUrl: String?,
+    fallbackIcon: ImageVector,
     metrics: DiscoverCardMetrics,
     onClick: () -> Unit
 ) {
@@ -1364,33 +1442,40 @@ private fun PlaylistCard(
     Column(
         modifier = Modifier
             .width(metrics.albumImage)
-            .semantics { contentDescription = playlist.name }
+            .semantics { contentDescription = listOfNotNull(title, subtitle).joinToString(", ") }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
     ) {
-        // A playlist without art (MA's own system playlists among them) gets the app's
-        // placeholder rather than an empty square.
         MediaArtwork(
             model = rememberSizedImageModel(
-                playlist.imageUrl,
+                imageUrl,
                 widthPx = with(density) { metrics.albumImage.roundToPx() }
             ),
             contentDescription = null,
-            fallbackIcon = Icons.AutoMirrored.Filled.QueueMusic,
+            fallbackIcon = fallbackIcon,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
         )
         Spacer(modifier = Modifier.height(CardTextGap))
         Text(
-            text = playlist.name,
+            text = title,
             style = metrics.title,
-            maxLines = 2,
+            maxLines = if (subtitle == null) 2 else 1,
             overflow = TextOverflow.Ellipsis
         )
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = metrics.subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

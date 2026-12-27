@@ -97,6 +97,9 @@ fun MassDroidNavHost(
                         )
                     )
                 },
+                onPodcastClick = { podcast ->
+                    navController.navigate(Routes.podcastDetail(podcast.itemId, podcast.provider, podcast.name))
+                },
                 onNavigateToSettings = { navController.navigate(Routes.settings()) },
                 onNavigateToSearch = { navController.navigate(Routes.SEARCH) },
                 onConfigureServer = { navController.navigate(Routes.settings(SettingsCategory.CONNECTION)) }

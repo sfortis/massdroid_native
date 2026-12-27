@@ -29,6 +29,7 @@ import kotlin.math.abs
 import net.asksakis.massdroidv2.data.lyrics.LyricsProvider
 import net.asksakis.massdroidv2.domain.feedback.DislikeUndo
 import net.asksakis.massdroidv2.domain.feedback.TrackDisliker
+import net.asksakis.massdroidv2.domain.feedback.TrackLiker
 import net.asksakis.massdroidv2.domain.info.AboutText
 import net.asksakis.massdroidv2.domain.info.AboutTextResolver
 import net.asksakis.massdroidv2.domain.model.MediaType
@@ -61,6 +62,7 @@ class TvNowPlayingViewModel @Inject constructor(
     private val aboutTextResolver: AboutTextResolver,
     private val lyricsProvider: LyricsProvider,
     private val trackDisliker: TrackDisliker,
+    private val trackLiker: TrackLiker,
     private val volumeKeyController: VolumeKeyController,
     settingsRepository: SettingsRepository,
     savedStateHandle: SavedStateHandle,
@@ -224,6 +226,21 @@ class TvNowPlayingViewModel @Inject constructor(
 
     /** A short message for the screen to show, such as a dislike that could not be saved. */
     val notice: SharedFlow<String> = _notice.asSharedFlow()
+
+    /** Likes the playing track, or takes the like back, through the [TrackLiker] the phone uses. */
+    fun toggleFavorite() {
+        val track = playerRepository.queueState.value?.currentItem?.track ?: return
+        viewModelScope.launch {
+            try {
+                trackLiker.setLiked(track, liked = !track.favorite)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "toggleFavorite failed: ${e.message}")
+                _notice.tryEmit("Couldn't save that")
+            }
+        }
+    }
 
     /** "Not for me": the shared [TrackDisliker] records it and skips past the track. */
     fun dislikeCurrentTrack() {

@@ -31,6 +31,7 @@ import net.asksakis.massdroidv2.domain.feedback.DislikeUndo
 import net.asksakis.massdroidv2.domain.info.AboutText
 import net.asksakis.massdroidv2.domain.info.AboutTextResolver
 import net.asksakis.massdroidv2.domain.feedback.TrackDisliker
+import net.asksakis.massdroidv2.domain.feedback.TrackLiker
 import net.asksakis.massdroidv2.data.sendspin.SendspinState
 import net.asksakis.massdroidv2.playback.SleepTimerBridge
 import net.asksakis.massdroidv2.data.sendspin.SyncState
@@ -204,6 +205,7 @@ class NowPlayingViewModel @Inject constructor(
     smartPlaylistRepository: SmartPlaylistRepository,
     partyRepository: PartyRepository,
     private val trackDisliker: TrackDisliker,
+    private val trackLiker: TrackLiker,
     aboutTextResolver: AboutTextResolver,
     private val settingsRepository: net.asksakis.massdroidv2.domain.repository.SettingsRepository,
     private val wsClient: MaWebSocketClient,
@@ -1195,24 +1197,13 @@ class NowPlayingViewModel @Inject constructor(
 
     fun toggleFavorite() {
         val track = queueState.value?.currentItem?.track ?: return
-        val newFavorite = !track.favorite
         viewModelScope.launch {
             try {
-                // Optimistic UI update so heart icon responds instantly.
-                playerRepository.updateCurrentTrackFavorite(newFavorite)
-                musicRepository.setFavorite(track.uri, MediaType.TRACK, track.itemId, newFavorite)
-                val artists = trackArtists(track.artistItemId, track.artistUri, track.artistNames)
-                if (newFavorite) {
-                    smartListeningRepository.recordLike(track, artists)
-                } else {
-                    smartListeningRepository.recordUnlike(track, artists)
-                }
+                trackLiker.setLiked(track, liked = !track.favorite)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "toggleFavorite failed: ${e.message}")
-                // Roll back only if we're still on the same track.
-                if (queueState.value?.currentItem?.track?.uri == track.uri) {
-                    playerRepository.updateCurrentTrackFavorite(track.favorite)
-                }
                 _error.tryEmit(e.failureMessage("Couldn't save that"))
             }
         }
@@ -1460,17 +1451,6 @@ class NowPlayingViewModel @Inject constructor(
 
     fun addCurrentTrackToPlaylist(playlist: Playlist, onDone: () -> Unit = {}) {
         playlistMembership.add(playlist, onDone)
-    }
-
-    private fun trackArtists(artistItemId: String?, artistUri: String?, artistNames: String): List<Pair<String, String>> {
-        val uri = MediaIdentity.canonicalArtistKey(itemId = artistItemId, uri = artistUri) ?: return emptyList()
-        val name = artistNames
-            .split(",")
-            .firstOrNull()
-            ?.trim()
-            .orEmpty()
-            .ifBlank { "Artist" }
-        return listOf(uri to name)
     }
 
     /**

@@ -25,7 +25,6 @@ import net.asksakis.massdroidv2.domain.discover.MixLauncher
 import net.asksakis.massdroidv2.domain.recommendation.MixPlaybackOrchestrator.MixResult
 import net.asksakis.massdroidv2.domain.recommendation.ai.sanitizeMixRequest
 import net.asksakis.massdroidv2.presentation.discover.userMessage
-import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
@@ -33,6 +32,8 @@ import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.shortcut.ShortcutAction
 import net.asksakis.massdroidv2.domain.shortcut.ShortcutActionDispatcher
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import net.asksakis.massdroidv2.data.websocket.MaApiException
 
 private const val TAG = "DiscoverVM"
 private const val CONNECTION_PING_SAMPLES = 3
@@ -305,14 +306,20 @@ class DiscoverViewModel @Inject constructor(
         _connectionProbe.value = _connectionProbe.value.copy(inProgress = false)
     }
 
-    fun playTrack(track: Track) {
+    /** Plays [uri] on the selected player; the server applies its default for the type. */
+    @Suppress("TooGenericExceptionCaught")
+    fun play(uri: String) {
         val queueId = playerRepository.requireSelectedPlayerId() ?: return
         viewModelScope.launch {
             try {
                 playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
-                musicRepository.playMedia(queueId, track.uri)
+                musicRepository.playMedia(queueId, uri)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to play track", e)
+                Log.w(TAG, "play failed: ${e.message}")
+                // A play the server is still resolving can start after the timeout.
+                if (!(e is MaApiException && e.isTimeout)) _smartMixMessage.value = "Couldn't play that"
             }
         }
     }

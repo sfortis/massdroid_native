@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -71,12 +72,17 @@ import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import net.asksakis.massdroidv2.domain.model.HomeItemTap
+import net.asksakis.massdroidv2.domain.model.MediaType
+import net.asksakis.massdroidv2.domain.model.homeTap
+import net.asksakis.massdroidv2.domain.model.typeLabel
 
 @Composable
 fun TvHomeScreen(
     onOpenSettings: () -> Unit,
-    onOpenArtist: (itemId: String, provider: String) -> Unit,
+    onOpenPage: (page: TvPage, itemId: String, provider: String) -> Unit,
     onOpenBrowse: () -> Unit,
+    onOpenSearch: () -> Unit,
     viewModel: TvHomeViewModel = hiltViewModel()
 ) {
     val sections by viewModel.sections.collectAsStateWithLifecycle()
@@ -137,7 +143,14 @@ fun TvHomeScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE),
                 horizontalArrangement = Arrangement.End
             ) {
-                // Remembered like a card, so Back from Browse or Settings lands on the button.
+                // Remembered like a card, so Back from Search, Browse or Settings lands on the button.
+                IconButton(
+                    onClick = onOpenSearch,
+                    modifier = focusModifierFor(SEARCH_BUTTON_KEY).pointerClick(onClick = onOpenSearch)
+                ) {
+                    Icon(Icons.Filled.Search, contentDescription = "Search")
+                }
+                Spacer(Modifier.width(8.dp))
                 IconButton(
                     onClick = onOpenBrowse,
                     modifier = focusModifierFor(BROWSE_BUTTON_KEY).pointerClick(onClick = onOpenBrowse)
@@ -164,18 +177,20 @@ fun TvHomeScreen(
             sections.forEach { section ->
                 // Keyed by title, so each shelf keeps its own saved scroll position (and with it
                 // the card that takes focus after Back) when the feed adds or drops a shelf above.
-                key(section.shelfKey) {
+                key(section.title) {
                     when (section) {
                         is DiscoverSection.AlbumSection -> ContentShelf(
                             section.title,
-                            section.albums.map { MediaCardData(it.uri, it.imageUrl, it.name, it.artistNames) },
-                            onClick = { viewModel.playMedia(it.uri) },
+                            section.albums.map {
+                                MediaCardData(it.uri, it.imageUrl, it.name, it.artistNames, it.itemId, it.provider)
+                            },
+                            onClick = { onOpenPage(TvPage.ALBUM, it.itemId, it.provider) },
                             focusModifierFor = sectionFocus(section.title, focusModifierFor)
                         )
                         is DiscoverSection.ArtistSection -> ContentShelf(
                             section.title,
                             section.artists.map { MediaCardData(it.uri, it.imageUrl, it.name, null, it.itemId, it.provider) },
-                            onClick = { onOpenArtist(it.itemId, it.provider) },
+                            onClick = { onOpenPage(TvPage.ARTIST, it.itemId, it.provider) },
                             circular = true,
                             focusModifierFor = sectionFocus(section.title, focusModifierFor)
                         )
@@ -189,6 +204,26 @@ fun TvHomeScreen(
                             section.title,
                             section.tracks.map { MediaCardData(it.uri, it.imageUrl, it.name, it.artistNames) },
                             onClick = { viewModel.playMedia(it.uri) },
+                            focusModifierFor = sectionFocus(section.title, focusModifierFor)
+                        )
+                        is DiscoverSection.BrowseSection -> ContentShelf(
+                            section.title,
+                            section.items.map {
+                                MediaCardData(it.uri, it.imageUrl, it.name, it.typeLabel, it.itemId, it.provider)
+                            },
+                            onClick = { card ->
+                                section.items.firstOrNull { it.uri == card.uri }?.let { item ->
+                                    when (item.homeTap(TV_PAGE_TYPES)) {
+                                        HomeItemTap.PLAY -> viewModel.playMedia(item.uri)
+                                        HomeItemTap.GENRE_RADIO -> viewModel.startGenreRadio(item.name)
+                                        HomeItemTap.OPEN -> onOpenPage(
+                                            if (MediaType.fromApi(item.mediaType) == MediaType.ALBUM) TvPage.ALBUM else TvPage.ARTIST,
+                                            item.itemId,
+                                            item.provider
+                                        )
+                                    }
+                                }
+                            },
                             focusModifierFor = sectionFocus(section.title, focusModifierFor)
                         )
                         // Drawn above, together with Smart Mix.
@@ -207,16 +242,6 @@ fun TvHomeScreen(
         }
     }
 }
-
-/** Identity of a shelf across feed updates; the title is what the user sees it by. */
-private val DiscoverSection.shelfKey: String
-    get() = when (this) {
-        is DiscoverSection.AlbumSection -> title
-        is DiscoverSection.ArtistSection -> title
-        is DiscoverSection.PlaylistSection -> title
-        is DiscoverSection.TrackSection -> title
-        is DiscoverSection.GenreRadioSection -> title
-    }
 
 // The same item can be in two shelves (a favourite album that is also recommended), so the
 // key that brings focus back after Back names the shelf as well.
@@ -369,7 +394,8 @@ private fun ContentShelf(
 }
 
 private const val FOCUS_RESTORE_TRIES = 25
-// Focus memory keys of the two top buttons; card keys are uris, so these cannot collide.
+// Focus memory keys of the three top buttons; card keys are uris, so these cannot collide.
+private const val SEARCH_BUTTON_KEY = "button:search"
 private const val BROWSE_BUTTON_KEY = "button:browse"
 private const val SETTINGS_BUTTON_KEY = "button:settings"
 private const val FOCUS_RESTORE_RETRY_MS = 60L
@@ -475,3 +501,6 @@ private fun MediaCard(
         }
     }
 }
+
+/** The pages the TV has for an item of a home row; every other type plays. */
+private val TV_PAGE_TYPES = setOf(MediaType.ARTIST, MediaType.ALBUM)

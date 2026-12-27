@@ -73,7 +73,8 @@ internal fun HomeScreenSettingsScreen(
             SettingsSectionHeader(
                 "Music Assistant rows",
                 caption = "Shown under your own sections, in this order. Drag a row by its handle to " +
-                    "move it. The choice is saved to your Music Assistant account, so its web app follows it too."
+                    "move it. The choice is saved to your Music Assistant account, so its web app follows it too. " +
+                    "A row with nothing in it stays hidden."
             )
         }
         state.error?.let { message ->

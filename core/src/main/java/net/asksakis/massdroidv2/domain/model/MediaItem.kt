@@ -234,7 +234,10 @@ data class BrowseItem(
     val imageUrl: String? = null,
     val isFolder: Boolean = false,
     val mediaType: String = "",
-    val isPlayable: Boolean = false
+    val isPlayable: Boolean = false,
+    val favorite: Boolean = false,
+    /** Playlists only, see [Playlist.isDynamic]. */
+    val isDynamic: Boolean = false
 )
 
 @Serializable

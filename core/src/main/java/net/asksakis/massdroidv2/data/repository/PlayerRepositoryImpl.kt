@@ -260,12 +260,22 @@ class PlayerRepositoryImpl @Inject constructor(
     private data class QueueTrackingState(
         val track: Track,
         val artists: List<Pair<String, String>>,
-        val startTime: Long
+        val startTime: Long,
+        /**
+         * Why the track plays, read when it starts. A play the user asks for sets the queue's
+         * mode before the server changes the track, so at the end of the track the mode already
+         * belongs to the next one.
+         */
+        val origin: PlayOrigin
     )
     private data class MaItemRef(
         val itemId: String,
         val provider: String
     )
+
+    /** The wall clock of the play history, which a test moves. */
+    @VisibleForTesting
+    internal var clock: () -> Long = System::currentTimeMillis
     private val queueTracking = ConcurrentHashMap<String, QueueTrackingState>()
     private val artistGenreCache = ConcurrentHashMap<String, List<String>>()
     private val libraryArtistUriCache = ConcurrentHashMap<String, String>()
@@ -725,7 +735,7 @@ class PlayerRepositoryImpl @Inject constructor(
         val mediaItem = serverQueue.currentItem?.mediaItem ?: return
         val trackUri = mediaItem.uri.takeIf { it.isNotBlank() } ?: return
         val queueId = serverQueue.queueId
-        val now = System.currentTimeMillis()
+        val now = clock()
         generatedModesAwaitingRecheck.remove(queueId)?.let { mode ->
             recheckGeneratedQueue(queueId, mode, trackUri, mediaItem.artists?.firstOrNull()?.name, mediaItem.name)
         }
@@ -741,13 +751,13 @@ class PlayerRepositoryImpl @Inject constructor(
                         val enrichedTrack = enrichTrackGenresForHistory(prev.track, prev.artists)
                         playHistoryRepository.recordPlay(
                             enrichedTrack, queueId, listenedMs, prev.artists,
-                            origin = playOriginForQueue(queueId)
+                            origin = prev.origin
                         )
                         smartListeningRepository.recordListen(
                             track = enrichedTrack,
                             artists = prev.artists,
                             listenedMs = listenedMs,
-                            origin = playOriginForQueue(queueId)
+                            origin = prev.origin
                         )
                     } catch (e: Exception) {
                         Log.w(TAG, "Play history failed: ${e.message}")
@@ -817,7 +827,7 @@ class PlayerRepositoryImpl @Inject constructor(
                 lyrics = mediaItem.metadata?.lyrics,
                 lrcLyrics = mediaItem.metadata?.lrcLyrics
             )
-            queueTracking[queueId] = QueueTrackingState(track, artists, now)
+            queueTracking[queueId] = QueueTrackingState(track, artists, now, playOriginForQueue(queueId))
             maybeAutoSkipBlockedTrack(
                 queueId = queueId,
                 track = track,

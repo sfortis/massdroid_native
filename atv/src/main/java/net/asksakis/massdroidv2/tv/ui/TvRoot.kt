@@ -63,10 +63,14 @@ import androidx.navigation.navArgument
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
 
 /** Routes that show the mini player bar (browsing surfaces; never under the full player). */
-private val MINI_PLAYER_ROUTES = setOf("home", "browse", "serverbrowse")
+private val MINI_PLAYER_ROUTES = setOf("home", "browse", "serverbrowse", "search")
+
+/** Pages of one item, which show the bar as well. */
+private val MINI_PLAYER_PAGES = listOf("artist/", "album/")
 
 /**
  * Top-level TV destination switch:
@@ -79,6 +83,8 @@ private val MINI_PLAYER_ROUTES = setOf("home", "browse", "serverbrowse")
 @Composable
 fun TvRoot(
     miniPlayerShortcut: kotlinx.coroutines.flow.SharedFlow<Unit>? = null,
+    voiceSearchShortcut: kotlinx.coroutines.flow.SharedFlow<Unit>? = null,
+    voiceSearchOnLaunch: MutableStateFlow<Boolean>? = null,
     viewModel: TvRootViewModel = hiltViewModel()
 ) {
     val connection by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -104,9 +110,17 @@ fun TvRoot(
         // previous server again while the screen shows why.
         !changeServer && (connected || (sessionEstablished && hasSavedServer)) -> {
             val nav = rememberNavController()
+            val openPage: (TvPage, String, String) -> Unit = { page, itemId, provider ->
+                val name = when (page) {
+                    TvPage.ARTIST -> "artist"
+                    TvPage.ALBUM -> "album"
+                }
+                nav.navigate("$name/${Uri.encode(itemId)}/${Uri.encode(provider)}")
+            }
             val backStackEntry by nav.currentBackStackEntryAsState()
             val route = backStackEntry?.destination?.route
-            val miniPlayerVisible = route in MINI_PLAYER_ROUTES || route?.startsWith("artist/") == true
+            val miniPlayerVisible = route in MINI_PLAYER_ROUTES ||
+                MINI_PLAYER_PAGES.any { route?.startsWith(it) == true }
             val miniPlayerFocus = remember { FocusRequester() }
             // True while the mini player bar holds the cursor: it owns BACK and the D-pad then,
             // and the home exit-confirmation must stay out of the way regardless of the order
@@ -131,6 +145,27 @@ fun TvRoot(
             val miniPlayerEntry = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
             if (miniPlayerShortcut != null) {
                 LaunchedEffect(miniPlayerShortcut) { miniPlayerShortcut.collect { miniPlayerEntry.tryEmit(Unit) } }
+            }
+            // The remote's microphone key: go to Search (unless already there) and listen. The
+            // request is a flag the screen clears, because the screen is not composed yet when
+            // the key arrives from elsewhere, so a flow emitted now would be missed.
+            var voiceRequested by remember { mutableStateOf(false) }
+            val openVoiceSearch: () -> Unit = {
+                voiceRequested = true
+                // Back to the search the listener came from, so the key pressed on an
+                // artist opened from Search does not stack a second one. The pop answers
+                // false both for "not in the stack" and for "already on top".
+                val onSearch = nav.currentDestination?.route == "search"
+                if (!onSearch && !nav.popBackStack("search", inclusive = false)) nav.navigate("search")
+            }
+            if (voiceSearchShortcut != null) {
+                LaunchedEffect(voiceSearchShortcut) { voiceSearchShortcut.collect { openVoiceSearch() } }
+            }
+            if (voiceSearchOnLaunch != null) {
+                LaunchedEffect(voiceSearchOnLaunch) {
+                    // Taken once, so a recreated screen does not act on the same request again.
+                    voiceSearchOnLaunch.collect { if (it && voiceSearchOnLaunch.compareAndSet(true, false)) openVoiceSearch() }
+                }
             }
             // The bar is drawn over the screens instead of below them, so opening the full
             // player is one step: the bar fades out together with the screen it belongs to,
@@ -172,20 +207,27 @@ fun TvRoot(
                     MiniPlayerSpace(miniPlayerHeight) {
                         TvHomeScreen(
                             onOpenSettings = { nav.navigate("settings") },
-                            onOpenArtist = { itemId, provider ->
-                                nav.navigate("artist/${Uri.encode(itemId)}/${Uri.encode(provider)}")
-                            },
-                            onOpenBrowse = { nav.navigate("browse") }
+                            onOpenPage = openPage,
+                            onOpenBrowse = { nav.navigate("browse") },
+                            onOpenSearch = { nav.navigate("search") }
                         )
                     }
                 }
                 composable("browse") {
                     MiniPlayerSpace(miniPlayerHeight) {
                         TvBrowseScreen(
-                            onOpenArtist = { itemId, provider ->
-                                nav.navigate("artist/${Uri.encode(itemId)}/${Uri.encode(provider)}")
-                            },
-                            onOpenFolders = { nav.navigate("serverbrowse") }
+                            onOpenPage = openPage,
+                            onOpenFolders = { nav.navigate("serverbrowse") },
+                            onOpenSearch = { nav.navigate("search") }
+                        )
+                    }
+                }
+                composable("search") {
+                    MiniPlayerSpace(miniPlayerHeight) {
+                        TvSearchScreen(
+                            onOpenPage = openPage,
+                            voiceRequested = voiceRequested,
+                            onVoiceHandled = { voiceRequested = false }
                         )
                     }
                 }
@@ -194,7 +236,10 @@ fun TvRoot(
                     route = "nowplaying/{playerId}",
                     arguments = listOf(navArgument("playerId") { type = NavType.StringType })
                 ) {
-                    TvNowPlayingScreen(onOpenQueue = { nav.navigate("queue") })
+                    TvNowPlayingScreen(
+                        onOpenQueue = { nav.navigate("queue") },
+                        onOpenPage = openPage
+                    )
                 }
                 composable("queue") { TvQueueScreen() }
                 composable(
@@ -204,7 +249,18 @@ fun TvRoot(
                         navArgument("provider") { type = NavType.StringType }
                     )
                 ) {
-                    MiniPlayerSpace(miniPlayerHeight) { TvArtistScreen() }
+                    MiniPlayerSpace(miniPlayerHeight) {
+                        TvArtistScreen(onOpenAlbum = { itemId, provider -> openPage(TvPage.ALBUM, itemId, provider) })
+                    }
+                }
+                composable(
+                    route = "album/{itemId}/{provider}",
+                    arguments = listOf(
+                        navArgument("itemId") { type = NavType.StringType },
+                        navArgument("provider") { type = NavType.StringType }
+                    )
+                ) {
+                    MiniPlayerSpace(miniPlayerHeight) { TvAlbumScreen() }
                 }
                 composable("settings") {
                     TvSettingsScreen(
@@ -262,6 +318,10 @@ fun TvRoot(
             // instead of leaving the app. Composed before the onboarding, whose own BACK
             // (one step back inside it) takes precedence while it has a step to go back to.
             BackHandler(enabled = hasSavedServer && changeServer) { viewModel.closeChangeServer() }
+            if (voiceSearchOnLaunch != null) {
+                // There is no Search before the sign-in, and it must not open listening after it.
+                LaunchedEffect(voiceSearchOnLaunch) { voiceSearchOnLaunch.collect { voiceSearchOnLaunch.value = false } }
+            }
             TvOnboardingScreen(onSignedIn = viewModel::closeChangeServer)
         }
     }

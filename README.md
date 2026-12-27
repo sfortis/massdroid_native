@@ -54,15 +54,18 @@ MassDroid is a full-featured Music Assistant companion app built around music ex
 ## What's New ![NEW](https://img.shields.io/badge/-NEW-brightgreen)
 
 ### Added
-- Audiobooks and podcasts: the next and previous buttons on headphones, in the car or on a watch can skip 10, 15 or 30 seconds instead of a chapter or episode. (#94)
-- Podcasts get the quick skip buttons in Now Playing too. (#94)
+- Players list: every player has its own play/pause button, on the phone and the TV.
 
 ### Improved
-- Smart Mix: more variety and less repetition, and your loved tracks are always part of the mix.
+- Artist pages on the TV and in the car show the albums in your library first. (#97)
+- Android TV: offline players are no longer offered for playback, and the mini player says when the chosen player is offline.
+- Output calibration: a "Don't ask again" button stops the offer. (#98)
 
 ### Fixed
-- Foldables: Now Playing keeps the controls on screen in portrait. (#93)
-- Speaker groups work again on Music Assistant 2.11.
+- Pausing another speaker no longer pauses this device.
+- Car: navigation prompts lower the music instead of stopping it, and the music pauses for more kinds of calls. (#96)
+- Car: the artist and album links on the playing screen open the right page. (#86)
+- Now Playing no longer leaves an empty space under the cover.
 
 ## Screenshots
 
@@ -111,7 +114,7 @@ MassDroid is a full-featured Music Assistant companion app built around music ex
 - **Artist Blocking** : Block any artist from all recommendations, radio stations, and Smart Mix results
 - **Media Session** : Android media notification with playback controls
 - **Player Settings** : Rename players, set icons, configure crossfade, volume normalization, streaming codec, and the output channels a speaker plays. Setting one speaker to left and another to right turns a group into a stereo pair, and a sync sheet lines every member of a group up by ear.
-- **Android TV** : Full client for Shield and Google TV: the same Discover Home as the phone with Smart Mix and Genre Radio, library browsing, control of any player from a mini player always at hand, and the TV as a synced speaker
+- **Android TV** : Full client for Shield and Google TV: the same Discover Home as the phone with Smart Mix and Genre Radio, library browsing, search across your providers by keyboard or by voice, control of any player from a mini player always at hand, the remote's play, pause, next and previous keys for the selected player, and the TV as a synced speaker. A launcher or button mapper can open Search listening by starting `net.asksakis.massdroidv2.tv.ui.TvMainActivity` with the boolean extra `net.asksakis.massdroidv2.tv.VOICE_SEARCH`.
 - **Diagnostics** : A settings screen with the app and server versions, the logs the app keeps on disk, and the battery setting that decides whether it may work in the background, which is what a problem report needs. A separate connection view shows a live latency graph with roundtrip stats.
 - **mTLS Support** : Client certificate authentication for secure remote access
 - **MiniPlayer** : Persistent mini player bar across all screens

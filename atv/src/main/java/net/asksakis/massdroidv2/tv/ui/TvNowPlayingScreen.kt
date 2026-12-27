@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.ThumbDown
 import net.asksakis.massdroidv2.data.lyrics.LyricsProvider
@@ -66,7 +68,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Button
@@ -85,12 +86,14 @@ import androidx.tv.material3.IconButtonDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.RepeatMode
 import net.asksakis.massdroidv2.domain.model.skipAvailability
 
 @Composable
 fun TvNowPlayingScreen(
     onOpenQueue: () -> Unit = {},
+    onOpenPage: (TvPage, String, String) -> Unit = { _, _, _ -> },
     viewModel: TvNowPlayingViewModel = hiltViewModel(),
     settingsViewModel: TvSettingsViewModel = hiltViewModel()
 ) {
@@ -104,6 +107,7 @@ fun TvNowPlayingScreen(
     val outputDelay by settingsViewModel.outputDelay.collectAsStateWithLifecycle()
     var showOptions by remember { mutableStateOf(false) }
     val media = player?.currentMedia
+    val track = queue?.currentItem?.track
     val duration = media?.duration ?: 0.0
     val playPauseButton by viewModel.playPauseButton.collectAsStateWithLifecycle()
     val playing = playPauseButton.shownPlaying
@@ -246,12 +250,12 @@ fun TvNowPlayingScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        media?.artist.orEmpty(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    TvTrackLinks(
+                        artist = media?.artist.orEmpty(),
+                        album = media?.album.orEmpty(),
+                        track = track,
+                        trackIsShown = track != null && track.uri == media?.uri,
+                        onOpenPage = onOpenPage
                     )
 
                     Spacer(Modifier.height(28.dp))
@@ -290,7 +294,7 @@ fun TvNowPlayingScreen(
                         ) { viewModel.cycleRepeat() }
                     }
                     Spacer(Modifier.height(16.dp))
-                    // Row 2: "Not for me" and the lyrics, as on the phone's action row, then the
+                    // Row 2: "Not for me", the like and the lyrics, as on the phone's action row, then the
                     // volume of a player elsewhere (see TvNowPlayingViewModel.volumeShown).
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -298,6 +302,13 @@ fun TvNowPlayingScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TransportIcon(Icons.Filled.ThumbDown, "Not for me") { viewModel.dislikeCurrentTrack() }
+                        if (track?.mediaType == MediaType.TRACK) {
+                            TransportIcon(
+                                if (track.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                if (track.favorite) "Unlike" else "Like",
+                                active = track.favorite
+                            ) { viewModel.toggleFavorite() }
+                        }
                         TransportIcon(Icons.Filled.MusicNote, "Lyrics", active = lyricsShown) { viewModel.toggleLyrics() }
                         if (volumeShown) {
                             // A thin rule between the track's actions and the player's volume.
@@ -379,7 +390,7 @@ private fun OutputDelayDialog(
     onDismiss: () -> Unit
 ) {
     val sliderFocus = remember { FocusRequester() }
-    Dialog(onDismissRequest = onDismiss) {
+    TvDialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp)) {
             OutputDelayContent(
                 outputDelay = outputDelay,
@@ -470,14 +481,6 @@ private fun SeekBar(
 }
 
 private const val SEEK_STEP_S = 10.0
-
-private fun formatTime(seconds: Double): String {
-    val t = seconds.toInt().coerceAtLeast(0)
-    val h = t / 3600
-    val m = (t % 3600) / 60
-    val s = t % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
-}
 
 /** The cover's edge with nothing under it. */
 private val COVER_SIZE = 360.dp

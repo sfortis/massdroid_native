@@ -241,6 +241,7 @@ class DiscoverFeedStore @Inject constructor(
         is DiscoverSection.PlaylistSection -> copy(playlists = playlists.distinctBy { it.uri })
         is DiscoverSection.TrackSection -> copy(tracks = tracks.distinctBy { it.uri })
         is DiscoverSection.GenreRadioSection -> copy(genres = genres.distinctBy { it.name })
+        is DiscoverSection.BrowseSection -> copy(items = items.distinctBy { it.uri })
     }
 
     // The genre maps of a cached feed are rebuilt from its artists, so the mixes and the car's

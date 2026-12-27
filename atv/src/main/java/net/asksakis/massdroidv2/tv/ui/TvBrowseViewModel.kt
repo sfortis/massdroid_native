@@ -39,22 +39,27 @@ enum class BrowseCategory(val label: String, val libraryTab: LibraryTabKey) {
     AUDIOBOOKS("Audiobooks", LibraryTabKey.AUDIOBOOKS),
 }
 
-/** A library item rendered in the Browse grid, plus how a click should act. */
+/** A page of its own that a card opens. */
+enum class TvPage { ARTIST, ALBUM }
+
+/** A library item of the Browse and Search grids. A click opens its page, or plays it when it has none. */
 data class BrowseItem(
     val uri: String,
     val imageUrl: String?,
     val title: String,
     val subtitle: String?,
     val circular: Boolean = false,
-    val isArtist: Boolean = false,
+    val opens: TvPage? = null,
     val itemId: String = "",
     val provider: String = "",
+    /** The grid key. Search prefixes the category, so a uri matched in two categories stays unique. */
+    val key: String = uri,
 )
 
 /**
  * Full server library browse, ATV style: pick a category and scroll a paginated
- * grid of everything in it (no fixed cap). Albums/tracks/playlists play on the
- * selected player; artists drill into their albums. Each category remembers its
+ * grid of everything in it (no fixed cap). Tracks and playlists play on the
+ * selected player; artists open their albums and albums open their tracks. Each category remembers its
  * own sort across restarts.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -114,10 +119,15 @@ class TvBrowseViewModel @Inject constructor(
     }
 
     private val artistItems = artistsPager.items.map { list ->
-        list.map { BrowseItem(it.uri, it.imageUrl, it.name, null, circular = true, isArtist = true, itemId = it.itemId, provider = it.provider) }
+        list.map { BrowseItem(it.uri, it.imageUrl, it.name, null, circular = true, opens = TvPage.ARTIST, itemId = it.itemId, provider = it.provider) }
     }
     private val albumItems = albumsPager.items.map { list ->
-        list.map { BrowseItem(it.uri, it.imageUrl, it.name, it.artistNames) }
+        list.map {
+            BrowseItem(
+                it.uri, it.imageUrl, it.name, it.artistNames,
+                opens = TvPage.ALBUM, itemId = it.itemId, provider = it.provider
+            )
+        }
     }
     private val trackItems = tracksPager.items.map { list ->
         list.map { BrowseItem(it.uri, it.imageUrl, it.name, it.artistNames) }

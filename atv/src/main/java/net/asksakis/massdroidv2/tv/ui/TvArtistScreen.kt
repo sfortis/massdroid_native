@@ -10,9 +10,12 @@ import androidx.compose.runtime.setValue
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-/** An artist's albums in a 10-foot grid; click an album to play it on the selected player. */
+/** An artist's albums in a 10-foot grid; click an album to open its tracks. */
 @Composable
-fun TvArtistScreen(viewModel: TvArtistViewModel = hiltViewModel()) {
+fun TvArtistScreen(
+    onOpenAlbum: (itemId: String, provider: String) -> Unit,
+    viewModel: TvArtistViewModel = hiltViewModel()
+) {
     val name by viewModel.name.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val load by viewModel.load.collectAsStateWithLifecycle()
@@ -43,7 +46,7 @@ fun TvArtistScreen(viewModel: TvArtistViewModel = hiltViewModel()) {
                         imageUrl = album.imageUrl,
                         subtitle = album.year?.toString() ?: album.albumType,
                         modifier = gridFocus.modifierFor(album.uri)
-                    ) { viewModel.playMedia(album.uri) }
+                    ) { onOpenAlbum(album.itemId, album.provider) }
                 }
             }
         }

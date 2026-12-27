@@ -44,6 +44,11 @@ import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SearchResult
 import net.asksakis.massdroidv2.domain.shortcut.ShortcutAction
 import net.asksakis.massdroidv2.playback.MediaKeyRoutePolicy
+import net.asksakis.massdroidv2.domain.model.MediaType
+import net.asksakis.massdroidv2.domain.model.toAlbum
+import net.asksakis.massdroidv2.domain.model.toArtist
+import net.asksakis.massdroidv2.domain.model.toPlaylist
+import net.asksakis.massdroidv2.domain.model.typeLabel
 
 /**
  * Opted in for the whole class. Nearly everything Media3 offers a media library session is
@@ -575,9 +580,22 @@ class AndroidAutoBrowseController(
                 // not duplicated in Discover - which makes the album recommendations
                 // ("Albums You Might Like") the lead section.
                 is DiscoverSection.GenreRadioSection -> emptyList()
+                is DiscoverSection.BrowseSection ->
+                    section.items.mapNotNull { it.toDiscoverMediaItem(section.title) }
             }
         }
     }
+
+    // One item of a home row with mixed or spoken content. A genre is left out, because the
+    // Mixes tab lists every genre radio. A podcast plays, because the car has no podcast page.
+    private fun BrowseItem.toDiscoverMediaItem(groupTitle: String): MediaItem? =
+        when (MediaType.fromApi(mediaType)) {
+            MediaType.ARTIST -> toArtist().toBrowsableMediaItem(groupTitle)
+            MediaType.ALBUM -> toAlbum().toBrowsableMediaItem(groupTitle)
+            MediaType.PLAYLIST -> toPlaylist().toBrowsableMediaItem(groupTitle)
+            MediaType.GENRE -> null
+            else -> toBrowseMediaItem(AutoBrowseExtras.groupTitleExtras(groupTitle), subtitle = typeLabel)
+        }
 
     // The server's Browse tree: a root tab in Android Auto, the last Library row in the car.
     private fun browseRootFolder(): MediaItem = browseFolder(
@@ -643,7 +661,11 @@ class AndroidAutoBrowseController(
             .filter { it.name != ".." }
             .map { it.toBrowseMediaItem() }
 
-    private fun BrowseItem.toBrowseMediaItem(): MediaItem {
+    // Browse is a plain list (provider folders + tracks), top to bottom.
+    private fun BrowseItem.toBrowseMediaItem(
+        extras: Bundle = AutoBrowseExtras.listItemExtras(),
+        subtitle: String? = null
+    ): MediaItem {
         val mediaIdValue = if (isFolder) {
             val pathToken = path ?: uri
             "browse|${java.net.URLEncoder.encode(pathToken, "UTF-8")}"
@@ -657,6 +679,9 @@ class AndroidAutoBrowseController(
             mediaType.equals("artist", ignoreCase = true) -> MediaMetadata.MEDIA_TYPE_ARTIST
             mediaType.equals("playlist", ignoreCase = true) -> MediaMetadata.MEDIA_TYPE_PLAYLIST
             mediaType.equals("radio", ignoreCase = true) -> MediaMetadata.MEDIA_TYPE_RADIO_STATION
+            mediaType.equals("audiobook", ignoreCase = true) -> MediaMetadata.MEDIA_TYPE_AUDIO_BOOK
+            mediaType.equals("podcast", ignoreCase = true) -> MediaMetadata.MEDIA_TYPE_PODCAST
+            mediaType.equals("podcast_episode", ignoreCase = true) -> MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
             else -> MediaMetadata.MEDIA_TYPE_MIXED
         }
         return MediaItem.Builder()
@@ -664,6 +689,7 @@ class AndroidAutoBrowseController(
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(name)
+                    .setSubtitle(subtitle)
                     .setArtworkUri(
                         imageUrl?.let { carArtworkUri(context, it) }
                             ?: AutoBrowseExtras.placeholderArtworkUri(context, name)
@@ -671,8 +697,7 @@ class AndroidAutoBrowseController(
                     .setIsBrowsable(isFolder)
                     .setIsPlayable(!isFolder)
                     .setMediaType(resolvedMediaType)
-                    // Browse is a plain list (provider folders + tracks), top to bottom.
-                    .setExtras(AutoBrowseExtras.listItemExtras())
+                    .setExtras(extras)
                     .build()
             )
             .setRequestMetadata(

@@ -1,6 +1,7 @@
 package net.asksakis.massdroidv2.data.repository
 
 import com.google.common.truth.Truth.assertThat
+import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
@@ -11,10 +12,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import net.asksakis.massdroidv2.data.image.ImageUrlResolver
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
+import net.asksakis.massdroidv2.data.websocket.MaCommands
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.data.websocket.ServerEvent
 import net.asksakis.massdroidv2.data.websocket.ServerInfo
@@ -23,6 +27,7 @@ import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * A saved player that has not appeared yet is restored when it does, unless the user picked
@@ -34,10 +39,19 @@ class PendingRestoreSelectionTest {
     private val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 16)
     private val connection = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
 
+    /**
+     * What the server answers when all players are asked for. The repository asks again a few
+     * seconds after a player event, and MA lists offline players too.
+     */
+    private val serverPlayers = ConcurrentHashMap<String, JsonObject>()
+
     private fun repository(savedPlayerId: String): PlayerRepositoryImpl {
         val wsClient = mockk<MaWebSocketClient>(relaxed = true) {
             every { this@mockk.events } returns this@PendingRestoreSelectionTest.events
             every { connectionState } returns connection
+            coEvery { sendCommand(MaCommands.Players.ALL, any(), any(), any(), any()) } answers {
+                JsonArray(serverPlayers.values.toList())
+            }
         }
         val settings = mockk<SettingsRepository>(relaxed = true) {
             every { smartListeningEnabled } returns MutableStateFlow(false)
@@ -67,19 +81,22 @@ class PendingRestoreSelectionTest {
 
     private lateinit var lastSettings: SettingsRepository
 
-    private fun playerRemoved(id: String) = ServerEvent(event = "player_removed", objectId = id, data = null)
+    private fun playerRemoved(id: String): ServerEvent {
+        serverPlayers.remove(id)
+        return ServerEvent(event = "player_removed", objectId = id, data = null)
+    }
 
     private fun playerAdded(id: String) = playerEvent("player_added", id, available = true)
 
-    private fun playerEvent(event: String, id: String, available: Boolean) = ServerEvent(
-        event = event,
-        objectId = id,
-        data = buildJsonObject {
+    private fun playerEvent(event: String, id: String, available: Boolean): ServerEvent {
+        val player = buildJsonObject {
             put("player_id", id)
             put("display_name", id)
             put("available", available)
         }
-    )
+        serverPlayers[id] = player
+        return ServerEvent(event = event, objectId = id, data = player)
+    }
 
     private suspend fun awaitPlayer(repo: PlayerRepositoryImpl, id: String) = withTimeout(5_000) {
         while (repo.players.value.none { it.playerId == id }) delay(10)
