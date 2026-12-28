@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -41,7 +42,9 @@ import net.asksakis.massdroidv2.domain.recommendation.ai.MAX_MIX_REQUEST_CHARS
 import net.asksakis.massdroidv2.domain.recommendation.ai.cutWhole
 import net.asksakis.massdroidv2.domain.recommendation.ai.sanitizeMixRequest
 import net.asksakis.massdroidv2.ui.components.MdButton
+import net.asksakis.massdroidv2.ui.components.MdIconButton
 import net.asksakis.massdroidv2.ui.components.SheetDefaults
+import net.asksakis.massdroidv2.ui.components.rememberVoiceInput
 
 /** The length from which the field counts its characters; before it the limit is far away. */
 private const val COUNTER_FROM_CHARS = MAX_MIX_REQUEST_CHARS - 50
@@ -70,6 +73,11 @@ internal fun DescribeMixSheet(
     val example = rememberSaveable { EXAMPLES.indices.random() }
     val focusRequester = remember { FocusRequester() }
     val canCreate = sanitizeMixRequest(field.text).isNotEmpty()
+    // Spoken words join what is already in the field, so a request can be typed and then extended.
+    val startVoice = rememberVoiceInput(prompt = "What do you want to hear?") { heard ->
+        val text = cutWhole(listOf(field.text.trim(), heard).filter { it.isNotEmpty() }.joinToString(" "), MAX_MIX_REQUEST_CHARS)
+        field = TextFieldValue(text, TextRange(text.length))
+    }
 
     ModalBottomSheet(
         sheetMaxWidth = SheetDefaults.maxWidth(),
@@ -101,6 +109,13 @@ internal fun DescribeMixSheet(
                         { Text("${field.text.length} / $MAX_MIX_REQUEST_CHARS") }
                     } else {
                         null
+                    },
+                    trailingIcon = startVoice?.let { start ->
+                        {
+                            MdIconButton(onClick = start) {
+                                Icon(Icons.Default.Mic, contentDescription = "Describe by voice")
+                            }
+                        }
                     },
                     minLines = 3,
                     maxLines = 5,
