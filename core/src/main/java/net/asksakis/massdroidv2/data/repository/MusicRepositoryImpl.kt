@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import net.asksakis.massdroidv2.data.party.PartyAttributes
 import net.asksakis.massdroidv2.data.websocket.*
+import net.asksakis.massdroidv2.domain.info.decodeTextEntities
 import net.asksakis.massdroidv2.domain.model.*
 import net.asksakis.massdroidv2.domain.model.RecommendationFolder
 import net.asksakis.massdroidv2.domain.model.RecommendationItems
@@ -1288,7 +1289,7 @@ class MusicRepositoryImpl @Inject constructor(
             uri = uri,
             imageUrl = imageResolver.resolveItemWithUriFallback(this),
             favorite = favorite,
-            description = metadata?.description,
+            description = metadata?.description?.let(::decodeTextEntities),
             genres = metadata?.genres ?: emptyList(),
             providerDomains = extractProviderDomains(),
             mbid = externalIds
@@ -1327,7 +1328,7 @@ class MusicRepositoryImpl @Inject constructor(
             favorite = favorite,
             version = version,
             year = sanitizeYear(year),
-            description = metadata?.description,
+            description = metadata?.description?.let(::decodeTextEntities),
             genres = metadata?.genres ?: emptyList(),
             label = metadata?.label,
             artists = artists?.mapNotNull { it.toArtist() } ?: emptyList(),
@@ -1437,7 +1438,7 @@ class MusicRepositoryImpl @Inject constructor(
             name = name,
             uri = uri,
             imageUrl = imageResolver.resolveItem(this),
-            description = metadata?.description
+            description = metadata?.description?.let(::decodeTextEntities)
         )
     }
 
@@ -1452,7 +1453,7 @@ class MusicRepositoryImpl @Inject constructor(
             publisher = publisher,
             totalEpisodes = totalEpisodes,
             favorite = favorite,
-            description = metadata?.description,
+            description = metadata?.description?.let(::decodeTextEntities),
             providerDomains = extractProviderDomains()
         )
     }
@@ -1467,7 +1468,7 @@ class MusicRepositoryImpl @Inject constructor(
             imageUrl = imageResolver.resolveItemWithUriFallback(this),
             duration = duration ?: 0.0,
             position = position,
-            description = metadata?.description,
+            description = metadata?.description?.let(::decodeTextEntities),
             fullyPlayed = fullyPlayed ?: false,
             resumePositionMs = resumePositionMs ?: 0L,
             favorite = favorite,
