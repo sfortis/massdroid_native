@@ -1,0 +1,2 @@
+AI Smart Mix (optional): a language model builds your mix through your own OpenAI, OpenRouter or compatible account. Describe what you want to hear, by text or voice. When you turn it on, parts of your listening history are sent to the provider you choose.
+Home shows more of your server's rows, such as radio stations, audiobooks and podcasts.

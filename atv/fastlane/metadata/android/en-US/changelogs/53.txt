@@ -1,0 +1,2 @@
+Search your library and music providers by keyboard or by voice, and open albums on their own page.
+The playing screen has a like button, and the remote's play, pause, next and previous keys control the selected player.

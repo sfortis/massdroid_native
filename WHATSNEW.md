@@ -1,13 +1,14 @@
+
 ### Added
-- Players list: every player has its own play/pause button, on the phone and the TV.
+- AI Smart Mix (optional): a language model builds your mix, through your own OpenAI, OpenRouter or compatible account. Turn it on in Settings.
+- Describe your mix: type or say what you want to hear, and save the result as a playlist.
+- Android TV: search across your library and your music providers, by keyboard or by voice. (#97)
+- Android TV: albums open their own page with their tracks. (#97)
+- Android TV: a like button on the playing screen, with links to the artist and the album.
 
 ### Improved
-- Artist pages on the TV and in the car show the albums in your library first. (#97)
-- Android TV: offline players are no longer offered for playback, and the mini player says when the chosen player is offline.
-- Output calibration: a "Don't ask again" button stops the offer. (#98)
+- Home shows more of your server's rows, such as radio stations, audiobooks and podcasts. (#99)
+- Android TV: the remote's play, pause, next and previous keys control the selected player.
 
 ### Fixed
-- Pausing another speaker no longer pauses this device.
-- Car: navigation prompts lower the music instead of stopping it, and the music pauses for more kinds of calls. (#96)
-- Car: the artist and album links on the playing screen open the right page. (#86)
-- Now Playing no longer leaves an empty space under the cover.
+- Descriptions of artists and albums no longer show stray character codes.

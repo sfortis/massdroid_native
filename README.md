@@ -54,18 +54,18 @@ MassDroid is a full-featured Music Assistant companion app built around music ex
 ## What's New ![NEW](https://img.shields.io/badge/-NEW-brightgreen)
 
 ### Added
-- Players list: every player has its own play/pause button, on the phone and the TV.
+- AI Smart Mix (optional): a language model builds your mix, through your own OpenAI, OpenRouter or compatible account. Turn it on in Settings.
+- Describe your mix: type or say what you want to hear, and save the result as a playlist.
+- Android TV: search across your library and your music providers, by keyboard or by voice. (#97)
+- Android TV: albums open their own page with their tracks. (#97)
+- Android TV: a like button on the playing screen, with links to the artist and the album.
 
 ### Improved
-- Artist pages on the TV and in the car show the albums in your library first. (#97)
-- Android TV: offline players are no longer offered for playback, and the mini player says when the chosen player is offline.
-- Output calibration: a "Don't ask again" button stops the offer. (#98)
+- Home shows more of your server's rows, such as radio stations, audiobooks and podcasts. (#99)
+- Android TV: the remote's play, pause, next and previous keys control the selected player.
 
 ### Fixed
-- Pausing another speaker no longer pauses this device.
-- Car: navigation prompts lower the music instead of stopping it, and the music pauses for more kinds of calls. (#96)
-- Car: the artist and album links on the playing screen open the right page. (#86)
-- Now Playing no longer leaves an empty space under the cover.
+- Descriptions of artists and albums no longer show stray character codes.
 
 ## Screenshots
 
@@ -103,6 +103,7 @@ MassDroid is a full-featured Music Assistant companion app built around music ex
 - **Discover Home** : Dynamic recommendation sections with recently played, top picks, genre radio, and Smart Mix
 - **Library Browsing** : Artists, Albums, Tracks, Playlists, Radio, Audiobooks, and Browse with search, sort, grid/list views, and provider filtering. Genre-based search finds artists, albums, and tracks by genre once your library has been enriched.
 - **Artist & Album Detail** : Rich detail views with descriptions, genres, similar artists, and now-playing indicators
+- **AI Smart Mix** : Optional. A language model picks and orders the tracks of Smart Mix, or builds a mix from a request you type or say, through your own OpenAI, OpenRouter or OpenAI-compatible account. It is off until you turn it on, and it falls back to the built-in Smart Mix when the model cannot be reached. The [privacy policy](docs/privacy.md) lists what is sent.
 - **Player Controls** : Play, pause, skip, seek, volume, shuffle, repeat across all MA players
 - **Now Playing** : Full-screen player with album art, seek bar, favorite toggle, synced/plain lyrics, tap-to-seek on synced lyric lines, timing adjustment, and artist blocking
 - **Audiobooks & Podcasts** : Dedicated library sections with chapter and episode lists, chapter-aware transport, 30-second skip back/forward, and H:M:S timing
@@ -160,7 +161,7 @@ See [Android Auto](docs/android-auto.md) for setup notes, common quirks, and tes
 
 ## Recommendation Engine
 
-MassDroid learns from local listening history to power Smart Mix, genre radio, similar artists, and recommendation insights. Recommendation data stays on-device in a local Room database.
+MassDroid learns from local listening history to power Smart Mix, genre radio, similar artists, and recommendation insights. Recommendation data stays on-device in a local Room database, unless you turn on AI Smart Mix, which sends part of it to the AI provider you choose.
 
 See [Recommendation Engine](docs/recommendations.md) for the scoring model and discovery features.
 

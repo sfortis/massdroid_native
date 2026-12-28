@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Effective date: November 1, 2026
+Effective date: December 28, 2026
 
 MassDroid is an open-source Android app for controlling a Music Assistant server. It is available
 for phones, Android TV and Android Automotive OS. This policy describes what the app does with
@@ -33,11 +33,26 @@ The app connects to the following services, and to nothing else.
   Now Playing screen of the phone and the TV, when Music Assistant has no description of the artist
   or of the playing album, the app looks up its Wikipedia summary. Only the reference to the album
   or the artist is sent.
+- **An AI provider, only when you turn on AI Smart Mix on the phone.** This feature is off by
+  default. It connects to the provider you choose (OpenAI, OpenRouter, or the server address you
+  enter), with your own account and API key. When you test the connection or load the list of
+  models, only the key and a short test request are sent. Each mix sends artist names and track
+  titles from your listening history, the titles of your local files included, and which of them
+  you liked; the names of artists you blocked or marked "Not for me"; the themes, artists and
+  tracks of your recent AI mixes; and the day and time. When you describe a mix, the text of your
+  request is sent as well. When a mix needs tracks that could not be found, the names, track titles
+  and album names of those artists from your music providers and local files are sent too. Your
+  Music Assistant address and account are not sent. The provider handles this data under its own
+  privacy policy. A server you enter with a plain http:// address receives it unencrypted.
 - **GitHub** (github.com), only in the build downloaded from GitHub. That build checks GitHub for a
   newer release and downloads it when you ask. The Google Play and F-Droid builds do not.
 - **Image hosts.** Cover art is loaded through your Music Assistant server. When the server
   provides a direct image address from one of your music providers, the app loads the image from
   that address.
+
+When you search or describe a mix by voice, the app opens the speech recognizer installed on your
+device, such as Google's, and receives only the recognized text. The recognizer handles your voice
+under its own privacy policy, and may send it to its provider.
 
 Each of these services receives your device's IP address as part of any internet request, under
 its own privacy policy.
@@ -47,23 +62,25 @@ its own privacy policy.
 The app keeps the following on your device: your server address, your sign-in token, and, when
 you sign in with a username and password, both of them, so it can sign in again by itself; the key
 that identifies this device as a Music Assistant player; your settings; your play history and the
-preference scores it uses for recommendations; cached genres, biographies, album descriptions and artwork; when Follow
+preference scores it uses for recommendations; when you use AI Smart Mix, your API key, stored encrypted, your last requests and a record of your recent AI mixes; cached genres, biographies, album descriptions and artwork; when Follow
 Me is on, the names and identifiers of the Wi-Fi networks and Bluetooth devices it uses to
 recognize each room; and, when you turn on "Keep a log" in Settings, a diagnostic log of the
 last day, which turning the setting off deletes.
 
-The sign-in details and the player key are sent only to your own Music Assistant server, to sign
+The AI API key is sent only to the provider it was entered for, and it is never included in
+Android's backup. The sign-in details and the player key are sent only to your own Music Assistant server, to sign
 in and to register the device as a player. The diagnostic log leaves the device only when you
 share it yourself from Settings. Android's own backup can copy the app's settings and its
 listening history to your Google account or to a new device, depending on your device's backup
 settings. Your Music Assistant password and access token, and the identity this device uses as a
-speaker, are never included, so a restored device asks you to sign in again. Nothing else is sent
-anywhere. Uninstalling the app or clearing its data removes it from the device.
+speaker, are never included, so a restored device asks you to sign in again. Apart from what this
+policy describes, nothing is sent anywhere. Uninstalling the app or clearing its data removes it from the device.
 
 ## Permissions
 
 - **Microphone** (optional). Used only by the sync measurements: the output calibration and Auto
-  Sync. The sound is analyzed on the device and is never stored or uploaded.
+  Sync. The sound is analyzed on the device and is never stored or uploaded. Voice input does not
+  use this permission, because the speech recognizer does the recording.
 - **Location, Bluetooth scanning and physical activity** (optional). Used only by
   Follow Me, which detects the room you are in from nearby Bluetooth and Wi-Fi signals and uses the
   step detector to know when you move. Everything is processed on the device. Follow Me is off

@@ -12,12 +12,15 @@ Features:
 * Phone as a speaker (Sendspin): stream synchronised audio to this phone and play it together with your other speakers, in time.
 * Group playback: join the phone to a sync group and fine-tune per-speaker timing by ear.
 * Local recommendation engine: personalised Smart Mix and Genre Radio built from your own listening history, focused on music exploration and discovery.
+* AI Smart Mix (optional): a language model builds your mix, or one you describe by text or voice, through your own OpenAI, OpenRouter or compatible account.
 * Search across all your connected music providers.
 * Follow Me: room detection from Bluetooth fingerprints moves playback to the room you walk into.
 * Audiobooks and podcasts with chapter-aware controls.
 * Android Auto and Android TV support, and on Google Play an app for cars with Google built in (Android Automotive).
 
-Genres come from your Music Assistant library and from MusicBrainz, with no account or API key to set up; the recommendation data stays on the device. Artist bios and the few words about the playing album come from Wikipedia when Music Assistant has none.
+Genres come from your Music Assistant library and from MusicBrainz, with no account or API key to set up; the recommendation data stays on the device unless you turn on AI Smart Mix. Artist bios and the few words about the playing album come from Wikipedia when Music Assistant has none.
+
+AI Smart Mix is off until you turn it on and enter your own API key. Each mix then sends the provider you chose artist names and track titles from your listening history (titles of local files included), your likes, the artists you blocked or marked Not for me, your recent AI mixes, the day and time, and the text of your request. Your Music Assistant address and account are not sent. Voice input uses the speech recognizer installed on the phone.
 
 About permissions:
 
