@@ -115,6 +115,16 @@ import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
 import net.asksakis.massdroidv2.ui.components.formatAlbumTypeYear
 import net.asksakis.massdroidv2.ui.components.EqualizerBars
 import net.asksakis.massdroidv2.ui.components.MediaArtwork
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.domain.model.BrowseItem
 import net.asksakis.massdroidv2.domain.model.HomeItemTap
 import net.asksakis.massdroidv2.domain.model.MediaType
@@ -144,6 +154,12 @@ private val radioStartPhrases = listOf(
     "Dialing in the frequency...",
     "Unleashing the rhythm..."
 )
+
+/** One fixed line while the AI engine works: the rotating phrases describe what the classic engine does. */
+private const val AI_MIX_PHRASE = "The AI is choosing your tracks..."
+
+/** The line under the name of an AI mix that has just started. */
+private const val AI_MIX_STARTED_PHRASE = "Your AI mix is playing"
 
 private val smartMixPhrases = listOf(
     "Analyzing your taste...",
@@ -272,7 +288,12 @@ fun HomeScreen(
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val radioOverlayGenre by viewModel.radioOverlayGenre.collectAsStateWithLifecycle()
     val isBuildingSmartMix by viewModel.isBuildingSmartMix.collectAsStateWithLifecycle()
+    val isAiBuildingSmartMix by viewModel.isAiBuildingSmartMix.collectAsStateWithLifecycle()
     val smartMixMessage by viewModel.smartMixMessage.collectAsStateWithLifecycle()
+    val canDescribeMix by viewModel.canDescribeMix.collectAsStateWithLifecycle()
+    val recentMixRequests by viewModel.recentMixRequests.collectAsStateWithLifecycle()
+    val startedMixName by viewModel.startedMixName.collectAsStateWithLifecycle()
+    var showDescribeMix by rememberSaveable { mutableStateOf(false) }
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val connectionProbe by viewModel.connectionProbe.collectAsStateWithLifecycle()
     val pullToRefreshState = rememberPullToRefreshState()
@@ -281,6 +302,8 @@ fun HomeScreen(
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val cardMetrics = rememberDiscoverCardMetrics(isLandscape)
     val rowHeights = rememberDiscoverRowHeights(cardMetrics)
+    val listState = rememberLazyListState()
+    val atTop by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
@@ -290,10 +313,13 @@ fun HomeScreen(
                     message = smartMixMessage,
                     onMessageShown = { viewModel.clearSmartMixMessage() },
                     onClick = { guard { viewModel.makePlaylistForMe() } },
+                    // Only with the AI engine on: the classic engine cannot follow a description.
+                    onDescribe = if (canDescribeMix) ({ guard { showDescribeMix = true } }) else null,
                     // Beside the centred player in landscape there is room for the icon
                     // only: the label, the margin and the camera cutout together need more
                     // than the space the player leaves, so the two used to touch.
                     compact = isLandscape,
+                    atTop = atTop,
                     modifier = Modifier.padding(bottom = smartMixBottomInset())
                 )
             }
@@ -343,6 +369,7 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize().fadingEdges(),
                         verticalArrangement = Arrangement.spacedBy(cardMetrics.sectionSpacing),
                         contentPadding = PaddingValues(top = 8.dp, bottom = LocalMiniPlayerPadding.current + 96.dp)
@@ -436,10 +463,25 @@ fun HomeScreen(
             }
 
             // Smart mix overlay
-            if (isBuildingSmartMix) {
-                SmartMixOverlay()
+            if (isBuildingSmartMix || startedMixName != null) {
+                SmartMixOverlay(
+                    byAi = isAiBuildingSmartMix,
+                    startedName = startedMixName.takeIf { !isBuildingSmartMix },
+                    onNameShown = viewModel::clearStartedMixName
+                )
             }
         }
+    }
+
+    if (showDescribeMix) {
+        DescribeMixSheet(
+            recentRequests = recentMixRequests,
+            onDismiss = { showDescribeMix = false },
+            onConfirm = { request ->
+                showDescribeMix = false
+                viewModel.describeMix(request)
+            }
+        )
     }
 
     LaunchedEffect(showConnectionDialog) {
@@ -494,10 +536,54 @@ private fun SmartMixFab(
     message: String?,
     onMessageShown: () -> Unit,
     onClick: () -> Unit,
+    onDescribe: (() -> Unit)?,
     compact: Boolean,
+    atTop: Boolean,
     modifier: Modifier = Modifier
 ) {
     val sparkleScale = remember { Animatable(1f) }
+    val idle = !isBusy && message.isNullOrBlank()
+
+    // The Material button takes a click only, so the long press is read from its interactions.
+    // A press held for the platform's long press time opens the description sheet and marks the press, and
+    // the click that follows when the finger lifts is then dropped. A press that ends or is
+    // cancelled earlier (the finger left the button, a scroll took over) stops the wait, so it
+    // opens nothing. The mark is cleared by the click it drops, by a cancel (the sheet took
+    // over the press, so no click follows), or by the next press, not by the release, because
+    // the click of a press may arrive after its release. An accessibility click comes with no
+    // press, so it finds the mark cleared.
+    val interactions = remember { MutableInteractionSource() }
+    val longPressed = remember { mutableStateOf(false) }
+    val longPressMs = LocalViewConfiguration.current.longPressTimeoutMillis
+    val haptics = LocalHapticFeedback.current
+    val currentOnDescribe by rememberUpdatedState(onDescribe)
+    val currentIdle by rememberUpdatedState(idle)
+    LaunchedEffect(interactions) {
+        var waiting: Job? = null
+        interactions.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    longPressed.value = false
+                    waiting?.cancel()
+                    waiting = launch {
+                        delay(longPressMs)
+                        val open = currentOnDescribe
+                        if (open != null && currentIdle) {
+                            longPressed.value = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            open()
+                        }
+                    }
+                }
+                is PressInteraction.Release -> waiting?.cancel()
+                // A press the sheet took over ends with a cancel and no click, so its mark goes here.
+                is PressInteraction.Cancel -> {
+                    waiting?.cancel()
+                    longPressed.value = false
+                }
+            }
+        }
+    }
 
     // Keep the message visible in the FAB for a bit, then collapse back to "Smart Mix"
     // by asking the ViewModel to clear it. Calling onMessageShown BEFORE the delay would
@@ -531,72 +617,145 @@ private fun SmartMixFab(
     }
 
     val displayLabel = displayMessage ?: "Smart Mix"
-    // A compact button still opens out for a message, which is short-lived and is the only
-    // way the result of a build reaches the screen.
-    val expanded = !compact || displayMessage != null
+    // Both buttons shrink to their icons once the page is scrolled, so they cover less artwork.
+    val labelled = !compact && atTop
+    // A shrunk button still opens out for a message, which is short-lived and is the only way
+    // the result of a build reaches the screen.
+    val expanded = labelled || displayMessage != null
 
-    ExtendedFloatingActionButton(
-        onClick = { if (!isBusy && displayMessage == null) onClick() },
-        // No animateContentSize here: it clips to the rectangular layout bounds,
-        // which cuts the FAB's real elevation shadow at the rounded corners (ugly
-        // in light mode). The label's AnimatedContent already animates the width
-        // smoothly via its SizeTransform, and the elevation shadow now renders in
-        // full (like the mini player's).
-        // The elevation below is what the platform draws, and in this theme it is black
-        // under a button that is nearly black, so it disappears. This one is drawn and
-        // set by its own colour, and it lands on album art rather than on the background,
-        // which is where a shadow has something to darken.
-        modifier = modifier.dropShadow(
+    // The labelled button makes the description findable; the long press on Smart Mix opens it
+    // too. It leaves while a mix is built or a message shows, because Smart Mix needs the width
+    // then.
+    val describe: @Composable () -> Unit = {
+        if (onDescribe != null && idle) {
+            DescribeMixButton(expanded = labelled && bothLabelsFit(), onClick = onDescribe)
+        }
+    }
+    val smartMix: @Composable () -> Unit = {
+        ExtendedFloatingActionButton(
+            onClick = {
+                if (longPressed.value) {
+                    longPressed.value = false
+                } else if (!isBusy && displayMessage == null) {
+                    onClick()
+                }
+            },
+            interactionSource = interactions,
+            // No animateContentSize here: it clips to the rectangular layout bounds,
+            // which cuts the FAB's real elevation shadow at the rounded corners (ugly
+            // in light mode). The label's AnimatedContent already animates the width
+            // smoothly via its SizeTransform, and the elevation shadow now renders in
+            // full (like the mini player's).
+            // The elevation below is what the platform draws, and in this theme it is black
+            // under a button that is nearly black, so it disappears. This one is drawn and
+            // set by its own colour, and it lands on album art rather than on the background,
+            // which is where a shadow has something to darken.
+            modifier = Modifier
+                .dropShadow(
+                    shape = CircleShape,
+                    color = FAB_SHADOW_COLOR,
+                    blurRadius = FAB_SHADOW_BLUR
+                ),
+            expanded = expanded,
             shape = CircleShape,
-            color = FAB_SHADOW_COLOR,
-            blurRadius = FAB_SHADOW_BLUR
-        ),
+            containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            elevation = androidx.compose.material3.FloatingActionButtonDefaults.elevation(
+                defaultElevation = 6.dp
+            ),
+            icon = {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = Color(0xFFD8D8D8)
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.AutoAwesome,
+                        // Material hides the label from accessibility, also while it shows, so
+                        // the icon carries the button's name.
+                        contentDescription = displayLabel,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = sparkleScale.value
+                            scaleY = sparkleScale.value
+                        }
+                    )
+                }
+            },
+            text = {
+                AnimatedContent(
+                    targetState = displayLabel,
+                    transitionSpec = {
+                        (fadeIn(tween(220)) + slideInHorizontally(tween(260)) { width -> width / 3 })
+                            .togetherWith(
+                                fadeOut(tween(180)) + slideOutHorizontally(tween(200)) { width -> -width / 3 }
+                            )
+                    },
+                    label = "SmartMixFabText"
+                ) { text ->
+                    Text(
+                        text = text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        )
+    }
+    if (compact) {
+        // Beside the centred player in landscape there is no width for a second button.
+        Column(
+            modifier = modifier,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(FAB_GAP)
+        ) {
+            describe()
+            smartMix()
+        }
+    } else {
+        Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FAB_GAP)
+        ) {
+            describe()
+            smartMix()
+        }
+    }
+}
+
+/** Opens the description of an AI mix. It looks like the Smart Mix button it stands beside. */
+@Composable
+private fun DescribeMixButton(expanded: Boolean, onClick: () -> Unit) {
+    ExtendedFloatingActionButton(
+        onClick = onClick,
+        modifier = Modifier
+            .dropShadow(shape = CircleShape, color = FAB_SHADOW_COLOR, blurRadius = FAB_SHADOW_BLUR),
         expanded = expanded,
         shape = CircleShape,
         containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        elevation = androidx.compose.material3.FloatingActionButtonDefaults.elevation(
-            defaultElevation = 6.dp
-        ),
         icon = {
-            if (isBusy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                    color = Color(0xFFD8D8D8)
-                )
-            } else {
-                Icon(
-                    Icons.Default.AutoAwesome,
-                    // The label says it while it shows; collapsed, the icon is all there is.
-                    contentDescription = if (expanded) null else displayLabel,
-                    modifier = Modifier.graphicsLayer {
-                        scaleX = sparkleScale.value
-                        scaleY = sparkleScale.value
-                    }
-                )
-            }
+            Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = "Describe your mix")
         },
-        text = {
-            AnimatedContent(
-                targetState = displayLabel,
-                transitionSpec = {
-                    (fadeIn(tween(220)) + slideInHorizontally(tween(260)) { width -> width / 3 })
-                        .togetherWith(
-                            fadeOut(tween(180)) + slideOutHorizontally(tween(200)) { width -> -width / 3 }
-                        )
-                },
-                label = "SmartMixFabText"
-            ) { text ->
-                Text(
-                    text = text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
+        text = { Text("Describe", maxLines = 1) }
     )
 }
+
+/**
+ * Whether Describe and Smart Mix fit side by side with their labels. The icons and the margins
+ * keep their width, and the labels grow with the font size.
+ */
+@Composable
+private fun bothLabelsFit(): Boolean {
+    val configuration = LocalConfiguration.current
+    return configuration.screenWidthDp >= FAB_PAIR_FIXED_DP + FAB_PAIR_LABELS_DP * configuration.fontScale
+}
+
+private const val FAB_PAIR_FIXED_DP = 200
+private const val FAB_PAIR_LABELS_DP = 160
+private val FAB_GAP = 8.dp
 
 private const val SMART_MIX_MESSAGE_MS = 3_500L
 
@@ -911,8 +1070,13 @@ private fun RadioStartOverlay(genre: String) {
     }
 }
 
+/**
+ * The overlay of a Smart Mix that is being built. With [startedName], the name of an AI mix
+ * that has just started, it shows that name until the ViewModel clears it; a tap closes it at
+ * once through [onNameShown].
+ */
 @Composable
-private fun SmartMixOverlay() {
+private fun SmartMixOverlay(byAi: Boolean, startedName: String? = null, onNameShown: () -> Unit = {}) {
     var phrase by remember { mutableStateOf(smartMixPhrases.random()) }
 
     LaunchedEffect(Unit) {
@@ -925,7 +1089,8 @@ private fun SmartMixOverlay() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)),
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+            .then(if (startedName != null) Modifier.clickable(onClick = onNameShown) else Modifier),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -939,7 +1104,7 @@ private fun SmartMixOverlay() {
             )
             Spacer(modifier = Modifier.height(20.dp))
             Text(
-                text = "Creating Smart Mix",
+                text = startedName ?: if (byAi) "Creating AI Smart Mix" else "Creating Smart Mix",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
@@ -947,7 +1112,11 @@ private fun SmartMixOverlay() {
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = phrase,
+                text = when {
+                    startedName != null -> AI_MIX_STARTED_PHRASE
+                    byAi -> AI_MIX_PHRASE
+                    else -> phrase
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

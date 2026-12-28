@@ -11,6 +11,106 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface PlayHistoryDao {
 
+    // region AI Smart Mix material. Each query names a track by its primary artist and also lists
+    // every credited artist, see AiMaterialRow.
+
+    // Tracks liked since :since and not unliked after that like. "Not for me" wins over a like.
+    @Query(
+        """
+        SELECT t.uri AS trackUri, t.name AS trackName, a.name AS artistName, a.uri AS artistUri,
+               t.score AS score, t.score_updated_at AS scoreUpdatedAt,
+               (SELECT GROUP_CONCAT(n, char(31)) FROM (
+                    SELECT ca.name AS n FROM track_artists cx JOIN artists ca ON ca.uri = cx.artist_uri
+                    WHERE cx.track_uri = t.uri ORDER BY cx.rowid)) AS creditedNames,
+               (SELECT GROUP_CONCAT(u, char(31)) FROM (
+                    SELECT cx.artist_uri AS u FROM track_artists cx
+                    WHERE cx.track_uri = t.uri ORDER BY cx.rowid)) AS creditedUris,
+               NULL AS origin, NULL AS listenedMs, NULL AS duration
+        FROM tracks t
+        JOIN track_artists ta ON ta.track_uri = t.uri
+             AND ta.rowid = (SELECT MIN(x.rowid) FROM track_artists x WHERE x.track_uri = t.uri)
+        JOIN artists a ON a.uri = ta.artist_uri
+        WHERE t.disliked_at IS NULL
+          AND EXISTS (
+              SELECT 1 FROM smart_feedback f
+              WHERE f.track_uri = t.uri AND f.action = 'like' AND f.created_at > :since
+                AND NOT EXISTS (
+                    SELECT 1 FROM smart_feedback u
+                    WHERE u.track_uri = t.uri AND u.action = 'unlike' AND u.created_at > f.created_at
+                )
+          )
+        """
+    )
+    suspend fun getAiMaterialLiked(since: Long): List<AiMaterialRow>
+
+    // Plays since :since, one row per track and origin with the longest listen. Which origins
+    // count, and how long a listen has to be, is decided by the caller (aiPlayedPoolOf), so the
+    // rule is in one tested place and not in SQL.
+    @Query(
+        """
+        SELECT t.uri AS trackUri, t.name AS trackName, a.name AS artistName, a.uri AS artistUri,
+               t.score AS score, t.score_updated_at AS scoreUpdatedAt,
+               (SELECT GROUP_CONCAT(n, char(31)) FROM (
+                    SELECT ca.name AS n FROM track_artists cx JOIN artists ca ON ca.uri = cx.artist_uri
+                    WHERE cx.track_uri = t.uri ORDER BY cx.rowid)) AS creditedNames,
+               (SELECT GROUP_CONCAT(u, char(31)) FROM (
+                    SELECT cx.artist_uri AS u FROM track_artists cx
+                    WHERE cx.track_uri = t.uri ORDER BY cx.rowid)) AS creditedUris,
+               ph.origin AS origin, MAX(COALESCE(ph.listened_ms, 0)) AS listenedMs, t.duration AS duration
+        FROM play_history ph
+        JOIN tracks t ON t.uri = ph.track_uri
+        JOIN track_artists ta ON ta.track_uri = t.uri
+             AND ta.rowid = (SELECT MIN(x.rowid) FROM track_artists x WHERE x.track_uri = t.uri)
+        JOIN artists a ON a.uri = ta.artist_uri
+        WHERE ph.played_at > :since AND t.disliked_at IS NULL AND t.score > 0
+        GROUP BY t.uri, ph.origin
+        """
+    )
+    suspend fun getAiMaterialPlayed(since: Long): List<AiMaterialRow>
+
+    // Long-term favourites: tracks with a positive score that no signal has touched since :before.
+    // No ORDER BY or LIMIT here: a stored score says nothing until it is faded to today, which a
+    // query cannot compute, so the caller ranks the rows (aiMaterialPools).
+    @Query(
+        """
+        SELECT t.uri AS trackUri, t.name AS trackName, a.name AS artistName, a.uri AS artistUri,
+               t.score AS score, t.score_updated_at AS scoreUpdatedAt,
+               (SELECT GROUP_CONCAT(n, char(31)) FROM (
+                    SELECT ca.name AS n FROM track_artists cx JOIN artists ca ON ca.uri = cx.artist_uri
+                    WHERE cx.track_uri = t.uri ORDER BY cx.rowid)) AS creditedNames,
+               (SELECT GROUP_CONCAT(u, char(31)) FROM (
+                    SELECT cx.artist_uri AS u FROM track_artists cx
+                    WHERE cx.track_uri = t.uri ORDER BY cx.rowid)) AS creditedUris,
+               NULL AS origin, NULL AS listenedMs, NULL AS duration
+        FROM tracks t
+        JOIN track_artists ta ON ta.track_uri = t.uri
+             AND ta.rowid = (SELECT MIN(x.rowid) FROM track_artists x WHERE x.track_uri = t.uri)
+        JOIN artists a ON a.uri = ta.artist_uri
+        WHERE t.disliked_at IS NULL AND t.score > 0 AND t.score_updated_at < :before
+        """
+    )
+    suspend fun getAiMaterialLongTerm(before: Long): List<AiMaterialRow>
+
+    // Artists of the most recent "Not for me" tracks, each name once, newest first. Only the
+    // primary artist (lowest rowid, see AiMaterialRow) is named: a featured guest on one rejected
+    // track is not an artist the listener rejected.
+    @Query(
+        """
+        SELECT a.name
+        FROM tracks t
+        JOIN track_artists ta ON ta.track_uri = t.uri
+             AND ta.rowid = (SELECT MIN(x.rowid) FROM track_artists x WHERE x.track_uri = t.uri)
+        JOIN artists a ON a.uri = ta.artist_uri
+        WHERE t.disliked_at IS NOT NULL
+        GROUP BY a.name
+        ORDER BY MAX(t.disliked_at) DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentlyDislikedArtistNames(limit: Int): List<String>
+
+    // endregion
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAlbum(album: AlbumEntity)
 
@@ -994,7 +1094,7 @@ interface PlayHistoryDao {
         -- play once per credited artist, so COUNT(*) read a collaboration heard
         -- once as two plays.
         HAVING COUNT(DISTINCT ph.id) > 1
-            OR SUM(CASE WHEN ph.origin IN ('smart_mix', 'genre_radio') THEN 0 ELSE 1 END) > 0
+            OR SUM(CASE WHEN ph.origin IN ($GENERATED_ORIGINS_SQL) THEN 0 ELSE 1 END) > 0
         ORDER BY lastPlayedAt DESC
         """
     )
@@ -1571,6 +1671,37 @@ data class GenreArtistUri(
     @ColumnInfo(name = "artistUri") val artistUri: String,
     @ColumnInfo(name = "artistName") val artistName: String
 )
+
+/**
+ * A track for the AI Smart Mix material, with its primary artist and all its credited artists.
+ *
+ * `track_artists` has no credit order column, so the primary artist is the row with the lowest
+ * rowid. That is best effort: recordPlay inserts the artists in credit order, but
+ * consolidateProviderArtistMappings deletes provider rows and keeps a later library row, and
+ * copyTrackArtistLinks appends rows, so a featured artist can become the lowest rowid. A wrong
+ * primary only changes the name the prompt shows for the track. Anything that must hold for the
+ * whole credit, the blocked artist check above all, has to use [creditedNames] and [creditedUris].
+ */
+data class AiMaterialRow(
+    @ColumnInfo(name = "trackUri") val trackUri: String,
+    @ColumnInfo(name = "trackName") val trackName: String,
+    @ColumnInfo(name = "artistName") val artistName: String,
+    @ColumnInfo(name = "artistUri") val artistUri: String,
+    /** The STORED score; map it through `effectiveTrackScore` before use. */
+    @ColumnInfo(name = "score") val score: Double,
+    @ColumnInfo(name = "scoreUpdatedAt") val scoreUpdatedAt: Long,
+    /** For a played row: the origin of the plays this row sums up. Null for the other sources. */
+    @ColumnInfo(name = "origin") val origin: String? = null,
+    /** For a played row: the longest listen among those plays. */
+    @ColumnInfo(name = "listenedMs") val listenedMs: Long? = null,
+    @ColumnInfo(name = "duration") val duration: Double? = null,
+    /** The names of all credited artists, joined with [AI_MATERIAL_CREDIT_SEPARATOR]. */
+    @ColumnInfo(name = "creditedNames") val creditedNames: String? = null,
+    @ColumnInfo(name = "creditedUris") val creditedUris: String? = null
+)
+
+/** The unit separator, char(31) in the queries: a control character no artist name holds. */
+const val AI_MATERIAL_CREDIT_SEPARATOR = '\u001F'
 
 data class GenreCoOccurrence(
     val genre1: String,

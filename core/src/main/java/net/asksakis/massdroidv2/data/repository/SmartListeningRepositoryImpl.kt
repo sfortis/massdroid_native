@@ -26,6 +26,7 @@ import net.asksakis.massdroidv2.domain.repository.MixExcludedTracks
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
 import net.asksakis.massdroidv2.domain.repository.aliasesOrEmpty
+import net.asksakis.massdroidv2.domain.recommendation.FULL_LISTEN_RATIO
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.domain.recommendation.genreKey
 import net.asksakis.massdroidv2.domain.recommendation.MIX_EXCLUSION_SCORE
@@ -160,7 +161,7 @@ class SmartListeningRepositoryImpl @Inject constructor(
     @VisibleForTesting
     internal fun generatedListenScale(origin: PlayOrigin, signal: Double): Double = when {
         signal <= 0.0 -> 1.0
-        origin != PlayOrigin.SMART_MIX && origin != PlayOrigin.GENRE_RADIO -> 1.0
+        !origin.generated -> 1.0
         signal >= FULL_LISTEN_SIGNAL -> GENERATED_FULL_LISTEN_SCALE
         else -> GENERATED_PARTIAL_LISTEN_SCALE
     }
@@ -452,7 +453,7 @@ class SmartListeningRepositoryImpl @Inject constructor(
             ratio < 0.15 -> -0.20
             ratio < 0.30 -> -0.05
             ratio < 0.50 -> 0.08
-            ratio < 0.75 -> 0.18
+            ratio < FULL_LISTEN_RATIO -> 0.18
             else -> FULL_LISTEN_SIGNAL
         }
     }

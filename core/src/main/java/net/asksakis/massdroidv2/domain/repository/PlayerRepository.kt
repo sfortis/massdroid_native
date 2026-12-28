@@ -139,10 +139,16 @@ interface PlayerRepository {
         val token: Long,
     )
 
+    /** A list the app generated for a queue: its [name], when it has one, and its tracks in queue order. */
+    data class GeneratedQueue(val name: String?, val trackUris: List<String>)
+
     enum class QueueFilterMode {
         NORMAL,
         SMART_GENERATED,
-        RADIO_SMART
+        RADIO_SMART,
+
+        /** A list the AI Smart Mix engine chose. It is filtered like [SMART_GENERATED] and recorded under its own origin. */
+        AI_GENERATED
     }
 
     fun requireSelectedPlayerId(): String?
@@ -267,9 +273,43 @@ interface PlayerRepository {
      *
      * [delivered] are the tracks the list holds, when the app chose them. They let a reconnect
      * keep the mode only while the queue still plays that list; without them (a server radio)
-     * the mode does not survive a reconnect.
+     * the mode does not survive a reconnect. [name] is the title of the list, when it has one;
+     * it is kept with the list and gone with it (see [generatedQueue]).
      */
-    fun prepareQueueFilterMode(playerId: String, mode: QueueFilterMode, delivered: List<Track> = emptyList()): QueueFilterMode?
+    fun prepareQueueFilterMode(
+        playerId: String,
+        mode: QueueFilterMode,
+        delivered: List<Track> = emptyList(),
+        name: String? = null,
+    ): QueueFilterMode?
+
+    /**
+     * The list the app generated for the queue under [mode], or null when [isGeneratedQueue] is
+     * false. Nothing else keeps the name or the tracks of a generated list, so both are gone as
+     * soon as the queue no longer plays it.
+     */
+    fun generatedQueue(playerId: String, mode: QueueFilterMode): GeneratedQueue?
+
+    /**
+     * Whether the queue still plays a list the app generated under [mode]. False once the app
+     * played, cleared or transferred something else on it, once the queue's own updates showed
+     * that it left the list (replaced by another client, emptied, a track of another origin
+     * playing), and while the connection is down. Until an update has shown a track of the list
+     * as the current item, the answer rests on the app's own bookkeeping alone.
+     */
+    fun isGeneratedQueue(playerId: String, mode: QueueFilterMode): Boolean
+
+    /**
+     * Marks the queue as holding no generated list, but only when its mode is [mode]. For a
+     * command that takes one kind of generated list off a queue and must leave the others alone.
+     */
+    fun endGeneratedQueue(playerId: String, mode: QueueFilterMode)
+
+    /**
+     * Adds [tracks] to the list the app generated for the queue, after they were appended to
+     * it. Nothing happens when the queue no longer holds a generated list.
+     */
+    fun extendGeneratedQueue(playerId: String, tracks: List<Track>)
 
     /** Filters the queue under the mode [prepareQueueFilterMode] set, now that it holds the list. */
     fun commitQueueFilterMode(playerId: String)

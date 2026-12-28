@@ -120,6 +120,7 @@ fun QueueSheet(
     val hasMore by viewModel.hasMore.collectAsStateWithLifecycle()
     val totalCount by viewModel.totalCount.collectAsStateWithLifecycle()
     val source by viewModel.source.collectAsStateWithLifecycle()
+    val aiMix by viewModel.aiMix.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val currentQueueItemId by viewModel.currentQueueItemId.collectAsStateWithLifecycle()
     val isAudiobook by viewModel.isAudiobook.collectAsStateWithLifecycle()
@@ -218,6 +219,8 @@ fun QueueSheet(
                         // one thing the items on screen cannot tell them.
                         text = when {
                             chapterMode -> audiobookTitle ?: "Chapters"
+                            // An AI mix has a name of its own, for as long as the queue is that mix.
+                            aiMix != null -> aiMix?.name ?: source?.name ?: "Queue"
                             else -> source?.name ?: "Queue"
                         },
                         style = MaterialTheme.typography.titleLarge,
@@ -241,7 +244,10 @@ fun QueueSheet(
                             }
                             // The kind of thing leads, so the line reads as a description
                             // of the title above it rather than as a second title.
-                            source?.let { "${sourceLabel(it.mediaType)} · $count" } ?: count
+                            when {
+                                aiMix != null -> "AI mix · $count"
+                                else -> source?.let { "${sourceLabel(it.mediaType)} · $count" } ?: count
+                            }
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -255,7 +261,10 @@ fun QueueSheet(
                             viewModel.getPlaylists()
                             showSaveQueueDialog = true
                         }) {
-                            Icon(Icons.Default.PlaylistAdd, contentDescription = "Save queue to playlist")
+                            Icon(
+                                Icons.Default.PlaylistAdd,
+                                contentDescription = if (aiMix != null) "Save mix as playlist" else "Save queue to playlist"
+                            )
                         }
                     }
                     MdIconButton(onClick = { showQueueMenu = true }) {

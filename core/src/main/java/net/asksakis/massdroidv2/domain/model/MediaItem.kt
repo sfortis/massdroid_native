@@ -69,7 +69,12 @@ data class Track(
      * from a container. Anything that picks a track ON the server's behalf, such as the start
      * item of a playlist, has to agree with it or the server finds nothing.
      */
-    val available: Boolean = true
+    val available: Boolean = true,
+    /**
+     * The provider's note on which recording this is, kept apart from [name] by some providers
+     * ("Mixed", "2011 Remaster", "Live"). Null when there is none.
+     */
+    val version: String? = null,
 )
 
 /**

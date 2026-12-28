@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -21,6 +22,8 @@ import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.data.websocket.SessionEventBus
 import net.asksakis.massdroidv2.domain.discover.DiscoverFeedStore
 import net.asksakis.massdroidv2.domain.discover.MixLauncher
+import net.asksakis.massdroidv2.domain.recommendation.MixPlaybackOrchestrator.MixResult
+import net.asksakis.massdroidv2.domain.recommendation.ai.sanitizeMixRequest
 import net.asksakis.massdroidv2.presentation.discover.userMessage
 import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
@@ -37,6 +40,9 @@ private const val CONNECTION_PING_SAMPLES = 3
 private const val CONNECTION_PING_TIMEOUT_MS = 3_000L
 private const val CONNECTION_PING_INTERVAL_MS = 1_200L
 private const val CONNECTION_PING_HISTORY_LIMIT = 24
+
+/** How long the name of an AI mix that just started stays over Home. */
+private const val MIX_NAME_SHOWN_MS = 1_500L
 
 data class ConnectionProbeState(
     val inProgress: Boolean = false,
@@ -66,6 +72,7 @@ class DiscoverViewModel @Inject constructor(
     private val shortcutDispatcher: ShortcutActionDispatcher,
     private val appUpdateChecker: net.asksakis.massdroidv2.data.update.AppUpdateChecker,
     private val sessionEventBus: SessionEventBus,
+    aiMixSettingsStore: net.asksakis.massdroidv2.data.ai.AiMixSettingsStore,
 ) : ViewModel() {
 
     val sections: StateFlow<List<DiscoverSection>> = feedStore.state.map { it.sections }
@@ -86,6 +93,24 @@ class DiscoverViewModel @Inject constructor(
     val isBuildingSmartMix: StateFlow<Boolean> = ownActivity
         .map { it == MixLauncher.Mix.SmartMix }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val isAiBuildingSmartMix: StateFlow<Boolean> = mixLauncher.aiBuilding
+    /**
+     * True while the AI engine is on, which is when a long press on the Smart Mix button opens
+     * the dialog for a described mix. A settings read that fails reads as off.
+     */
+    val canDescribeMix: StateFlow<Boolean> = aiMixSettingsStore.settings
+        .map { it.enabled }
+        .catch { emit(false) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /** The last requests that built a mix, newest first, offered for reuse in the dialog. */
+    val recentMixRequests: StateFlow<List<String>> = aiMixSettingsStore.recentRequests
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** The name of the AI mix that just started, shown over Home until [clearStartedMixName]. */
+    private val _startedMixName = MutableStateFlow<String?>(null)
+    val startedMixName: StateFlow<String?> = _startedMixName.asStateFlow()
     private val _smartMixMessage = MutableStateFlow<String?>(null)
     val smartMixMessage: StateFlow<String?> = _smartMixMessage.asStateFlow()
     val connectionState: StateFlow<ConnectionState> = wsClient.connectionState
@@ -102,6 +127,7 @@ class DiscoverViewModel @Inject constructor(
             mixLauncher.outcomes.collect { outcome ->
                 if (outcome.mix != ownMix.value) return@collect
                 ownMix.value = null
+                showStartedMixName((outcome.result as? MixResult.AiStarted)?.name)
                 outcome.userMessage()?.let { _smartMixMessage.value = it }
             }
         }
@@ -109,6 +135,7 @@ class DiscoverViewModel @Inject constructor(
             sessionEventBus.resets.collect {
                 connectionProbeJob?.cancel()
                 ownMix.value = null
+                clearStartedMixName()
                 _smartMixMessage.value = null
                 _connectionProbe.value = ConnectionProbeState()
             }
@@ -155,6 +182,45 @@ class DiscoverViewModel @Inject constructor(
         claimOwnMix(MixLauncher.Mix.SmartMix) { mixLauncher.startSmartMix(queueId) }
     }
 
+    /**
+     * Builds an AI mix to [request], what the listener typed. A request that is empty once it is
+     * cleaned ([sanitizeMixRequest]) starts nothing.
+     */
+    fun describeMix(request: String) {
+        val text = sanitizeMixRequest(request)
+        if (text.isEmpty()) return
+        val queueId = playerRepository.selectedPlayer.value?.playerId
+        if (queueId.isNullOrBlank()) {
+            _smartMixMessage.value = "Select a player first"
+            return
+        }
+        val started = claimOwnMix(MixLauncher.Mix.SmartMix) { mixLauncher.startSmartMix(queueId, text) }
+        // The press is ignored while another mix builds, and the typed request would be lost unseen.
+        if (!started) _smartMixMessage.value = "Another mix is being built. Try again when it plays."
+    }
+
+    fun clearStartedMixName() {
+        startedNameJob?.cancel()
+        _startedMixName.value = null
+    }
+
+    /**
+     * Shows [name] for [MIX_NAME_SHOWN_MS] and clears it. The timer runs here and not in the
+     * overlay, so a name is not shown again minutes later when Home returns to the screen.
+     */
+    private fun showStartedMixName(name: String?) {
+        startedNameJob?.cancel()
+        _startedMixName.value = name
+        if (name != null) {
+            startedNameJob = viewModelScope.launch {
+                delay(MIX_NAME_SHOWN_MS)
+                _startedMixName.value = null
+            }
+        }
+    }
+
+    private var startedNameJob: Job? = null
+
     fun startGenreRadio(genre: String) {
         val queueId = playerRepository.requireSelectedPlayerId() ?: return
         claimOwnMix(MixLauncher.Mix.GenreRadio(genre)) { mixLauncher.startGenreRadio(queueId, genre) }
@@ -162,10 +228,10 @@ class DiscoverViewModel @Inject constructor(
 
     // Recorded before the start, because a refusal (no matching artists, no player) is published
     // at once; an ignored press (another mix is building) puts back the mix this screen owned.
-    private inline fun claimOwnMix(mix: MixLauncher.Mix, start: () -> Boolean) {
+    private inline fun claimOwnMix(mix: MixLauncher.Mix, start: () -> Boolean): Boolean {
         val previous = ownMix.value
         ownMix.value = mix
-        if (!start()) ownMix.value = previous
+        return start().also { if (!it) ownMix.value = previous }
     }
 
     fun clearSmartMixMessage() {

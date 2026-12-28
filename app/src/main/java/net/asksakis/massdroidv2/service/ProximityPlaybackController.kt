@@ -210,6 +210,8 @@ class ProximityPlaybackController(
                 return
             }
             rememberRoomPlaybackCommand(room, uri)
+            // The room's own playlist replaces whatever the queue held, a generated mix included.
+            playerRepository.setQueueFilterMode(room.playerId, PlayerRepository.QueueFilterMode.NORMAL)
             musicRepository.playMedia(room.playerId, uri, option = "replace")
             if (playback.shuffle) {
                 try {

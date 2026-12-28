@@ -73,6 +73,9 @@ class SmartListeningSignalsTest {
         val full = repo.scaleListenSignal(listenedMs = 175_000, durationSec = dur)
         assertThat(repo.generatedListenScale(PlayOrigin.SMART_MIX, full)).isEqualTo(0.5)
         assertThat(repo.generatedListenScale(PlayOrigin.GENRE_RADIO, full)).isEqualTo(0.5)
+        assertThat(repo.generatedListenScale(PlayOrigin.AI_MIX, full)).isEqualTo(0.5)
+        assertThat(repo.generatedListenScale(PlayOrigin.ORGANIC, full)).isEqualTo(1.0)
+        assertThat(PlayOrigin.from("ai_mix")).isEqualTo(PlayOrigin.AI_MIX)
     }
 
     @Test

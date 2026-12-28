@@ -23,6 +23,7 @@ import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.domain.recommendation.distinctGenres
 import net.asksakis.massdroidv2.domain.recommendation.genreKey
 import net.asksakis.massdroidv2.domain.recommendation.normalizeGenre
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.recommendation.trackIdentityKey
 import net.asksakis.massdroidv2.domain.repository.CommandNotSentException
 import net.asksakis.massdroidv2.domain.repository.LocalPlaybackGate
@@ -641,6 +642,7 @@ class PlayerRepositoryImpl @Inject constructor(
                         json.decodeFromJsonElement<ServerQueue>(it)
                     } ?: return@collect
 
+                    observeGeneratedQueue(serverQueue)
                     // Play history: track all queues, not just selected
                     trackPlayHistory(serverQueue)
 
@@ -1192,7 +1194,8 @@ class PlayerRepositoryImpl @Inject constructor(
         return when (queueFilterModeByQueue[queueId] ?: PlayerRepository.QueueFilterMode.NORMAL) {
             PlayerRepository.QueueFilterMode.NORMAL -> false
             PlayerRepository.QueueFilterMode.SMART_GENERATED,
-            PlayerRepository.QueueFilterMode.RADIO_SMART -> true
+            PlayerRepository.QueueFilterMode.RADIO_SMART,
+            PlayerRepository.QueueFilterMode.AI_GENERATED -> true
         }
     }
 
@@ -1535,13 +1538,7 @@ class PlayerRepositoryImpl @Inject constructor(
      * claiming an unproven play as real taste is the mistake this column exists to
      * stop.
      */
-    private fun playOriginForQueue(queueId: String): PlayOrigin =
-        when (queueFilterModeByQueue[queueId]) {
-            PlayerRepository.QueueFilterMode.NORMAL -> PlayOrigin.ORGANIC
-            PlayerRepository.QueueFilterMode.SMART_GENERATED -> PlayOrigin.SMART_MIX
-            PlayerRepository.QueueFilterMode.RADIO_SMART -> PlayOrigin.GENRE_RADIO
-            null -> PlayOrigin.UNKNOWN
-        }
+    private fun playOriginForQueue(queueId: String): PlayOrigin = playOriginOf(queueFilterModeByQueue[queueId])
 
     override fun setQueueFilterMode(playerId: String, mode: PlayerRepository.QueueFilterMode) {
         // Key the filter mode by the player's ACTIVE queue id, the same id the
@@ -1562,19 +1559,62 @@ class PlayerRepositoryImpl @Inject constructor(
     override fun prepareQueueFilterMode(
         playerId: String,
         mode: PlayerRepository.QueueFilterMode,
-        delivered: List<Track>
+        delivered: List<Track>,
+        name: String?
     ): PlayerRepository.QueueFilterMode? {
         val queueId = effectiveQueueId(playerId) ?: playerId
         if (delivered.isEmpty()) {
             generatedQueueContent.remove(queueId)
         } else {
-            generatedQueueContent[queueId] = GeneratedQueueContent.of(delivered)
+            generatedQueueContent[queueId] = GeneratedQueueContent.of(delivered, name)
         }
         return queueFilterModeByQueue.put(queueId, mode)
     }
 
+    override fun isGeneratedQueue(playerId: String, mode: PlayerRepository.QueueFilterMode): Boolean {
+        val queueId = effectiveQueueId(playerId) ?: playerId
+        val content = generatedQueueContent[queueId] ?: return false
+        return queueFilterModeByQueue[queueId] == mode && content.playback != GeneratedQueuePlayback.LOST
+    }
+
+    override fun generatedQueue(playerId: String, mode: PlayerRepository.QueueFilterMode): PlayerRepository.GeneratedQueue? {
+        if (!isGeneratedQueue(playerId, mode)) return null
+        val content = generatedQueueContent[effectiveQueueId(playerId) ?: playerId] ?: return null
+        return PlayerRepository.GeneratedQueue(content.name, content.orderedUris)
+    }
+
+    /**
+     * Follows, from the queue's own updates, whether a queue still plays the list the app
+     * generated for it. Only [isGeneratedQueue] reads the result. The mode and the list are not
+     * changed here, so the filtering of a mix and its handling at a disconnect stay as they are.
+     */
+    private fun observeGeneratedQueue(serverQueue: ServerQueue) {
+        generatedQueueContent.computeIfPresent(serverQueue.queueId) { _, content ->
+            val item = serverQueue.currentItem?.mediaItem
+            val held = item?.let { content.holds(it.uri, trackIdentityKey(it.artists?.firstOrNull()?.name, it.name)) }
+            content.observed(hasItems = serverQueue.items > 0, currentItemHeld = held)
+        }
+    }
+
+    /** The stored mode of a queue, for tests of what the generated-queue check leaves untouched. */
+    @VisibleForTesting
+    internal fun filterModeOf(queueId: String): PlayerRepository.QueueFilterMode? = queueFilterModeByQueue[queueId]
+
+    override fun endGeneratedQueue(playerId: String, mode: PlayerRepository.QueueFilterMode) {
+        val queueId = effectiveQueueId(playerId) ?: playerId
+        if (queueFilterModeByQueue[queueId] == mode) setQueueFilterMode(playerId, PlayerRepository.QueueFilterMode.NORMAL)
+    }
+
+    override fun extendGeneratedQueue(playerId: String, tracks: List<Track>) {
+        val queueId = effectiveQueueId(playerId) ?: playerId
+        generatedQueueContent.computeIfPresent(queueId) { _, content -> content.plus(tracks) }
+    }
+
     override fun commitQueueFilterMode(playerId: String) {
         val queueId = effectiveQueueId(playerId) ?: playerId
+        // Only what the queue reports from here on says whether it plays the list: an update
+        // that arrived while the replace was on its way may still describe the old queue.
+        generatedQueueContent.computeIfPresent(queueId) { _, content -> content.with(GeneratedQueuePlayback.UNCONFIRMED) }
         if (playerId == selectedPlayerId) {
             scheduleBlockedQueueCleanup(queueId, reason = "queue_filter_mode", force = true)
         }
@@ -2841,20 +2881,105 @@ internal fun shouldRecordPlay(
  * The tracks of a list the app generated for a queue, by uri and by recording identity
  * ([trackIdentityKey]), for telling after a reconnect whether the queue still plays that list.
  */
-internal class GeneratedQueueContent(private val uris: Set<String>, private val identityKeys: Set<String>) {
+internal class GeneratedQueueContent(
+    /** Insertion ordered, so [orderedUris] is the order the tracks were put on the queue. */
+    private val uris: LinkedHashSet<String>,
+    private val identityKeys: Set<String>,
+    /** Whether the queue was seen playing this list. Read only by `isGeneratedQueue`. */
+    val playback: GeneratedQueuePlayback = GeneratedQueuePlayback.UNCONFIRMED,
+    /** The title of the list, when it has one (an AI mix). */
+    val name: String? = null,
+) {
+    /** The tracks in the order they were put on the queue. */
+    val orderedUris: List<String> get() = uris.toList()
 
     /** Whether the track with [uri] and [identityKey] is one of the list's tracks. */
     fun holds(uri: String, identityKey: String): Boolean =
         uri in uris || (identityKey.isNotBlank() && identityKey in identityKeys)
 
+    /** The list with [tracks] added, for a list that grows while it plays. */
+    fun plus(tracks: List<Track>): GeneratedQueueContent =
+        of(tracks).let { added ->
+            GeneratedQueueContent(LinkedHashSet(uris).apply { addAll(added.uris) }, identityKeys + added.identityKeys, playback, name)
+        }
+
+    fun with(playback: GeneratedQueuePlayback): GeneratedQueueContent =
+        if (playback == this.playback) this else GeneratedQueueContent(uris, identityKeys, playback, name)
+
+    /** The list after one update of its queue, see [nextGeneratedPlayback]. */
+    fun observed(hasItems: Boolean, currentItemHeld: Boolean?): GeneratedQueueContent =
+        with(nextGeneratedPlayback(playback, hasItems, currentItemHeld))
+
     companion object {
-        fun of(tracks: List<Track>) = GeneratedQueueContent(
-            uris = tracks.mapNotNullTo(mutableSetOf()) { it.uri.takeIf(String::isNotBlank) },
+        fun of(tracks: List<Track>, name: String? = null) = GeneratedQueueContent(
+            name = name,
+            uris = tracks.mapNotNullTo(LinkedHashSet()) { it.uri.takeIf(String::isNotBlank) },
             identityKeys = tracks.mapNotNullTo(mutableSetOf()) { track ->
-                trackIdentityKey(track.artistNames.substringBefore(","), track.name).takeIf(String::isNotBlank)
+                // The lead artist as the queue reports it: the first credited one. Cutting the
+                // joined names at a comma would split "Earth, Wind & Fire".
+                trackIdentityKey(trackFirstArtistName(track), track.name).takeIf(String::isNotBlank)
             }
         )
     }
+}
+
+/** The origin recorded for a play on a queue with [mode]. A queue whose mode was never seen is not claimed as organic. */
+internal fun playOriginOf(mode: PlayerRepository.QueueFilterMode?): PlayOrigin = when (mode) {
+    PlayerRepository.QueueFilterMode.NORMAL -> PlayOrigin.ORGANIC
+    PlayerRepository.QueueFilterMode.SMART_GENERATED -> PlayOrigin.SMART_MIX
+    PlayerRepository.QueueFilterMode.RADIO_SMART -> PlayOrigin.GENRE_RADIO
+    PlayerRepository.QueueFilterMode.AI_GENERATED -> PlayOrigin.AI_MIX
+    null -> PlayOrigin.UNKNOWN
+}
+
+/**
+ * What the updates of a queue have shown about the list the app generated for it.
+ *
+ * It answers one question, for a mix that is still being appended to: does the queue still play
+ * the mix? The stored mode cannot answer it, because a queue can lose the mix without the app
+ * doing anything: another client replaces it, it is cleared, or it is transferred to another
+ * player and the source queue is left empty.
+ */
+internal enum class GeneratedQueuePlayback {
+    /**
+     * No update since the list was sent has shown one of its tracks as the current item. A
+     * state that was not observed is not a negative, so the list still counts as playing.
+     */
+    UNCONFIRMED,
+
+    /** An update showed a track of the list as the current item. */
+    PLAYING,
+
+    /** After [PLAYING], an update showed an empty queue or a current item that is not of the list. */
+    LOST,
+}
+
+/**
+ * The state after one queue update. [currentItemHeld] is null when the update names no current
+ * item, and otherwise says whether the current item is a track of the list.
+ *
+ * - While [GeneratedQueuePlayback.UNCONFIRMED], another current item is not read as a loss. The
+ *   first update after the replace is not proven to carry the new current item already. The
+ *   cost: a queue replaced by another client before the first update of the app's own start is
+ *   missed. And when the server plays versions whose uri and recording identity both differ
+ *   from what was sent, the state never leaves UNCONFIRMED, and the check is the mode and the
+ *   list alone.
+ * - [GeneratedQueuePlayback.LOST] is final for a list. A listener who adds a track of their own
+ *   to the mix therefore ends the appends when that track plays. That is acceptable while the
+ *   appends last seconds. A continuation near the end of the queue (the planned next step of
+ *   the AI mix) must revisit it, or one added track would cost the listener the continuation.
+ */
+internal fun nextGeneratedPlayback(
+    current: GeneratedQueuePlayback,
+    hasItems: Boolean,
+    currentItemHeld: Boolean?,
+): GeneratedQueuePlayback = when (current) {
+    GeneratedQueuePlayback.LOST -> GeneratedQueuePlayback.LOST
+    GeneratedQueuePlayback.UNCONFIRMED ->
+        if (hasItems && currentItemHeld == true) GeneratedQueuePlayback.PLAYING else GeneratedQueuePlayback.UNCONFIRMED
+    // An update that names no current item says nothing about what plays, so it changes nothing.
+    GeneratedQueuePlayback.PLAYING ->
+        if (!hasItems || currentItemHeld == false) GeneratedQueuePlayback.LOST else GeneratedQueuePlayback.PLAYING
 }
 
 /**
