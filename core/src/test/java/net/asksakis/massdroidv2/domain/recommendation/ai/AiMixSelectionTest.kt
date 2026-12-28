@@ -52,6 +52,18 @@ class AiMixSelectionTest {
     }
 
     @Test
+    fun `the log says which rule kept each track out`() {
+        val selection = AiMixSelection(emptyList(), ownCount = 0, recency(recentUris = setOf("library://track/recent"), blockedNames = listOf("Blocked Act")))
+        assertEquals("", selection.refusalSummary())
+        selection.accept(mixTrack("A", "One"), own = false)
+        selection.accept(mixTrack("A", "Two"), own = false)
+        selection.accept(mixTrack("A", "Three"), own = false)
+        selection.accept(mixTrack("B", "Recent", uri = "library://track/recent"), own = false)
+        selection.accept(mixTrack("Blocked Act", "Song"), own = false)
+        assertEquals("2 second track of an artist, 1 in a recent mix, 1 blocked artist", selection.refusalSummary())
+    }
+
+    @Test
     fun `the same uri is not taken twice`() {
         val selection = AiMixSelection(emptyList(), ownCount = 0, recency())
         assertTrue(selection.accept(mixTrack("A", "One", uri = "library://track/1"), own = false))

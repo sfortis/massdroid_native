@@ -57,7 +57,7 @@ class AiMixSettingsStoreTest {
                 preset = AiProviderPreset.OPENAI,
                 baseUrl = "https://api.openai.com/v1",
                 modelId = "gpt-6.2-astra",
-                effort = AiReasoningEffort.MEDIUM,
+                effort = AiReasoningEffort.LOW,
                 hasApiKey = false,
             ),
             store.settings.first(),
@@ -246,7 +246,7 @@ class AiMixSettingsStoreTest {
 
         store.setPreset(AiProviderPreset.OPENROUTER)
         assertEquals(
-            AiMixSettings(false, AiProviderPreset.OPENROUTER, "https://openrouter.ai/api/v1", "", AiReasoningEffort.MEDIUM, false),
+            AiMixSettings(false, AiProviderPreset.OPENROUTER, "https://openrouter.ai/api/v1", "", AiReasoningEffort.LOW, false),
             store.settings.first(),
         )
         assertNull(store.apiKey())

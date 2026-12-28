@@ -33,6 +33,7 @@ enum class AiProviderPreset(
     /** Null for [CUSTOM], where the user types the address. */
     val defaultBaseUrl: String?,
     val reasoningForm: AiReasoningForm,
+    /** The effort a new section starts with, which the picker marks as recommended. */
     val defaultEffort: AiReasoningEffort,
     /** The model the picker marks as recommended, by its bare name. Null when there is none. */
     val recommendedModelId: String? = null,
@@ -42,10 +43,10 @@ enum class AiProviderPreset(
      */
     val startsWithRecommended: Boolean = false,
 ) {
-    OPENAI("openai", "https://api.openai.com/v1", AiReasoningForm.FLAT, AiReasoningEffort.MEDIUM, RECOMMENDED_MODEL, true),
+    OPENAI("openai", "https://api.openai.com/v1", AiReasoningForm.FLAT, AiReasoningEffort.LOW, RECOMMENDED_MODEL, true),
 
     /** The id carries a vendor prefix here that was not verified, so the model is marked in the list and not preselected. */
-    OPENROUTER("openrouter", "https://openrouter.ai/api/v1", AiReasoningForm.NESTED, AiReasoningEffort.MEDIUM, RECOMMENDED_MODEL),
+    OPENROUTER("openrouter", "https://openrouter.ai/api/v1", AiReasoningForm.NESTED, AiReasoningEffort.LOW, RECOMMENDED_MODEL),
 
     /** Any OpenAI-compatible server. Many local models reject a reasoning field, so none is sent by default. */
     CUSTOM("custom", null, AiReasoningForm.FLAT, AiReasoningEffort.PROVIDER_DEFAULT);

@@ -237,7 +237,7 @@ class AiMixGenerator @Inject constructor(
             Log.d(
                 TAG,
                 "answer: ${run.lines} lines (${run.artistLines} artist-only), ${run.delivered.size} tracks, " +
-                    "${run.refused} refused by the mix rules, in $callMs ms, complete=${run.complete}",
+                    "${run.refused} refused by the mix rules (${run.selection.refusalSummary()}), in $callMs ms, complete=${run.complete}",
             )
         }
     }

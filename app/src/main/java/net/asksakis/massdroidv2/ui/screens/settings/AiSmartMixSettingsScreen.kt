@@ -92,7 +92,7 @@ internal fun AiSmartMixSettingsScreen(
         SettingsChoiceRow(
             title = "Reasoning effort",
             icon = Icons.Default.Psychology,
-            options = EFFORT_OPTIONS,
+            options = effortOptions(settings.preset),
             selectedValue = settings.effort.storedId,
             onSelect = { id -> AiReasoningEffort.fromStored(id)?.let(viewModel::setEffort) },
             supporting = "${settings.effort.title()}. Lower starts the music sooner and costs less; higher may order the set better.",
@@ -335,11 +335,14 @@ private fun AiReasoningEffort.title(): String = when (this) {
 
 private const val MS_PER_SECOND = 1000.0
 
-private val EFFORT_OPTIONS = AiReasoningEffort.entries.map { effort ->
+private fun effortOptions(preset: AiProviderPreset) = AiReasoningEffort.entries.map { effort ->
     QueueConfigOption(
         value = effort.storedId,
         title = effort.title(),
-        description = "Sends no effort setting. Works with every model.".takeIf { effort == AiReasoningEffort.PROVIDER_DEFAULT },
+        description = listOfNotNull(
+            "Recommended.".takeIf { effort == preset.defaultEffort },
+            "Sends no effort setting. Works with every model.".takeIf { effort == AiReasoningEffort.PROVIDER_DEFAULT },
+        ).joinToString(" ").ifEmpty { null },
     )
 }
 
