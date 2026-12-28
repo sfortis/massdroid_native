@@ -63,5 +63,7 @@ class AiRequestBodyTest {
         assertEquals(AiReasoningEffort.PROVIDER_DEFAULT, AiProviderPreset.CUSTOM.defaultEffort)
         assertEquals(AiReasoningEffort.LOW, AiProviderPreset.OPENAI.defaultEffort)
         assertEquals(AiReasoningEffort.LOW, AiProviderPreset.OPENROUTER.defaultEffort)
+        assertEquals(AiReasoningEffort.LOW, AiProviderPreset.OPENROUTER.recommendedEffort)
+        assertEquals(null, AiProviderPreset.CUSTOM.recommendedEffort)
     }
 }

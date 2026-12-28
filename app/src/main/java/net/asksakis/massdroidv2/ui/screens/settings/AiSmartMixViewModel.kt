@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import net.asksakis.massdroidv2.data.ai.AiConnection
 import net.asksakis.massdroidv2.data.ai.AiConnectionTestResult
 import net.asksakis.massdroidv2.data.ai.AiConnectionTester
 import net.asksakis.massdroidv2.data.ai.AiError
@@ -88,6 +87,7 @@ class AiSmartMixViewModel @Inject constructor(
         when (store.setApiKey(key)) {
             AiKeyResult.STORED, AiKeyResult.REMOVED -> Unit
             AiKeyResult.INVALID -> _test.value = AiTestState.Failed(AiError.InvalidKey.userMessage())
+            AiKeyResult.SERVER_CHANGED -> _test.value = AiTestState.Failed("The provider changed while the key was being saved. Enter the key again.")
             AiKeyResult.NOT_ENCRYPTED -> _test.value = AiTestState.Failed("This device could not store the key securely.")
         }
     }
@@ -104,10 +104,10 @@ class AiSmartMixViewModel @Inject constructor(
         modelsJob?.cancel()
         modelsJob = viewModelScope.launch {
             _models.value = AiModelListState.Loading
-            val preset = store.settings.first().preset
-            _models.value = when (val result = client.listModels(connection())) {
-                is AiResult.Success -> chatModels(preset, result.value).let { shown ->
-                    AiModelListState.Loaded(shown, recommendedModelIn(preset, shown))
+            val connection = store.connection()
+            _models.value = when (val result = client.listModels(connection)) {
+                is AiResult.Success -> chatModels(connection.preset, result.value).let { shown ->
+                    AiModelListState.Loaded(shown, recommendedModelIn(connection.preset, shown))
                 }
                 is AiResult.Failure -> AiModelListState.Failed(result.error.userMessage())
             }
@@ -121,7 +121,12 @@ class AiSmartMixViewModel @Inject constructor(
             // Read before the configuration, so a change that lands in between is noticed below.
             val revision = store.revision()
             val current = store.settings.first()
-            val result = tester.test(connection(), current.modelId, current.effort)
+            val connection = store.connectionFor(current)
+            if (connection == null) {
+                _test.value = AiTestState.Failed(SETTINGS_CHANGED)
+                return@launch
+            }
+            val result = tester.test(connection, current.modelId, current.effort)
             val state = when (result) {
                 is AiConnectionTestResult.Passed -> AiTestState.Passed(result.elapsedMs)
                 is AiConnectionTestResult.Failed -> AiTestState.Failed(result.error.userMessage())
@@ -130,7 +135,7 @@ class AiSmartMixViewModel @Inject constructor(
             }
             // Enable only the configuration that was tested, the key included.
             val refused = enableOnPass && state is AiTestState.Passed && !store.enableIfUnchanged(revision, current)
-            _test.value = if (refused) AiTestState.Failed("The settings changed during the test. Turn it on again.") else state
+            _test.value = if (refused) AiTestState.Failed(SETTINGS_CHANGED) else state
         }
     }
 
@@ -149,13 +154,9 @@ class AiSmartMixViewModel @Inject constructor(
         }
     }
 
-    private suspend fun connection(): AiConnection {
-        val current = store.settings.first()
-        return AiConnection(current.preset, current.baseUrl, store.apiKey())
-    }
-
     private companion object {
         const val STOP_TIMEOUT_MS = 5_000L
+        const val SETTINGS_CHANGED = "The settings changed during the test. Try again."
         const val URL_WITH_CREDENTIALS =
             "The address must not hold a user name or a password. Put the key in the API key field."
     }

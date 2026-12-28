@@ -261,6 +261,13 @@ class OpenAiCompatClientTest {
     }
 
     @Test
+    fun `a stream that never ends is cut at the size limit`() = runBlocking {
+        val comment = ": " + "x".repeat(60_000) + "\n"
+        server.enqueue(MockResponse().setBody("data: {}\n" + comment.repeat(300)))
+        assertEquals(AiError.Malformed, streamError(connection()))
+    }
+
+    @Test
     fun `an error inside the stream fails it after the lines before it`() = runBlocking {
         val body = "data: {\"choices\":[{\"delta\":{\"content\":\"one\\n\"}}]}\n\n" +
             "data: {\"error\":{\"message\":\"overloaded\"}}\n\n"

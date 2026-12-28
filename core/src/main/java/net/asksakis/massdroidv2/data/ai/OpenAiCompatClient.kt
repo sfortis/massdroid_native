@@ -131,8 +131,11 @@ class OpenAiCompatClient @Inject constructor(
             // A provider can answer 200 with a plain JSON error and no event stream at all.
             val notEvents = StringBuilder()
             var sawEvent = false
+            var charsRead = 0L
             while (true) {
                 val sseLine = readLineBounded(source) ?: break
+                charsRead += sseLine.length
+                if (charsRead > MAX_STREAM_CHARS) throw AiClientException(AiError.Malformed)
                 if (sseLine.startsWith(SSE_DATA_PREFIX)) sawEvent = true
                 when (val event = parseChatStreamLine(sseLine, json, connection.apiKey)) {
                     is ChatStreamEvent.Delta -> lines.append(event.text).forEach { emit(it) }
@@ -189,6 +192,12 @@ class OpenAiCompatClient @Inject constructor(
         const val MAX_MODEL_LIST_BYTES = 2L * 1024 * 1024
         const val MAX_ERROR_BYTES = 16L * 1024
         const val MAX_SSE_LINE_BYTES = 64L * 1024
+
+        /**
+         * The most one streamed answer may hold in all. Each token arrives in an event of a few
+         * hundred characters, so this leaves room for tens of thousands of tokens.
+         */
+        const val MAX_STREAM_CHARS = 16L * 1024 * 1024
         const val SSE_DATA_PREFIX = "data:"
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }

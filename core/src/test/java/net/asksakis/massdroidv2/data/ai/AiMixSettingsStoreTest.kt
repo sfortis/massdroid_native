@@ -246,7 +246,7 @@ class AiMixSettingsStoreTest {
 
         store.setPreset(AiProviderPreset.OPENROUTER)
         assertEquals(
-            AiMixSettings(false, AiProviderPreset.OPENROUTER, "https://openrouter.ai/api/v1", "", AiReasoningEffort.LOW, false),
+            AiMixSettings(false, AiProviderPreset.OPENROUTER, "https://openrouter.ai/api/v1", "openai/gpt-6.2-astra", AiReasoningEffort.LOW, false),
             store.settings.first(),
         )
         assertNull(store.apiKey())
@@ -330,6 +330,48 @@ class AiMixSettingsStoreTest {
     }
 
     @Test
+    fun `a connection is given out only for the settings it was asked for`() = runBlocking {
+        val store = store()
+        store.setApiKey("sk-openai")
+        store.setEnabled(true)
+        val atStart = store.settings.first()
+        assertEquals("sk-openai", store.connectionFor(atStart)?.apiKey)
+
+        store.setPreset(AiProviderPreset.OPENROUTER)
+        store.setApiKey("sk-or")
+        assertNull("the new key must not go with the old address", store.connectionFor(atStart))
+        val now = store.connection()
+        assertEquals(AiProviderPreset.OPENROUTER.defaultBaseUrl, now.baseUrl)
+        assertEquals("sk-or", now.apiKey)
+    }
+
+    @Test
+    fun `turning the engine off ends the connection of a running mix`() = runBlocking {
+        val store = store()
+        store.setApiKey("sk-openai")
+        store.setEnabled(true)
+        val atStart = store.settings.first()
+        store.setEnabled(false)
+        assertNull(store.connectionFor(atStart))
+    }
+
+    @Test
+    fun `a key is not stored for a provider chosen while it was being encrypted`() = runBlocking {
+        val key = newAesKey()
+        val real = AesGcmCipher(key = { key })
+        val switching = object : SecretCipher by real {
+            override fun encrypt(plain: ByteArray): ByteArray? {
+                runBlocking { store(key).setPreset(AiProviderPreset.OPENROUTER) }
+                return real.encrypt(plain)
+            }
+        }
+        val store = AiMixSettingsStore(dataStore, switching)
+        assertEquals(AiKeyResult.SERVER_CHANGED, store.setApiKey("sk-openai"))
+        assertNull(store.apiKey())
+        assertFalse(store.settings.first().hasApiKey)
+    }
+
+    @Test
     fun `a configuration other than the tested one is not enabled`() = runBlocking {
         val store = store()
         val current = store.settings.first()
@@ -351,7 +393,7 @@ class AiMixSettingsStoreTest {
     fun `a preset switch goes to that preset's default model and turns the engine off`() = runBlocking {
         val store = store()
         store.setPreset(AiProviderPreset.OPENROUTER)
-        assertEquals("no verified default there", "", store.settings.first().modelId)
+        assertEquals(AiProviderPreset.OPENROUTER.defaultModelId, store.settings.first().modelId)
 
         store.setEnabled(true)
         store.setPreset(AiProviderPreset.OPENAI)

@@ -84,9 +84,9 @@ class AiModelFilterTest {
     }
 
     @Test
-    fun `only the OpenAI preset starts with the recommended model`() {
+    fun `OpenAI and OpenRouter start with the recommended model`() {
         assertEquals(recommended, AiProviderPreset.OPENAI.defaultModelId)
-        assertEquals("", AiProviderPreset.OPENROUTER.defaultModelId)
+        assertEquals("openai/$recommended", AiProviderPreset.OPENROUTER.defaultModelId)
         assertEquals("", AiProviderPreset.CUSTOM.defaultModelId)
     }
 

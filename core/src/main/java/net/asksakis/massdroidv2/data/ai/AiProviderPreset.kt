@@ -33,26 +33,30 @@ enum class AiProviderPreset(
     /** Null for [CUSTOM], where the user types the address. */
     val defaultBaseUrl: String?,
     val reasoningForm: AiReasoningForm,
-    /** The effort a new section starts with, which the picker marks as recommended. */
+    /** The effort a new section starts with. The picker marks it as recommended where a model is recommended too. */
     val defaultEffort: AiReasoningEffort,
     /** The model the picker marks as recommended, by its bare name. Null when there is none. */
     val recommendedModelId: String? = null,
-    /**
-     * Whether [recommendedModelId] is the model of a section in which none was chosen yet. Only
-     * where the id is known to be exactly this on the provider.
-     */
-    val startsWithRecommended: Boolean = false,
+    /** The model id of a section in which the user chose none, as this provider writes it, or the empty string. */
+    val defaultModelId: String = "",
 ) {
-    OPENAI("openai", "https://api.openai.com/v1", AiReasoningForm.FLAT, AiReasoningEffort.LOW, RECOMMENDED_MODEL, true),
+    OPENAI("openai", "https://api.openai.com/v1", AiReasoningForm.FLAT, AiReasoningEffort.LOW, RECOMMENDED_MODEL, RECOMMENDED_MODEL),
 
-    /** The id carries a vendor prefix here that was not verified, so the model is marked in the list and not preselected. */
-    OPENROUTER("openrouter", "https://openrouter.ai/api/v1", AiReasoningForm.NESTED, AiReasoningEffort.LOW, RECOMMENDED_MODEL),
+    /** The id carries the vendor's prefix here, as OpenRouter's public model list writes it (read 2026-12-28). */
+    OPENROUTER(
+        "openrouter",
+        "https://openrouter.ai/api/v1",
+        AiReasoningForm.NESTED,
+        AiReasoningEffort.LOW,
+        RECOMMENDED_MODEL,
+        "openai/$RECOMMENDED_MODEL",
+    ),
 
     /** Any OpenAI-compatible server. Many local models reject a reasoning field, so none is sent by default. */
     CUSTOM("custom", null, AiReasoningForm.FLAT, AiReasoningEffort.PROVIDER_DEFAULT);
 
-    /** The model id of a section in which the user chose none, or the empty string. */
-    val defaultModelId: String get() = recommendedModelId?.takeIf { startsWithRecommended }.orEmpty()
+    /** The effort the picker marks as recommended. Null for [CUSTOM], where nothing is known about the model. */
+    val recommendedEffort: AiReasoningEffort? get() = defaultEffort.takeIf { recommendedModelId != null }
 
     companion object {
         fun fromStored(id: String?): AiProviderPreset = entries.firstOrNull { it.storedId == id } ?: OPENAI

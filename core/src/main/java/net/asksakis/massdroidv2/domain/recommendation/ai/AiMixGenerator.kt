@@ -155,7 +155,14 @@ class AiMixGenerator @Inject constructor(
         emit(AiMixEvent.Call(serverId, settings.modelId))
         var asked = 0
         while (true) {
-            readAnswer(settings, prompt, run, request.nowMs, startedNs, second = asked > 0)
+            val connection = settingsStore.connectionFor(settings)
+            if (connection == null) {
+                Log.d(TAG, "the AI settings changed, no further call")
+                if (asked > 0) break
+                emit(AiMixEvent.Unavailable(AiMixUnavailable.NOT_CONFIGURED))
+                return@flow
+            }
+            readAnswer(connection, settings, prompt, run, request.nowMs, startedNs, second = asked > 0)
             asked++
             if (asked > 1 || !shouldAskAgain(run, request.startWindowMs, buildNs)) break
             Log.d(TAG, "answer: ${run.lines} lines, asking once more")
@@ -180,6 +187,7 @@ class AiMixGenerator @Inject constructor(
      * repair round. A refusal there only ends that answer.
      */
     private suspend fun FlowCollector<AiMixEvent>.readAnswer(
+        connection: AiConnection,
         settings: AiMixSettings,
         prompt: AiMixPrompt,
         run: MixRun,
@@ -189,7 +197,7 @@ class AiMixGenerator @Inject constructor(
     ) {
         var ended = false
         try {
-            steps(settings, prompt, run, nowMs).transformWhile<Step, AiMixEvent> { step ->
+            steps(connection, settings, prompt, run, nowMs).transformWhile<Step, AiMixEvent> { step ->
                 when (step) {
                     is Step.Header -> if (!run.named) {
                         run.named = true
@@ -266,9 +274,14 @@ class AiMixGenerator @Inject constructor(
      * reading too. It counts only for a described mix: a mix without a request has nothing to
      * refuse, and the line is dropped like any unknown one.
      */
-    private fun steps(settings: AiMixSettings, prompt: AiMixPrompt, run: MixRun, nowMs: Long): Flow<Step> =
+    private fun steps(
+        connection: AiConnection,
+        settings: AiMixSettings,
+        prompt: AiMixPrompt,
+        run: MixRun,
+        nowMs: Long,
+    ): Flow<Step> =
         flow<Deferred<Step>> {
-            val connection = AiConnection(settings.preset, settings.baseUrl, settingsStore.apiKey())
             val textRequest = AiTextRequest(settings.modelId, prompt.user, prompt.system, settings.effort)
             coroutineScope {
                 try {
@@ -355,7 +368,8 @@ class AiMixGenerator @Inject constructor(
      * number. It runs once, after the answer, when the mix has room left: for a plain mix only
      * once it started, for a described mix also before, so a narrow request can start from
      * these tracks. It needs at least [MIN_REPAIR_MISSES] picks that were missed or refused,
-     * or one artist-only line. Any failure ends it with no tracks: the mix keeps what it has. Only counts are logged.
+     * or one artist-only line. Any failure ends it with no tracks: the mix keeps what it has. The log
+     * gets counts, and up to three artist names of the answer that were not in its list.
      *
      * Before the start it must end inside what is left of the caller's start window
      * ([windowLeftMs]), with [REPAIR_START_MARGIN_MS] to spare, and it is skipped when that leaves
@@ -416,10 +430,11 @@ class AiMixGenerator @Inject constructor(
      * The second call, at low effort: choosing a number needs little reasoning. A model the
      * connection test checked with an effort takes the field, but some take one value only and
      * answer 400 to "low", so the call is repeated once with the effort of the settings. One set
-     * to the provider's default is sent as such.
+     * to the provider's default is sent as such. Nothing is sent when the settings changed since
+     * the mix began.
      */
     private suspend fun repairCall(settings: AiMixSettings, prompt: AiMixPrompt): List<String> {
-        val connection = AiConnection(settings.preset, settings.baseUrl, settingsStore.apiKey())
+        val connection = settingsStore.connectionFor(settings) ?: return emptyList()
         fun request(effort: AiReasoningEffort) = AiTextRequest(settings.modelId, prompt.user, prompt.system, effort)
         if (settings.effort == AiReasoningEffort.PROVIDER_DEFAULT || settings.effort == AiReasoningEffort.LOW) {
             return client.streamText(connection, request(settings.effort)).toList()

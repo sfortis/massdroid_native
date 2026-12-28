@@ -340,7 +340,7 @@ private fun effortOptions(preset: AiProviderPreset) = AiReasoningEffort.entries.
         value = effort.storedId,
         title = effort.title(),
         description = listOfNotNull(
-            "Recommended.".takeIf { effort == preset.defaultEffort },
+            "Recommended".takeIf { effort == preset.recommendedEffort },
             "Sends no effort setting. Works with every model.".takeIf { effort == AiReasoningEffort.PROVIDER_DEFAULT },
         ).joinToString(" ").ifEmpty { null },
     )

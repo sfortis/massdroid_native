@@ -7,6 +7,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import io.mockk.verify
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -17,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import net.asksakis.massdroidv2.data.ai.AiClientException
+import net.asksakis.massdroidv2.data.ai.AiConnection
 import net.asksakis.massdroidv2.data.ai.AiError
 import net.asksakis.massdroidv2.data.ai.AiMixSettings
 import net.asksakis.massdroidv2.data.ai.AiMixSettingsStore
@@ -58,6 +60,8 @@ class AiMixGeneratorTest {
     private fun settings(enabled: Boolean = true, effort: AiReasoningEffort = AiReasoningEffort.LOW) =
         AiMixSettings(enabled, AiProviderPreset.OPENAI, "https://api.example/v1", "model-x", effort, hasApiKey = true)
 
+    private val aiConnection = AiConnection(AiProviderPreset.OPENAI, "https://api.example/v1", "key")
+
     private fun pick(artist: String, title: String = "Song of $artist") = """{"artist": "$artist", "title": "$title"}"""
 
     private fun answer(lines: Flow<String>) {
@@ -77,7 +81,7 @@ class AiMixGeneratorTest {
     @Before
     fun setUp() {
         every { store.settings } returns flowOf(settings())
-        coEvery { store.apiKey() } returns "key"
+        coEvery { store.connectionFor(any()) } returns aiConnection
         every { music.serverId() } returns "s1"
         coEvery { materialBuilder.build(any(), any(), any(), any()) } returns material
         coEvery { resolver.resolve(any(), any(), any(), any(), any()) } answers { mixTrack(secondArg(), thirdArg()) }
@@ -543,6 +547,28 @@ class AiMixGeneratorTest {
         assertEquals(AiMixEvent.Finished(5, complete = true), events.last())
         assertEquals(listOf(RepairWant("M1", "Song of M1"), RepairWant("M2", "Song of M2")), wants.captured)
         assertEquals(AiReasoningEffort.LOW, repairRequests.single().effort)
+    }
+
+    @Test
+    fun `settings changed during the answer end the mix without a repair call`() {
+        missing("M1", "M2")
+        listed("M1", "M2")
+        answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("M1"), pick("M2")), chose("1", "2"))
+        coEvery { store.connectionFor(any()) } returnsMany listOf(aiConnection, null)
+
+        val events = events()
+
+        assertEquals(listOf("Song of A", "Song of B", "Song of C"), events.titles())
+        assertEquals(AiMixEvent.Finished(3, complete = true), events.last())
+        assertTrue("nothing is sent after the change", repairRequests.isEmpty())
+    }
+
+    @Test
+    fun `settings changed before the first call make the mix unavailable`() {
+        answer(flowOf(pick("A")))
+        coEvery { store.connectionFor(any()) } returns null
+        assertEquals(AiMixEvent.Unavailable(AiMixUnavailable.NOT_CONFIGURED), events().last())
+        verify(exactly = 0) { client.streamText(any(), any()) }
     }
 
     private fun repairEffortsWith(effort: AiReasoningEffort, repair: (AiTextRequest) -> Flow<String>): List<AiReasoningEffort> {

@@ -45,6 +45,9 @@ enum class AiKeyResult {
 
     /** The device could not encrypt the key. Nothing changed. */
     NOT_ENCRYPTED,
+
+    /** The provider or the address changed while the key was being encrypted. The key was not stored. */
+    SERVER_CHANGED,
 }
 
 /**
@@ -59,7 +62,7 @@ enum class AiKeyResult {
  * still the stored one, a replaced key included.
  *
  * The API key is stored encrypted with a key from the Android Keystore. Its value is given out
- * only by [apiKey]; no flow carries it and nothing logs it. A stored key that can never be
+ * only by [connection] and [connectionFor], together with the address it belongs to; no flow carries it and nothing logs it. A stored key that can never be
  * decrypted again reads as "not set" and is removed. The key belongs to the server it was entered
  * for: switching the provider or changing the server of the address removes it.
  */
@@ -207,22 +210,49 @@ class AiMixSettingsStore(
             return AiKeyResult.REMOVED
         }
         if (!isSendableApiKey(trimmed)) return AiKeyResult.INVALID
+        val enteredFor = toSettings(dataStore.data.first())
         val blob = withContext(cryptoDispatcher) { cipher.encrypt(trimmed.toByteArray(Charsets.UTF_8)) }
             ?: return AiKeyResult.NOT_ENCRYPTED
+        var stored = false
         dataStore.edit { prefs ->
-            prefs[KEY_API_KEY] = Base64.getEncoder().encodeToString(blob)
-            prefs.connectionChanged()
+            val current = toSettings(prefs)
+            stored = current.preset == enteredFor.preset && current.baseUrl == enteredFor.baseUrl
+            if (stored) {
+                prefs[KEY_API_KEY] = Base64.getEncoder().encodeToString(blob)
+                prefs.connectionChanged()
+            }
         }
-        return AiKeyResult.STORED
+        return if (stored) AiKeyResult.STORED else AiKeyResult.SERVER_CHANGED
     }
+
+    /** The stored address with its key, read together, so the key always belongs to the address. */
+    suspend fun connection(): AiConnection = connectionIn(dataStore.data.first())
+
+    /**
+     * The connection of [settings], or null when the stored configuration is no longer that one.
+     * Work that makes several calls asks before each one, so a provider switch, a new key or
+     * turning the engine off in between ends it instead of sending a key to the previous server.
+     */
+    suspend fun connectionFor(settings: AiMixSettings): AiConnection? {
+        val prefs = dataStore.data.first()
+        return if (toSettings(prefs) == settings) connectionIn(prefs) else null
+    }
+
+    private suspend fun connectionIn(prefs: Preferences): AiConnection {
+        val settings = toSettings(prefs)
+        return AiConnection(settings.preset, settings.baseUrl, apiKeyIn(prefs))
+    }
+
+    /** The stored key alone, for tests. Callers use [connection], which keeps it with its address. */
+    internal suspend fun apiKey(): String? = apiKeyIn(dataStore.data.first())
 
     /**
      * The API key, or null when none is stored or the stored one cannot be decrypted. A blob
      * that can never be read again is removed. One that failed because the key store did not
      * answer is kept for the next call.
      */
-    suspend fun apiKey(): String? {
-        val stored = dataStore.data.first()[KEY_API_KEY] ?: return null
+    private suspend fun apiKeyIn(snapshot: Preferences): String? {
+        val stored = snapshot[KEY_API_KEY] ?: return null
         val blob = decodeBase64(stored)
         val decrypted = if (blob == null) Decrypted.Unreadable else withContext(cryptoDispatcher) { cipher.decrypt(blob) }
         return when (decrypted) {
