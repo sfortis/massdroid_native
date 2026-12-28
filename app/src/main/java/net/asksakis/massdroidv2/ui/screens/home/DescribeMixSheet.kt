@@ -46,6 +46,15 @@ import net.asksakis.massdroidv2.ui.components.SheetDefaults
 /** The length from which the field counts its characters; before it the limit is far away. */
 private const val COUNTER_FROM_CHARS = MAX_MIX_REQUEST_CHARS - 50
 
+/** One is shown in the empty field each time the sheet opens: a mood, an era, an occasion, an artist. */
+private val EXAMPLES = listOf(
+    "calm music for a rainy evening",
+    "80s synth pop, but not the big hits",
+    "something upbeat for cooking",
+    "artists similar to Massive Attack",
+    "instrumental music to focus on work"
+)
+
 /**
  * Asks what the listener wants to hear, for a described AI mix. The last requests that built a
  * mix are offered below the field; a tap puts one into it, ready to be changed.
@@ -58,6 +67,7 @@ internal fun DescribeMixSheet(
     onConfirm: (String) -> Unit
 ) {
     var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    val example = rememberSaveable { EXAMPLES.indices.random() }
     val focusRequester = remember { FocusRequester() }
     val canCreate = sanitizeMixRequest(field.text).isNotEmpty()
 
@@ -86,7 +96,7 @@ internal fun DescribeMixSheet(
                 OutlinedTextField(
                     value = field,
                     onValueChange = { field = it.copy(text = cutWhole(it.text, MAX_MIX_REQUEST_CHARS)) },
-                    placeholder = { Text("Trip hop like Massive Attack and Tricky") },
+                    placeholder = { Text("For example: ${EXAMPLES[example]}") },
                     supportingText = if (field.text.length >= COUNTER_FROM_CHARS) {
                         { Text("${field.text.length} / $MAX_MIX_REQUEST_CHARS") }
                     } else {

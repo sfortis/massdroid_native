@@ -116,8 +116,9 @@ import net.asksakis.massdroidv2.ui.components.formatAlbumTypeYear
 import net.asksakis.massdroidv2.ui.components.EqualizerBars
 import net.asksakis.massdroidv2.ui.components.MediaArtwork
 import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -301,6 +302,8 @@ fun HomeScreen(
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val cardMetrics = rememberDiscoverCardMetrics(isLandscape)
     val rowHeights = rememberDiscoverRowHeights(cardMetrics)
+    val listState = rememberLazyListState()
+    val atTop by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
@@ -316,6 +319,7 @@ fun HomeScreen(
                     // only: the label, the margin and the camera cutout together need more
                     // than the space the player leaves, so the two used to touch.
                     compact = isLandscape,
+                    atTop = atTop,
                     modifier = Modifier.padding(bottom = smartMixBottomInset())
                 )
             }
@@ -365,6 +369,7 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize().fadingEdges(),
                         verticalArrangement = Arrangement.spacedBy(cardMetrics.sectionSpacing),
                         contentPadding = PaddingValues(top = 8.dp, bottom = LocalMiniPlayerPadding.current + 96.dp)
@@ -533,6 +538,7 @@ private fun SmartMixFab(
     onClick: () -> Unit,
     onDescribe: (() -> Unit)?,
     compact: Boolean,
+    atTop: Boolean,
     modifier: Modifier = Modifier
 ) {
     val sparkleScale = remember { Animatable(1f) }
@@ -611,14 +617,19 @@ private fun SmartMixFab(
     }
 
     val displayLabel = displayMessage ?: "Smart Mix"
-    // A compact button still opens out for a message, which is short-lived and is the only
-    // way the result of a build reaches the screen.
-    val expanded = !compact || displayMessage != null
+    // Both buttons shrink to their icons once the page is scrolled, so they cover less artwork.
+    val labelled = !compact && atTop
+    // A shrunk button still opens out for a message, which is short-lived and is the only way
+    // the result of a build reaches the screen.
+    val expanded = labelled || displayMessage != null
 
-    // The pencil makes the description findable; the long press on the button opens it too. It
-    // leaves while a mix is built or a message shows, because the button needs the width then.
+    // The labelled button makes the description findable; the long press on Smart Mix opens it
+    // too. It leaves while a mix is built or a message shows, because Smart Mix needs the width
+    // then.
     val describe: @Composable () -> Unit = {
-        if (onDescribe != null && idle) DescribeMixButton(onClick = onDescribe)
+        if (onDescribe != null && idle) {
+            DescribeMixButton(expanded = labelled && bothLabelsFit(), onClick = onDescribe)
+        }
     }
     val smartMix: @Composable () -> Unit = {
         ExtendedFloatingActionButton(
@@ -662,8 +673,9 @@ private fun SmartMixFab(
                 } else {
                     Icon(
                         Icons.Default.AutoAwesome,
-                        // The label says it while it shows; collapsed, the icon is all there is.
-                        contentDescription = if (expanded) null else displayLabel,
+                        // Material hides the label from accessibility, also while it shows, so
+                        // the icon carries the button's name.
+                        contentDescription = displayLabel,
                         modifier = Modifier.graphicsLayer {
                             scaleX = sparkleScale.value
                             scaleY = sparkleScale.value
@@ -713,24 +725,37 @@ private fun SmartMixFab(
     }
 }
 
-/** Opens the description of an AI mix, drawn as a smaller companion of the Smart Mix button. */
+/** Opens the description of an AI mix. It looks like the Smart Mix button it stands beside. */
 @Composable
-private fun DescribeMixButton(onClick: () -> Unit) {
-    FloatingActionButton(
+private fun DescribeMixButton(expanded: Boolean, onClick: () -> Unit) {
+    ExtendedFloatingActionButton(
         onClick = onClick,
         modifier = Modifier
-            .size(DESCRIBE_BUTTON_SIZE)
             .dropShadow(shape = CircleShape, color = FAB_SHADOW_COLOR, blurRadius = FAB_SHADOW_BLUR),
+        expanded = expanded,
         shape = CircleShape,
         containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
-        contentColor = MaterialTheme.colorScheme.onSurface
-    ) {
-        Icon(Icons.Default.Edit, contentDescription = "Describe your mix", modifier = Modifier.size(20.dp))
-    }
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        icon = {
+            Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = "Describe your mix")
+        },
+        text = { Text("Describe", maxLines = 1) }
+    )
 }
 
+/**
+ * Whether Describe and Smart Mix fit side by side with their labels. The icons and the margins
+ * keep their width, and the labels grow with the font size.
+ */
+@Composable
+private fun bothLabelsFit(): Boolean {
+    val configuration = LocalConfiguration.current
+    return configuration.screenWidthDp >= FAB_PAIR_FIXED_DP + FAB_PAIR_LABELS_DP * configuration.fontScale
+}
+
+private const val FAB_PAIR_FIXED_DP = 200
+private const val FAB_PAIR_LABELS_DP = 160
 private val FAB_GAP = 8.dp
-private val DESCRIBE_BUTTON_SIZE = 48.dp
 
 private const val SMART_MIX_MESSAGE_MS = 3_500L
 
