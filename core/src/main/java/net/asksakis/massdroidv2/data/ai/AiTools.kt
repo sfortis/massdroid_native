@@ -43,7 +43,8 @@ private const val SERVER_TOOL_PREFIX = "openrouter:"
  * whole conversation travels each time. The lines of every response are given out as they arrive.
  *
  * [connection] is asked before each request, and the conversation ends when it gives null, so
- * nothing is sent with settings the user has changed meanwhile. Use it only with a preset that has a [AiProviderPreset.webSearchForm]; [onSearch] is called
+ * nothing is sent to a provider the user has left meanwhile. Whether the model may search is
+ * decided once, by [request], for the whole conversation. Use it only with a preset that has a [AiProviderPreset.webSearchForm]; [onSearch] is called
  * after each web search. The limit of searches holds for the whole conversation.
  */
 fun OpenAiCompatClient.streamWithTools(
