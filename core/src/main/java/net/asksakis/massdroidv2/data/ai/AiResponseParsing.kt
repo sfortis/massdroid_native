@@ -56,8 +56,8 @@ internal sealed interface ChatStreamEvent {
     data class Failed(val message: String?) : ChatStreamEvent
     data object Done : ChatStreamEvent
 
-    /** The model finished one web search. */
-    data object Searched : ChatStreamEvent
+    /** One finished part of a Responses answer: a message, reasoning, a web search or a function call. */
+    data class Item(val item: JsonObject) : ChatStreamEvent
 
     /** A comment, a keep-alive, a role-only chunk or anything else that carries no text. */
     data object Ignored : ChatStreamEvent
@@ -88,9 +88,7 @@ internal fun parseResponsesStreamLine(line: String, json: Json, secret: String?)
         "response.output_text.delta" -> event.string("delta")?.takeIf { it.isNotEmpty() }
             ?.let { ChatStreamEvent.Delta(it) } ?: ChatStreamEvent.Ignored
         "response.output_text.done" -> ChatStreamEvent.Delta("\n")
-        "response.output_item.done" ->
-            if ((event["item"] as? JsonObject)?.string("type")?.contains("web_search") == true) ChatStreamEvent.Searched
-            else ChatStreamEvent.Ignored
+        "response.output_item.done" -> (event["item"] as? JsonObject)?.let { ChatStreamEvent.Item(it) } ?: ChatStreamEvent.Ignored
         "response.completed", "response.incomplete" -> ChatStreamEvent.Done
         "response.failed" -> ChatStreamEvent.Failed(parseProviderMessage(event["response"].toString(), json, secret))
         "error" -> ChatStreamEvent.Failed(

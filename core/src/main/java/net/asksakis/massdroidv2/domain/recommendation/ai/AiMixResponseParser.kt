@@ -28,6 +28,12 @@ sealed interface AiMixLine {
      */
     data class ArtistOnly(val artist: String) : AiMixLine
 
+    /**
+     * A track the model looked up, by the id the lookup gave it. [named] is the same track by its
+     * names, when the model wrote them too, for an id that is not known.
+     */
+    data class Listed(val id: String, val named: Pick?) : AiMixLine
+
     /** The model's answer to a described mix whose text does not describe music: `{"refused": true}`. */
     data object Refused : AiMixLine
 }
@@ -47,7 +53,7 @@ private val ECHOED_OWN_MARK = Regex("""\s*\[own]\s*$""", RegexOption.IGNORE_CASE
  * the objects as a JSON array, on one line or spread over several, with code fences or a
  * sentence of prose around them. Every object that is a header, a track or a refusal is
  * returned, in order, and anything else is ignored, so the stream goes on. Only the fields
- * `artist`, `title`, `alt_title`, `name`, `theme` and `refused` are ever read.
+ * `id`, `artist`, `title`, `alt_title`, `name`, `theme` and `refused` are ever read.
  */
 internal fun parseAiMixLines(line: String, json: Json): List<AiMixLine> {
     val text = line.trim()
@@ -81,11 +87,15 @@ private fun parse(text: String, json: Json): JsonElement? =
 private fun JsonObject.toLine(): AiMixLine? {
     val artist = text("artist")
     val title = text("title")?.replace(ECHOED_OWN_MARK, "")?.takeIf { it.isNotEmpty() }
-    if (artist != null && title != null) {
+    val pick = if (artist != null && title != null) {
         val altTitle = text("alt_title")?.replace(ECHOED_OWN_MARK, "")
             ?.takeIf { it.isNotEmpty() && !isSameTitle(it, title) }
-        return AiMixLine.Pick(artist, title, altTitle)
+        AiMixLine.Pick(artist, title, altTitle)
+    } else {
+        null
     }
+    text("id")?.let { return AiMixLine.Listed(it, pick) }
+    if (pick != null) return pick
     if ((this["refused"] as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true") return AiMixLine.Refused
     if (artist != null && keys.none { it == "title" || it == "name" || it == "theme" }) return AiMixLine.ArtistOnly(artist)
     val name = text("name")?.let { cutText(it, MAX_MIX_NAME_CHARS) }?.takeIf { it.isNotEmpty() }

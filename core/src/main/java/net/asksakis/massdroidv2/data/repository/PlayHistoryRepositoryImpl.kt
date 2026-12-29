@@ -40,6 +40,7 @@ import net.asksakis.massdroidv2.domain.repository.InsightsArtist
 import net.asksakis.massdroidv2.domain.repository.InsightsGenre
 import net.asksakis.massdroidv2.domain.repository.InsightsTrack
 import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
+import net.asksakis.massdroidv2.domain.repository.PlayedTrack
 import net.asksakis.massdroidv2.domain.repository.RecentAlbum
 import net.asksakis.massdroidv2.domain.repository.SeedTrack
 import kotlinx.serialization.builtins.ListSerializer
@@ -417,6 +418,9 @@ class PlayHistoryRepositoryImpl @Inject constructor(
             nowMs = nowMs,
         )
     }
+
+    override suspend fun getPlayedTracks(fromMs: Long, toMs: Long, mostPlayed: Boolean, limit: Int): List<PlayedTrack> =
+        dao.getAiPlayedTracks(fromMs, toMs, mostPlayed, limit.coerceAtLeast(0)).map { it.toPlayedTrack() }
 
     override suspend fun getRecentlyDislikedArtistNames(limit: Int): List<String> =
         dao.getRecentlyDislikedArtistNames(limit.coerceAtLeast(0))

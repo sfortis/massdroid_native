@@ -160,4 +160,24 @@ class AiMaterialDaoTest {
         assertEquals(listOf("Act A", "Act B", "Act C"), dao.getRecentlyDislikedArtistNames(3))
         assertEquals(listOf("Act A", "Act B"), dao.getRecentlyDislikedArtistNames(2))
     }
+
+    @Test
+    fun `played tracks are those of the period, once each, in the asked order`() = runBlocking {
+        val a = artist("a", "Act A")
+        val often = track("often", a, artist("guest", "Guest"))
+        val last = track("last", a)
+        repeat(3) { play(often, PlayOrigin.UNKNOWN, 200_000L, at = now - day + it) }
+        play(last, PlayOrigin.ORGANIC, null, at = now - day + 100)
+        play(track("before", a), PlayOrigin.ORGANIC, 200_000L, at = now - 2 * day)
+        play(track("at-the-end", a), PlayOrigin.ORGANIC, 200_000L, at = now)
+        play(track("rejected", a, dislikedAt = now), PlayOrigin.ORGANIC, 200_000L, at = now - day)
+
+        val recent = dao.getAiPlayedTracks(now - day, now, mostPlayed = false, limit = 10)
+        assertEquals(listOf(last, often), recent.map { it.trackUri })
+        assertEquals(listOf(1, 3), recent.map { it.plays })
+        assertEquals(now - day + 2, recent.last().lastPlayedAt)
+        assertEquals("Act A", recent.last().artistName)
+        assertEquals("Act A\u001FGuest", recent.last().creditedNames)
+        assertEquals(listOf(often), dao.getAiPlayedTracks(now - day, now, mostPlayed = true, limit = 1).map { it.trackUri })
+    }
 }

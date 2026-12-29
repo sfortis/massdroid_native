@@ -1,8 +1,10 @@
 package net.asksakis.massdroidv2.data.ai
 
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -69,20 +71,37 @@ class AiRequestBodyTest {
 
     @Test
     fun `a search request names the tool as each provider writes it and is not stored`() {
-        val openAi = buildSearchRequestBody(request(AiReasoningEffort.LOW, system = "you are a DJ"), AiWebSearchForm.OPENAI)
+        val openAi = buildResponsesRequestBody(request(AiReasoningEffort.LOW, system = "you are a DJ").copy(webSearch = true), AiWebSearchForm.OPENAI)
         assertEquals("you are a DJ", openAi.getValue("instructions").jsonPrimitive.content)
-        assertEquals("pick tracks", openAi.getValue("input").jsonPrimitive.content)
+        assertEquals("pick tracks", openAi.getValue("input").jsonArray.single().jsonObject.getValue("content").jsonPrimitive.content)
         assertEquals("false", openAi.getValue("store").jsonPrimitive.content)
         assertEquals("low", openAi.getValue("reasoning").jsonObject.getValue("effort").jsonPrimitive.content)
         val tool = openAi.getValue("tools").jsonArray.single().jsonObject
         assertEquals("web_search", tool.getValue("type").jsonPrimitive.content)
         assertEquals("low", tool.getValue("search_context_size").jsonPrimitive.content)
 
-        val openRouter = buildSearchRequestBody(request(AiReasoningEffort.PROVIDER_DEFAULT), AiWebSearchForm.OPENROUTER)
+        val openRouter = buildResponsesRequestBody(request(AiReasoningEffort.PROVIDER_DEFAULT).copy(webSearch = true), AiWebSearchForm.OPENROUTER)
         assertFalse(openRouter.containsKey("reasoning"))
         assertFalse(openRouter.containsKey("instructions"))
         val routed = openRouter.getValue("tools").jsonArray.single().jsonObject
         assertEquals("openrouter:web_search", routed.getValue("type").jsonPrimitive.content)
         assertEquals("low", routed.getValue("parameters").jsonObject.getValue("search_context_size").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `functions are sent with the conversation so far, and the last turn may not call them`() {
+        val tool = AiTool("look", "Looks.", buildJsonObject { put("type", "object") })
+        val said = buildJsonObject { put("type", "function_call") }
+        val asked = request(AiReasoningEffort.LOW).copy(tools = listOf(tool), history = listOf(said))
+        val body = buildResponsesRequestBody(asked, AiWebSearchForm.OPENAI)
+
+        val sent = body.getValue("tools").jsonArray.single().jsonObject
+        assertEquals("function", sent.getValue("type").jsonPrimitive.content)
+        assertEquals("look", sent.getValue("name").jsonPrimitive.content)
+        assertEquals(tool.parameters, sent.getValue("parameters"))
+        assertEquals(said, body.getValue("input").jsonArray.last())
+        assertFalse(body.containsKey("tool_choice"))
+        assertFalse("the limit is for the provider's own tools", body.containsKey("max_tool_calls"))
+        assertEquals("none", buildResponsesRequestBody(asked.copy(toolsAllowed = false), AiWebSearchForm.OPENAI).getValue("tool_choice").jsonPrimitive.content)
     }
 }

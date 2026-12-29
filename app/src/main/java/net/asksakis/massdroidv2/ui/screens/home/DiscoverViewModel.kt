@@ -103,6 +103,12 @@ class DiscoverViewModel @Inject constructor(
         .catch { emit(false) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    /** Whether a described mix can be about the listener's own library and listening, which decides the examples shown. */
+    val mixLooksUpLibrary: StateFlow<Boolean> = aiMixSettingsStore.settings
+        .map { it.preset.looksUpLibrary }
+        .catch { emit(false) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
     /** The last requests that built a mix, newest first, offered for reuse in the dialog. */
     val recentMixRequests: StateFlow<List<String>> = aiMixSettingsStore.recentRequests
         .catch { emit(emptyList()) }

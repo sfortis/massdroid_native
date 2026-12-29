@@ -91,6 +91,33 @@ interface PlayHistoryDao {
     )
     suspend fun getAiMaterialLongTerm(before: Long): List<AiMaterialRow>
 
+    // The tracks played in a period, for the lookups of a described AI mix. Every origin counts:
+    // the listener asks for what they heard, whoever chose it.
+    @Query(
+        """
+        SELECT t.uri AS trackUri, t.name AS trackName, a.name AS artistName, a.uri AS artistUri,
+               (SELECT GROUP_CONCAT(n, char(31)) FROM (
+                    SELECT ca.name AS n FROM track_artists cx JOIN artists ca ON ca.uri = cx.artist_uri
+                    WHERE cx.track_uri = t.uri ORDER BY cx.rowid)) AS creditedNames,
+               (SELECT GROUP_CONCAT(u, char(31)) FROM (
+                    SELECT cx.artist_uri AS u FROM track_artists cx
+                    WHERE cx.track_uri = t.uri ORDER BY cx.rowid)) AS creditedUris,
+               al.name AS albumName, al.year AS albumYear,
+               COUNT(*) AS plays, MAX(ph.played_at) AS lastPlayedAt
+        FROM play_history ph
+        JOIN tracks t ON t.uri = ph.track_uri
+        JOIN track_artists ta ON ta.track_uri = t.uri
+             AND ta.rowid = (SELECT MIN(x.rowid) FROM track_artists x WHERE x.track_uri = t.uri)
+        JOIN artists a ON a.uri = ta.artist_uri
+        LEFT JOIN albums al ON al.uri = t.album_uri
+        WHERE ph.played_at >= :from AND ph.played_at < :to AND t.disliked_at IS NULL
+        GROUP BY t.uri
+        ORDER BY CASE WHEN :mostPlayed THEN COUNT(*) ELSE 0 END DESC, MAX(ph.played_at) DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getAiPlayedTracks(from: Long, to: Long, mostPlayed: Boolean, limit: Int): List<AiPlayedTrackRow>
+
     // Artists of the most recent "Not for me" tracks, each name once, newest first. Only the
     // primary artist (lowest rowid, see AiMaterialRow) is named: a featured guest on one rejected
     // track is not an artist the listener rejected.
@@ -1698,6 +1725,20 @@ data class AiMaterialRow(
     /** The names of all credited artists, joined with [AI_MATERIAL_CREDIT_SEPARATOR]. */
     @ColumnInfo(name = "creditedNames") val creditedNames: String? = null,
     @ColumnInfo(name = "creditedUris") val creditedUris: String? = null
+)
+
+/** A track played in a period, named like an [AiMaterialRow]. */
+data class AiPlayedTrackRow(
+    @ColumnInfo(name = "trackUri") val trackUri: String,
+    @ColumnInfo(name = "trackName") val trackName: String,
+    @ColumnInfo(name = "artistName") val artistName: String,
+    @ColumnInfo(name = "artistUri") val artistUri: String,
+    @ColumnInfo(name = "creditedNames") val creditedNames: String?,
+    @ColumnInfo(name = "creditedUris") val creditedUris: String?,
+    @ColumnInfo(name = "albumName") val albumName: String?,
+    @ColumnInfo(name = "albumYear") val albumYear: Int?,
+    val plays: Int,
+    @ColumnInfo(name = "lastPlayedAt") val lastPlayedAt: Long
 )
 
 /** The unit separator, char(31) in the queries: a control character no artist name holds. */

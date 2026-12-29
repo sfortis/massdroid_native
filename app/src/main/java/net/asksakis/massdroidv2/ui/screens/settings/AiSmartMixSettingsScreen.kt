@@ -323,8 +323,9 @@ private const val AI_MIX_DISCLOSURE =
     "Each mix sends this to the provider: artist names and track titles from your listening history " +
         "(titles of your local files included) and which of them you liked, the names of artists you blocked " +
         "or marked Not for me, the themes, artists and tracks of your recent AI mixes, and the day and time. " +
-        "When you describe a mix, the text you type is sent as well. " +
-        "With Search the web on, the provider may also send search terms taken from it to a search service. " +
+        "When you describe a mix, the text you type is sent as well, and with OpenAI or OpenRouter the model may look up " +
+        "tracks and albums of your library, which of them you liked, and what you played and when. " +
+        "With Search the web on, the provider may also send search terms taken from any of this to a search service. " +
         "When a mix needs tracks it could not find, the names, track titles and album names of those artists " +
         "from your music providers and local files are sent too. " +
         "Your Music Assistant address and account are not sent. The key is stored encrypted on this device only. " +

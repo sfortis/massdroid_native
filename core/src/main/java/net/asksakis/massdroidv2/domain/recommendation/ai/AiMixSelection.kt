@@ -25,11 +25,18 @@ internal enum class MixRefusal(val label: String) {
     TASTE_ONLY("shown as taste only"),
     OWN_LIMIT("over the limit of own tracks"),
     REPEATED("already in this mix"),
-    SAME_ARTIST("second track of an artist"),
+    SAME_ARTIST("too many tracks of an artist"),
     RECENT_MIX("in a recent mix"),
     BLOCKED_ARTIST("blocked artist"),
     EXCLUDED("disliked or skipped"),
 }
+
+/**
+ * The most tracks of one artist in a described mix. The prompt asks for one, except of an artist
+ * the request names and in a set of the listener's own tracks. Which case a request is, only the
+ * model can tell (a name can be misspelled), so the local rule is the larger number.
+ */
+internal const val DESCRIBED_MAX_PER_ARTIST = 5
 
 /**
  * The local rules for the tracks of one AI mix, applied in the order the model gave. The model's
@@ -43,7 +50,8 @@ internal enum class MixRefusal(val label: String) {
  *
  * In a [described] mix the listener's request decides what fits, so the two rules about the
  * sample are off: a sample track is taken when the model returns it, whatever its source, and
- * [ownCount] is not applied. Every other rule is the same.
+ * [ownCount] is not applied. An artist may have up to [DESCRIBED_MAX_PER_ARTIST] tracks. Every
+ * other rule is the same.
  */
 internal class AiMixSelection(
     material: List<MaterialTrack>,
@@ -59,7 +67,8 @@ internal class AiMixSelection(
         material.mapNotNull { track -> track.uri?.let { it to track } }.toMap()
     private val tracks = HashSet<String>()
     private val uris = HashSet<String>()
-    private val artists = HashSet<String>()
+    private val artists = HashMap<String, Int>()
+    private val maxPerArtist = if (described) DESCRIBED_MAX_PER_ARTIST else 1
 
     /** The same artists under [artistNameKey], which reads "&" as "and", for [hasArtist]. */
     private val artistNames = HashSet<String>()
@@ -81,11 +90,15 @@ internal class AiMixSelection(
         }
     }
 
-    /** Whether [track] joins the mix. Call it once per track, in the model's order. */
-    fun accept(track: Track, own: Boolean): Boolean {
+    /**
+     * Whether [track] joins the mix. Call it once per track, in the model's order. A [listed]
+     * track is one the model looked up and chose by its id. It may have been in a recent mix,
+     * because the listener can ask for the same tracks of their own again.
+     */
+    fun accept(track: Track, own: Boolean, listed: Boolean = false): Boolean {
         val sample = sampleOf(track)
         val isOwn = !described && (own || sample != null)
-        refusalOf(track, sample, isOwn)?.let { rule ->
+        refusalOf(track, sample, isOwn, listed)?.let { rule ->
             refusals[rule] = (refusals[rule] ?: 0) + 1
             return false
         }
@@ -94,7 +107,7 @@ internal class AiMixSelection(
         val trackKey = trackIdentityKey(artist, track.name)
         uris += track.uri
         if (trackKey.isNotBlank()) tracks += trackKey
-        artists += artistKey
+        artists[artistKey] = (artists[artistKey] ?: 0) + 1
         artistNames += artistNameKey(artist)
         if (isOwn) ownUsed++
         return true
@@ -110,6 +123,9 @@ internal class AiMixSelection(
         return refusalOf(track, sample, own = !described && sample != null) == null
     }
 
+    /** Whether no mix may hold [track], whatever it holds so far: a blocked artist, or a track the listener rejected. */
+    fun neverTakes(track: Track): Boolean = permanentRefusalOf(track, trackFirstArtistName(track)) != null
+
     /** Whether [name] (or [uri]) is a blocked artist. */
     fun blocksArtist(uri: String?, name: String): Boolean = recency.blockedArtists.blocksArtist(uri, name)
 
@@ -124,7 +140,7 @@ internal class AiMixSelection(
         materialByUri[track.uri] ?: materialByKey[trackIdentityKey(trackFirstArtistName(track), track.name)]
 
     /** The first rule that keeps [track] out of the mix, or null when it may join. */
-    private fun refusalOf(track: Track, sample: MaterialTrack?, own: Boolean): MixRefusal? {
+    private fun refusalOf(track: Track, sample: MaterialTrack?, own: Boolean, listed: Boolean = false): MixRefusal? {
         val artist = trackFirstArtistName(track)
         val artistKey = normalizeArtistKey(artist)
         val trackKey = trackIdentityKey(artist, track.name)
@@ -133,13 +149,17 @@ internal class AiMixSelection(
             artistKey.isEmpty() -> MixRefusal.NO_ARTIST
             own && ownUsed >= ownCount -> MixRefusal.OWN_LIMIT
             track.uri in uris || (trackKey.isNotBlank() && trackKey in tracks) -> MixRefusal.REPEATED
-            artistKey in artists -> MixRefusal.SAME_ARTIST
-            track.uri in recency.recentMixTrackUris -> MixRefusal.RECENT_MIX
-            recency.blockedArtists.blocksAnyArtistOf(track) -> MixRefusal.BLOCKED_ARTIST
-            isExcludedFromMixes(track.uri, artist, track.name, recency.excludedTrackUris, recency.excludedTrackKeys) ||
-                isExcludedRecording(artist, track.name) -> MixRefusal.EXCLUDED
-            else -> null
+            (artists[artistKey] ?: 0) >= maxPerArtist -> MixRefusal.SAME_ARTIST
+            !listed && track.uri in recency.recentMixTrackUris -> MixRefusal.RECENT_MIX
+            else -> permanentRefusalOf(track, artist)
         }
+    }
+
+    private fun permanentRefusalOf(track: Track, artist: String): MixRefusal? = when {
+        recency.blockedArtists.blocksAnyArtistOf(track) -> MixRefusal.BLOCKED_ARTIST
+        isExcludedFromMixes(track.uri, artist, track.name, recency.excludedTrackUris, recency.excludedTrackKeys) ||
+            isExcludedRecording(artist, track.name) -> MixRefusal.EXCLUDED
+        else -> null
     }
 
     /**

@@ -2,13 +2,17 @@ package net.asksakis.massdroidv2.data.repository
 
 import net.asksakis.massdroidv2.data.database.AI_MATERIAL_CREDIT_SEPARATOR
 import net.asksakis.massdroidv2.data.database.AiMaterialRow
+import net.asksakis.massdroidv2.data.database.AiPlayedTrackRow
 import net.asksakis.massdroidv2.data.database.PlayOrigin
+import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.ai.ARTIST_NAMES_SEPARATOR
 import net.asksakis.massdroidv2.domain.recommendation.ai.MaterialCandidate
 import net.asksakis.massdroidv2.domain.recommendation.ai.MaterialPools
 import net.asksakis.massdroidv2.domain.recommendation.ai.MaterialSource
 import net.asksakis.massdroidv2.domain.recommendation.effectiveTrackScore
 import net.asksakis.massdroidv2.domain.recommendation.isFullListen
 import net.asksakis.massdroidv2.domain.recommendation.isTrackScoreForgotten
+import net.asksakis.massdroidv2.domain.repository.PlayedTrack
 import java.util.concurrent.TimeUnit
 
 /** How far back the liked and played sources look, and how old a long-term favourite has to be. */
@@ -93,6 +97,26 @@ private fun AiMaterialRow.toCandidate(source: MaterialSource) =
         creditedNames = creditedNames.credits(),
         creditedUris = creditedUris.credits(),
     )
+
+internal fun AiPlayedTrackRow.toPlayedTrack(): PlayedTrack {
+    val names = creditedNames.credits().ifEmpty { listOf(artistName) }
+    return PlayedTrack(
+        track = Track(
+            itemId = "",
+            provider = "",
+            name = trackName,
+            uri = trackUri,
+            artistNames = names.joinToString(ARTIST_NAMES_SEPARATOR),
+            primaryArtistName = artistName,
+            artistUri = artistUri,
+            artistUris = creditedUris.credits(),
+            albumName = albumName.orEmpty(),
+            year = albumYear,
+        ),
+        plays = plays,
+        lastPlayedAt = lastPlayedAt,
+    )
+}
 
 private fun String?.credits(): List<String> =
     this?.split(AI_MATERIAL_CREDIT_SEPARATOR)?.filter { it.isNotBlank() }.orEmpty()

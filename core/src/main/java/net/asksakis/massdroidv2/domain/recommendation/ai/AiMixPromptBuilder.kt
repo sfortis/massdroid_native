@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.domain.recommendation.ai
 
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -23,6 +24,7 @@ private val WHITESPACE = Regex("""[\s\p{Z}\u0085]+""")
  */
 private val INVISIBLE = Regex("""[\p{Cc}\p{Cf}&&[^\u200C\u200D]]""")
 private const val WEEKDAY_TIME_PATTERN = "EEEE, HH:mm"
+private const val DATE_PATTERN = "EEEE yyyy-MM-dd"
 
 /**
  * Builds the prompt of a new mix. [count] is the number of tracks asked for, and [ownCount] how
@@ -53,7 +55,7 @@ fun buildAiMixPrompt(
         (if (described != null) recentTracksBlock(material.recentMixes) else recentBlock(material.recentMixes))?.let(::add)
         add(AiMixPromptText.BUILD_LINE.replace("{count}", count.toString()))
         if (described != null) {
-            add(AiMixPromptText.DESCRIBED.replace("{count}", count.toString()).replace("{request}", described))
+            add(describedRules(count, described))
         } else {
             add(AiMixPromptText.DIRECTION)
             add(AiMixPromptText.SELECTION_RULES + "\n" + ownRule(own))
@@ -63,6 +65,17 @@ fun buildAiMixPrompt(
     }
     return AiMixPrompt(system = AiMixPromptText.SYSTEM, user = blocks.joinToString("\n\n"))
 }
+
+/** The request goes in last, so nothing in it is taken for a placeholder. */
+private fun describedRules(count: Int, request: String): String = AiMixPromptText.DESCRIBED
+    .replace("{count}", count.toString())
+    .replace("{max_per_artist}", DESCRIBED_MAX_PER_ARTIST.toString())
+    .replace("{request}", request)
+
+/** What the system prompt says about the lookups in the listener's own music. */
+internal fun toolsRule(today: LocalDate): String = AiMixPromptText.TOOLS_RULE
+    .replace("{date}", DateTimeFormatter.ofPattern(DATE_PATTERN, Locale.ENGLISH).format(today))
+    .replace("{max_per_artist}", DESCRIBED_MAX_PER_ARTIST.toString())
 
 internal fun sampleBlock(tracks: List<MaterialTrack>, markOwn: Boolean): String =
     tracks.joinToString("\n", prefix = AiMixPromptText.SAMPLE_HEADER + "\n") { track ->

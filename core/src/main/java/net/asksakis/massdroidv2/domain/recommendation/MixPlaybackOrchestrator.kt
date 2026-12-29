@@ -2241,8 +2241,11 @@ class MixPlaybackOrchestrator @Inject constructor(
         private const val DESCRIBED_MIX_TOO_FEW = "Found too few tracks for this request."
         private const val AI_NOT_CONFIGURED = "The AI mix is not set up. Check the AI settings."
 
-        /** [AI_MIX_START_TIMEOUT_MS] for a described mix, which has no classic mix to fall back to. */
-        const val DESCRIBED_MIX_START_TIMEOUT_MS = 40_000L
+        /**
+         * [AI_MIX_START_TIMEOUT_MS] for a described mix, which has no classic mix to
+         * fall back to and may look into the listener's own music first.
+         */
+        const val DESCRIBED_MIX_START_TIMEOUT_MS = 60_000L
 
         /** [DESCRIBED_MIX_START_TIMEOUT_MS] when the model may search the web before it answers. */
         const val SEARCHED_MIX_START_TIMEOUT_MS = 90_000L

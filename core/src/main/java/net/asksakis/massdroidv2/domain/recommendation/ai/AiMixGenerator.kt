@@ -27,6 +27,8 @@ import net.asksakis.massdroidv2.data.ai.AiMixSettingsStore
 import net.asksakis.massdroidv2.data.ai.AiReasoningEffort
 import net.asksakis.massdroidv2.data.ai.AiTextRequest
 import net.asksakis.massdroidv2.data.ai.OpenAiCompatClient
+import net.asksakis.massdroidv2.data.ai.isWebSearch
+import net.asksakis.massdroidv2.data.ai.streamWithTools
 import net.asksakis.massdroidv2.data.ai.db.AiCacheDao
 import net.asksakis.massdroidv2.data.ai.db.AiCacheTtl
 import net.asksakis.massdroidv2.data.ai.db.AiMixLogEntity
@@ -35,6 +37,7 @@ import net.asksakis.massdroidv2.domain.recommendation.SeedTrackMixGenerator
 import net.asksakis.massdroidv2.domain.recommendation.seedTrackInjectCount
 import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -127,6 +130,7 @@ class AiMixGenerator @Inject constructor(
     private val materialBuilder: AiMixMaterialBuilder,
     private val resolver: AiTrackResolver,
     private val catalog: AiArtistCatalog,
+    private val libraryTools: AiMixLibraryTools,
     private val musicRepository: MusicRepository,
     private val aiCacheDao: AiCacheDao,
     private val json: Json,
@@ -152,19 +156,21 @@ class AiMixGenerator @Inject constructor(
         val ownCount = seedTrackInjectCount(request.discovery, MIX_LENGTH)
         val prompt = buildAiMixPrompt(material, request.localNow, REQUESTED_TRACKS, ownCount, described)
         val selection = AiMixSelection(material.tracks, ownCount, request.recency, described = described != null)
-        val run = MixRun(serverId, settings.modelId, selection, described = described != null)
+        val library = if (described == null) null else {
+            libraryTools.open(AiMixSelection(emptyList(), ownCount = 0, request.recency, described = true))
+        }
+        val run = MixRun(serverId, settings.modelId, selection, described = described != null, library, request.localNow.toLocalDate())
         val startedNs = System.nanoTime()
         emit(AiMixEvent.Call(serverId, settings.modelId))
         var asked = 0
         while (true) {
-            val connection = settingsStore.connectionFor(settings)
-            if (connection == null) {
+            if (settingsStore.connectionFor(settings) == null) {
                 Log.d(TAG, "the AI settings changed, no further call")
                 if (asked > 0) break
                 emit(AiMixEvent.Unavailable(AiMixUnavailable.NOT_CONFIGURED))
                 return@flow
             }
-            readAnswer(connection, settings, prompt, run, request.nowMs, startedNs, second = asked > 0)
+            readAnswer(settings, prompt, run, request.nowMs, startedNs, second = asked > 0)
             asked++
             val searched = settings.webSearch && described != null
             if (asked > 1 || !shouldAskAgain(run, request.startWindowMs, buildNs, searched)) break
@@ -190,7 +196,6 @@ class AiMixGenerator @Inject constructor(
      * repair round. A refusal there only ends that answer.
      */
     private suspend fun FlowCollector<AiMixEvent>.readAnswer(
-        connection: AiConnection,
         settings: AiMixSettings,
         prompt: AiMixPrompt,
         run: MixRun,
@@ -200,7 +205,7 @@ class AiMixGenerator @Inject constructor(
     ) {
         var ended = false
         try {
-            steps(connection, settings, prompt, run, nowMs).transformWhile<Step, AiMixEvent> { step ->
+            steps(settings, prompt, run, nowMs).transformWhile<Step, AiMixEvent> { step ->
                 when (step) {
                     is Step.Header -> if (!run.named) {
                         run.named = true
@@ -226,7 +231,7 @@ class AiMixGenerator @Inject constructor(
                     }
                     is Step.Candidate -> {
                         run.lines++
-                        if (step.track != null && run.selection.accept(step.track, step.own)) {
+                        if (step.track != null && run.selection.accept(step.track, step.own, step.listed)) {
                             run.delivered += step.track
                             if (run.delivered.size >= START_TRACKS) run.started = true
                             emit(AiMixEvent.TrackReady(step.track))
@@ -257,12 +262,14 @@ class AiMixGenerator @Inject constructor(
      * Whether a described answer was so short that the same prompt is sent once more. A model can
      * stop after two lines although the request fits many tracks: on 2026-12-19 one request got
      * 2 lines and, 12 s later, 20. Only an answer that ended normally, was not refused and has
-     * fewer than [MIN_DESCRIBED_LINES] lines is asked again, and before the start only while
+     * fewer than [MIN_DESCRIBED_LINES] lines is asked again, not one that looked into the
+     * listener's own music, which may simply hold no more. It is asked before the start only while
      * [MIN_ASK_AGAIN_WINDOW_MS] of the start window is left, or [MIN_SEARCH_AGAIN_WINDOW_MS]
      * when the model may search the web.
      */
     private fun shouldAskAgain(run: MixRun, startWindowMs: Long?, buildNs: Long, searched: Boolean): Boolean {
         if (!run.described || run.declined || run.refusedLate || !run.complete) return false
+        if (run.library?.used == true) return false
         if (run.lines >= MIN_DESCRIBED_LINES || run.delivered.size >= MIX_LENGTH) return false
         if (run.started || startWindowMs == null) return true
         val neededMs = if (searched) MIN_SEARCH_AGAIN_WINDOW_MS else MIN_ASK_AGAIN_WINDOW_MS
@@ -280,7 +287,6 @@ class AiMixGenerator @Inject constructor(
      * refuse, and the line is dropped like any unknown one.
      */
     private fun steps(
-        connection: AiConnection,
         settings: AiMixSettings,
         prompt: AiMixPrompt,
         run: MixRun,
@@ -291,7 +297,7 @@ class AiMixGenerator @Inject constructor(
                 try {
                     var picks = 0
                     var refused = false
-                    answerLines(connection, settings, prompt, run).takeWhile { line ->
+                    answerLines(settings, prompt, run).takeWhile { line ->
                         for (parsed in parseAiMixLines(line, json)) {
                             if (refused || picks >= MAX_PICKS_READ) break
                             when (parsed) {
@@ -299,6 +305,13 @@ class AiMixGenerator @Inject constructor(
                                 is AiMixLine.Pick -> {
                                     picks++
                                     emit(async { candidate(parsed, run, nowMs) })
+                                }
+                                is AiMixLine.Listed -> listedStep(parsed, run)?.let { step ->
+                                    picks++
+                                    emit(CompletableDeferred(step))
+                                } ?: parsed.named?.let { pick ->
+                                    picks++
+                                    emit(async { candidate(pick, run, nowMs) })
                                 }
                                 // Only a described mix asks for artist-only lines.
                                 is AiMixLine.ArtistOnly -> if (run.described) {
@@ -321,27 +334,53 @@ class AiMixGenerator @Inject constructor(
         }.buffer(RESOLVE_AHEAD).map { it.await() }
 
     /**
-     * The lines of the answer. A described mix may search the web when the listener allows it. A
-     * model or provider that refuses the search answers with an error before any line, and is
-     * then asked without it. A plain mix never searches: it follows the listening history.
+     * The lines of the answer. The model of a described mix may look into the listener's own
+     * music ([AiMixLibrary]), and search the web when the listener allows it, at a provider that
+     * offers both. A model or provider that refuses one of them answers with an error, and is
+     * then asked with less. A plain mix does neither: it follows the listening history it is given.
      */
-    private fun answerLines(connection: AiConnection, settings: AiMixSettings, prompt: AiMixPrompt, run: MixRun): Flow<String> = flow {
+    private fun answerLines(settings: AiMixSettings, prompt: AiMixPrompt, run: MixRun): Flow<String> = flow {
         val request = AiTextRequest(settings.modelId, prompt.user, prompt.system, settings.effort)
-        if (settings.webSearch && run.described) {
-            val searches = AtomicInteger()
-            val searching = request.copy(systemPrompt = prompt.system + " " + AiMixPromptText.SEARCH_RULE, webSearch = true)
+        val offered = run.library != null && settings.preset.looksUpLibrary
+        // Read again for each answer: the switch may have been turned off since the mix began.
+        val search = offered && settings.webSearch && settingsStore.settings.first().webSearch
+        val attempts = listOf(Reach(search, offered), Reach(false, offered), Reach(search, false), Reach(false, false)).distinct()
+        for (reach in attempts) {
             try {
-                emitAll(client.streamText(connection, searching) { searches.incrementAndGet() }.map(::withoutCitations))
+                emitAll(linesWith(reach, settings, request, run))
                 return@flow
             } catch (e: AiClientException) {
                 val status = (e.error as? AiError.Http)?.status
-                if (status !in SEARCH_REFUSED) throw e
-                Log.w(TAG, "web search refused with $status, asking without it")
-            } finally {
-                Log.d(TAG, "web searches: ${searches.get()}")
+                if (status !in REACH_REFUSED || reach == attempts.last()) throw e
+                Log.w(TAG, "$reach refused with $status, asking with less")
             }
         }
-        emitAll(client.streamText(connection, request))
+    }
+
+    /** What the model may use besides the prompt. */
+    private data class Reach(val webSearch: Boolean, val library: Boolean)
+
+    private fun linesWith(reach: Reach, settings: AiMixSettings, request: AiTextRequest, run: MixRun): Flow<String> = flow {
+        // Asked before every request, so nothing goes to a provider the listener has left meanwhile.
+        val connection: suspend () -> AiConnection? = { settingsStore.connectionFor(settings) }
+        val library = run.library.takeIf { reach.library }
+        val rules = listOfNotNull(
+            request.systemPrompt,
+            library?.let { toolsRule(run.today) },
+            AiMixPromptText.SEARCH_RULE.takeIf { reach.webSearch },
+        )
+        val asked = request.copy(systemPrompt = rules.joinToString("\n\n"), webSearch = reach.webSearch)
+        val searches = AtomicInteger()
+        try {
+            when {
+                library != null -> emitAll(client.streamWithTools(connection, asked, library) { searches.incrementAndGet() }.map(::withoutCitations))
+                else -> connection()?.let { current ->
+                    emitAll(client.streamText(current, asked) { if (isWebSearch(it)) searches.incrementAndGet() }.map(::withoutCitations))
+                }
+            }
+        } finally {
+            if (reach.webSearch) Log.d(TAG, "web searches: ${searches.get()}")
+        }
     }
 
     /**
@@ -353,6 +392,13 @@ class AiMixGenerator @Inject constructor(
      */
     private fun otherTrackWant(track: Track?, run: MixRun): RepairWant? =
         if (run.described && track != null) RepairWant(trackFirstArtistName(track), missedTitle = null, refused = true) else null
+
+    /** The track the model chose from its lookups, or null when no lookup of this mix gave that id. */
+    private fun listedStep(line: AiMixLine.Listed, run: MixRun): Step.Candidate? {
+        val track = run.library?.track(line.id)
+        Log.d(TAG, "pick (listed): ${if (track == null) "unknown id" else "found"}")
+        return track?.let { Step.Candidate(it, own = true, listed = true) }
+    }
 
     private suspend fun candidate(pick: AiMixLine.Pick, run: MixRun, nowMs: Long): Step.Candidate {
         val kind = run.selection.kindOf(pick.artist, pick.title).let { kind ->
@@ -554,6 +600,9 @@ class AiMixGenerator @Inject constructor(
         val selection: AiMixSelection,
         /** True for a mix the listener described. Only such a mix can be refused. */
         val described: Boolean,
+        /** What the model may look up, for a described mix. */
+        val library: AiMixLibrary?,
+        val today: LocalDate,
     ) {
         val delivered = mutableListOf<Track>()
 
@@ -590,7 +639,13 @@ class AiMixGenerator @Inject constructor(
         data class ArtistOnly(val artist: String) : Step
 
         /** [missed] is what the repair round is asked when [track] does not join the mix, or null for nothing. */
-        data class Candidate(val track: Track?, val own: Boolean, val missed: RepairWant? = null) : Step
+        data class Candidate(
+            val track: Track?,
+            val own: Boolean,
+            val missed: RepairWant? = null,
+            /** True for a track the model looked up and chose by its id. */
+            val listed: Boolean = false,
+        ) : Step
         data class Broken(val cause: AiClientException) : Step
     }
 
@@ -653,8 +708,8 @@ class AiMixGenerator @Inject constructor(
 
         private const val HTTP_BAD_REQUEST = 400
 
-        /** How a provider answers a model that cannot search, or a missing Responses API. */
-        private val SEARCH_REFUSED = setOf(HTTP_BAD_REQUEST, 404, 422)
+        /** How a provider answers a model that cannot search or call functions, or a missing Responses API. */
+        private val REACH_REFUSED = setOf(HTTP_BAD_REQUEST, 404, 422)
 
         /** With the track being waited for and the one being handed over, about four searches run at once. */
         private const val RESOLVE_AHEAD = 2

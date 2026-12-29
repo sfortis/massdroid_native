@@ -292,6 +292,7 @@ fun HomeScreen(
     val smartMixMessage by viewModel.smartMixMessage.collectAsStateWithLifecycle()
     val canDescribeMix by viewModel.canDescribeMix.collectAsStateWithLifecycle()
     val recentMixRequests by viewModel.recentMixRequests.collectAsStateWithLifecycle()
+    val mixLooksUpLibrary by viewModel.mixLooksUpLibrary.collectAsStateWithLifecycle()
     val startedMixName by viewModel.startedMixName.collectAsStateWithLifecycle()
     var showDescribeMix by rememberSaveable { mutableStateOf(false) }
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -476,6 +477,7 @@ fun HomeScreen(
     if (showDescribeMix) {
         DescribeMixSheet(
             recentRequests = recentMixRequests,
+            looksUpLibrary = mixLooksUpLibrary,
             onDismiss = { showDescribeMix = false },
             onConfirm = { request ->
                 showDescribeMix = false

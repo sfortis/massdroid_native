@@ -109,6 +109,9 @@ data class GenrePlayRow(
     val plays: Int
 )
 
+/** A track with its plays in a period. [lastPlayedAt] is the last of them. */
+data class PlayedTrack(val track: Track, val plays: Int, val lastPlayedAt: Long)
+
 interface PlayHistoryRepository {
     /**
      * [origin] records WHY this play happened, which is the difference between real
@@ -256,6 +259,13 @@ interface PlayHistoryRepository {
      * blocked artists and the mix exclusions are the caller's to apply.
      */
     suspend fun getAiMaterialPools(nowMs: Long): MaterialPools
+
+    /**
+     * The tracks played from [fromMs] until before [toMs], each uri once, the last played first
+     * or, with [mostPlayed], the most played first. Disliked tracks are left out. A track holds
+     * its names, its album with the year, and its uri, and nothing else.
+     */
+    suspend fun getPlayedTracks(fromMs: Long, toMs: Long, mostPlayed: Boolean, limit: Int): List<PlayedTrack>
 
     /** Primary artists of the most recent "Not for me" tracks, newest first. */
     suspend fun getRecentlyDislikedArtistNames(limit: Int): List<String>

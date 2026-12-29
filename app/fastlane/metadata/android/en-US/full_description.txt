@@ -20,7 +20,7 @@ Features:
 
 Genres come from your Music Assistant library and from MusicBrainz, with no account or API key to set up; the recommendation data stays on the device unless you turn on AI Smart Mix. Artist bios and the few words about the playing album come from Wikipedia when Music Assistant has none.
 
-AI Smart Mix is off until you turn it on and enter your own API key. Each mix then sends the provider you chose artist names and track titles from your listening history (titles of local files included), your likes, the artists you blocked or marked Not for me, your recent AI mixes, the day and time, and the text of your request. Your Music Assistant address and account are not sent. Voice input uses the speech recognizer installed on the phone.
+AI Smart Mix is off until you turn it on and enter your own API key. Each mix then sends the provider you chose artist names and track titles from your listening history (titles of local files included), your likes, the artists you blocked or marked Not for me, your recent AI mixes, the day and time, and the text of your request. For a mix you describe, the model may also look up tracks and albums of your library and what you played and when, and search the web if you allow it. Your Music Assistant address and account are not sent. Voice input uses the speech recognizer installed on the phone.
 
 About permissions:
 

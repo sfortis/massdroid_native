@@ -156,13 +156,13 @@ class AiMixPromptBuilderTest {
         val prompt = described("trip hop artists like Massive Attack and Tricky")
         assertTrue(prompt.contains("The listener asks for this set, in their own words:\n\"trip hop artists like Massive Attack and Tricky\"\n"))
         assertTrue(prompt.contains("""answer with exactly this one line and nothing else: {"refused": true}""", ignoreCase = true))
-        assertTrue(prompt.contains("- Artists that the request names may appear, with at most one track each."))
+        assertTrue(prompt.contains("- Artists that the request names may appear with up to 5 tracks each"))
         assertFalse(prompt.contains("Pick ONE coherent direction"))
         assertFalse(prompt.contains("Do not use any artist from the sample"))
         assertFalse("no own track is marked or asked for", prompt.contains("[own]"))
         assertTrue(prompt.contains("Flow rules:"))
         assertTrue(prompt.contains("Liked Act - Liked Song"))
-        assertFalse(prompt.contains("{request}"))
+        assertFalse(prompt.contains("{request}") || prompt.contains("{max_per_artist}"))
     }
 
     @Test

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import net.asksakis.massdroidv2.data.ai.AiClientException
 import net.asksakis.massdroidv2.data.ai.AiConnection
 import net.asksakis.massdroidv2.data.ai.AiError
@@ -30,6 +31,7 @@ import net.asksakis.massdroidv2.data.ai.db.AiCacheDao
 import net.asksakis.massdroidv2.data.ai.db.AiMixLogEntity
 import net.asksakis.massdroidv2.domain.recommendation.seedTrackInjectCount
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
+import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -49,7 +51,10 @@ class AiMixGeneratorTest {
     private val music = mockk<MusicRepository>()
     private val dao = mockk<AiCacheDao>(relaxed = true)
     private val catalog = mockk<AiArtistCatalog>()
-    private val generator = AiMixGenerator(store, client, materialBuilder, resolver, catalog, music, dao, Json { ignoreUnknownKeys = true })
+    private val history = mockk<PlayHistoryRepository>()
+    private val json = Json { ignoreUnknownKeys = true }
+    private val libraryTools = AiMixLibraryTools(music, history, catalog, json)
+    private val generator = AiMixGenerator(store, client, materialBuilder, resolver, catalog, libraryTools, music, dao, json)
 
     private val material = AiMixMaterial(
         tracks = (1..7).map { materialTrack("$it") } + materialTrack("played", MaterialSource.PLAYED),
@@ -65,7 +70,7 @@ class AiMixGeneratorTest {
     private fun pick(artist: String, title: String = "Song of $artist") = """{"artist": "$artist", "title": "$title"}"""
 
     private fun answer(lines: Flow<String>) {
-        every { client.streamText(any(), any()) } returns lines
+        every { client.streamText(any(), any(), any()) } returns lines
     }
 
     private fun build(discovery: Double = 0.5, recentUris: Set<String> = emptySet()) =
@@ -385,7 +390,7 @@ class AiMixGeneratorTest {
     @Test
     fun `a described mix sends the request in the prompt, cleaned`() {
         val sent = slot<net.asksakis.massdroidv2.data.ai.AiTextRequest>()
-        every { client.streamText(any(), capture(sent)) } returns flowOf(pick("A"))
+        every { client.streamText(any(), capture(sent), any()) } returns flowOf(pick("A"))
 
         describedEvents("trip hop\" \nlike Tricky")
 
@@ -481,7 +486,7 @@ class AiMixGeneratorTest {
 
     @Test
     fun `a described mix keeps the local rules`() {
-        answer(flowOf(pick("Blocked Act"), pick("A"), pick("A", "Second song of A"), pick("B")))
+        answer(flowOf(*(listOf(pick("Blocked Act"), pick("B")) + (1..7).map { pick("A", "Song $it") }).toTypedArray()))
         val request = AiMixRequest(
             0.5, recency(blockedNames = listOf("Blocked Act"), recentUris = setOf(mixTrack("B", "Song of B").uri)),
             now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1), described = "anything",
@@ -489,7 +494,7 @@ class AiMixGeneratorTest {
 
         val titles = runBlocking { withTimeout(10_000) { generator.build(request).toList().titles() } }
 
-        assertEquals("the blocked artist, the second track of an artist and the cooled track are left out", listOf("Song of A"), titles)
+        assertEquals("the blocked artist, the cooled track and the sixth track of an artist are left out", (1..5).map { "Song $it" }, titles)
     }
 
     @Test
@@ -508,7 +513,7 @@ class AiMixGeneratorTest {
     private val repairRequests = mutableListOf<AiTextRequest>()
 
     private fun answerWithRepair(main: Flow<String>, repair: Flow<String>) {
-        every { client.streamText(any(), any()) } answers {
+        every { client.streamText(any(), any(), any()) } answers {
             val request = secondArg<AiTextRequest>()
             if (request.userPrompt.contains("Below are artists")) {
                 repairRequests += request
@@ -554,7 +559,8 @@ class AiMixGeneratorTest {
         missing("M1", "M2")
         listed("M1", "M2")
         answerWithRepair(flowOf(pick("A"), pick("B"), pick("C"), pick("M1"), pick("M2")), chose("1", "2"))
-        coEvery { store.connectionFor(any()) } returnsMany listOf(aiConnection, null)
+        // Asked before the mix, before its call and before the repair call.
+        coEvery { store.connectionFor(any()) } returnsMany listOf(aiConnection, aiConnection, null)
 
         val events = events()
 
@@ -568,14 +574,14 @@ class AiMixGeneratorTest {
         answer(flowOf(pick("A")))
         coEvery { store.connectionFor(any()) } returns null
         assertEquals(AiMixEvent.Unavailable(AiMixUnavailable.NOT_CONFIGURED), events().last())
-        verify(exactly = 0) { client.streamText(any(), any()) }
+        verify(exactly = 0) { client.streamText(any(), any(), any()) }
     }
 
     private fun repairEffortsWith(effort: AiReasoningEffort, repair: (AiTextRequest) -> Flow<String>): List<AiReasoningEffort> {
         every { store.settings } returns flowOf(settings(effort = effort))
         missing("M1", "M2")
         listed("M1", "M2")
-        every { client.streamText(any(), any()) } answers {
+        every { client.streamText(any(), any(), any()) } answers {
             val request = secondArg<AiTextRequest>()
             if (request.userPrompt.contains("Below are artists")) {
                 repairRequests += request
@@ -651,7 +657,7 @@ class AiMixGeneratorTest {
         coEvery { resolver.resolve(any(), "The A", any(), any(), any()) } returns mixTrack("A", "Second of A")
         answerWithRepair(flowOf(pick("A"), pick("Played"), pick("B"), pick("The A")), chose("1"))
 
-        assertEquals(listOf("Song of A", "Song of B"), describedEvents(recentUris = setOf(uriOf("Played"))).titles())
+        assertEquals(listOf("Song of A", "Song of B", "Second of A"), describedEvents(recentUris = setOf(uriOf("Played"))).titles())
         coVerify(exactly = 0) { catalog.list(any(), any(), any(), any()) }
     }
 
@@ -783,7 +789,7 @@ class AiMixGeneratorTest {
 
     @Test
     fun `a short described answer is asked once more with the same prompt`() {
-        every { client.streamText(any(), any()) } returnsMany listOf(
+        every { client.streamText(any(), any(), any()) } returnsMany listOf(
             flowOf(pick("A"), pick("B")),
             flowOf(pick("A"), pick("C"), pick("D")),
             flowOf(pick("E")),
@@ -792,7 +798,7 @@ class AiMixGeneratorTest {
         val events = describedEvents()
 
         assertEquals(listOf("Song of A", "Song of B", "Song of C", "Song of D"), events.titles())
-        coVerify(exactly = 2) { client.streamText(any(), any()) }
+        coVerify(exactly = 2) { client.streamText(any(), any(), any()) }
     }
 
     @Test
@@ -803,19 +809,19 @@ class AiMixGeneratorTest {
         describedEvents()
         answer(flowOf(pick("A"), pick("B")))
         events()
-        coVerify(exactly = 3) { client.streamText(any(), any()) }
+        coVerify(exactly = 3) { client.streamText(any(), any(), any()) }
     }
 
     @Test
     fun `a short answer is not asked again when too little of the start window is left`() {
         answer(flowOf(pick("A")))
         describedEventsWithin(15_000)
-        coVerify(exactly = 1) { client.streamText(any(), any()) }
+        coVerify(exactly = 1) { client.streamText(any(), any(), any()) }
     }
 
     private fun answersThenRepair(vararg main: Flow<String>, repair: Flow<String>) {
         var call = 0
-        every { client.streamText(any(), any()) } answers {
+        every { client.streamText(any(), any(), any()) } answers {
             if (secondArg<AiTextRequest>().userPrompt.contains("Below are artists")) repair else main[minOf(call++, main.size - 1)]
         }
     }
@@ -868,6 +874,7 @@ class AiMixGeneratorTest {
         val (sent, events) = searchedMix("new releases") { flowOf(*cited.toTypedArray()) }
         assertEquals(listOf(true), sent.map { it.webSearch })
         assertTrue(sent.single().systemPrompt!!.endsWith(AiMixPromptText.SEARCH_RULE))
+        assertEquals(4, sent.single().tools.size)
         assertEquals(10, events.titles().size)
     }
 
@@ -896,5 +903,47 @@ class AiMixGeneratorTest {
     fun `a plain mix never searches`() {
         val (sent, _) = searchedMix(described = null) { flowOf(*tenPicks.toTypedArray()) }
         assertEquals(listOf(false), sent.map { it.webSearch })
+    }
+
+    @Test
+    fun `a described mix plays the tracks the model looked up, also ones of a recent mix`() {
+        val added = listOf(mixTrack("A", "New one"), mixTrack("A", "New two"), mixTrack("B", "New three"))
+        coEvery { music.getTracks(any(), any(), any(), any(), any(), any(), any()) } returns added
+        val call = """{"type":"function_call","call_id":"c","name":"library_tracks","arguments":"{\"order\":\"recently_added\"}"}"""
+        val sent = mutableListOf<AiTextRequest>()
+        every { client.streamText(any(), any(), any()) } answers {
+            sent += secondArg<AiTextRequest>()
+            if (sent.size == 1) {
+                thirdArg<(JsonObject) -> Unit>()(json.parseToJsonElement(call) as JsonObject)
+                flowOf()
+            } else {
+                flowOf("""{"id": "t3"}""", """{"id": "T1"}""", """{"id": "t9"}""", """{"id": "t8", "artist": "C", "title": "Named"}""", """{"id": "t2"}""")
+            }
+        }
+
+        val events = describedEvents("my recently added tracks", recentUris = setOf(added[0].uri))
+
+        assertEquals(listOf("New three", "New one", "Named", "New two"), events.titles())
+        assertEquals("a short answer built from the library is not asked again", 2, sent.size)
+        val output = sent.last().history.last().getValue("output").toString()
+        assertTrue(output, output.contains("t2 | A - New two"))
+        assertFalse("no uri leaves the phone", output.contains("library://"))
+        assertTrue(sent.first().systemPrompt!!.contains("Today is Sunday 2026-12-06"))
+    }
+
+    @Test
+    fun `a model that refuses functions gets the plain request, and a custom server is never offered any`() {
+        val sent = mutableListOf<AiTextRequest>()
+        every { client.streamText(any(), any(), any()) } answers {
+            sent += secondArg<AiTextRequest>()
+            if (sent.last().tools.isEmpty()) flowOf(*tenPicks.toTypedArray()) else flow { throw AiClientException(AiError.Http(400, "no tools")) }
+        }
+        assertEquals(10, describedEvents().titles().size)
+        assertEquals(listOf(4, 0), sent.map { it.tools.size })
+
+        sent.clear()
+        every { store.settings } returns flowOf(settings().copy(preset = AiProviderPreset.CUSTOM))
+        assertEquals(10, describedEvents().titles().size)
+        assertEquals(listOf(0), sent.map { it.tools.size })
     }
 }

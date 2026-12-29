@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.data.ai
 
+import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 
 /**
@@ -33,6 +34,12 @@ data class AiTextRequest(
     val effort: AiReasoningEffort = AiReasoningEffort.PROVIDER_DEFAULT,
     /** Lets the model search the web. Ignored for a preset with no [AiProviderPreset.webSearchForm]. */
     val webSearch: Boolean = false,
+    /** Functions the model may call, for a preset with a [AiProviderPreset.webSearchForm]. See [streamWithTools]. */
+    val tools: List<AiTool> = emptyList(),
+    /** False when the model has to answer now, without a further call or search. */
+    val toolsAllowed: Boolean = true,
+    /** What followed the user prompt so far: the model's own output items and the results of its calls. */
+    val history: List<JsonObject> = emptyList(),
 )
 
 sealed interface AiError {

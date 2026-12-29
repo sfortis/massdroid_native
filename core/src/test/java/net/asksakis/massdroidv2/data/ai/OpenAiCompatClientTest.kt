@@ -8,6 +8,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -357,7 +359,7 @@ class OpenAiCompatClientTest {
             ),
         )
         var searches = 0
-        val lines = client.streamText(connection(), searching) { searches++ }.toList()
+        val lines = client.streamText(connection(), searching) { if (isWebSearch(it)) searches++ }.toList()
         assertEquals(listOf("Let me look.", "one", "two"), lines)
         assertEquals(1, searches)
         assertEquals("/v1/responses", server.takeRequest().path)
@@ -376,5 +378,66 @@ class OpenAiCompatClientTest {
         server.enqueue(sse("one"))
         assertEquals(listOf("one"), client.streamText(connection(preset = AiProviderPreset.CUSTOM), searching).toList())
         assertEquals("/v1/chat/completions", server.takeRequest().path)
+    }
+
+    private class Toolbox(private val answer: (AiToolCall) -> String) : AiToolbox {
+        val calls = java.util.Collections.synchronizedList(mutableListOf<AiToolCall>())
+        override val tools = listOf(AiTool("look", "Looks.", JsonObject(emptyMap())))
+        override suspend fun run(call: AiToolCall): String = answer(call).also { calls += call }
+    }
+
+    private fun callItem(id: String) =
+        """{"type":"response.output_item.done","item":{"type":"function_call","call_id":"$id","name":"look","arguments":"{\"q\":1}"}}"""
+
+    private val finished = """{"type":"response.completed","response":{}}"""
+
+    private fun sentInput() = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+
+    @Test
+    fun `a call is answered and sent back after everything the model gave out`() = runBlocking {
+        val reasoning = """{"type":"reasoning","encrypted_content":"abc"}"""
+        server.enqueue(events("""{"type":"response.output_item.done","item":$reasoning}""", callItem("c1"), callItem("c2"), finished))
+        server.enqueue(events("""{"type":"response.output_text.delta","delta":"one\ntwo"}""", finished))
+        val toolbox = Toolbox { "result of ${it.callId}" }
+
+        val lines = client.streamWithTools({ connection() }, AiTextRequest("m", "hi"), toolbox).toList()
+
+        assertEquals(listOf("one", "two"), lines)
+        assertEquals(setOf("c1", "c2"), toolbox.calls.map { it.callId }.toSet())
+        assertEquals("""{"q":1}""", toolbox.calls.first().arguments)
+        assertEquals(1, sentInput().getValue("input").jsonArray.size)
+        val second = sentInput().getValue("input").jsonArray.map { it.jsonObject }
+        assertEquals(json.parseToJsonElement(reasoning), second[1])
+        assertEquals(listOf("function_call", "function_call"), second.subList(2, 4).map { it.getValue("type").jsonPrimitive.content })
+        assertEquals(listOf("result of c1", "result of c2"), second.drop(4).map { it.getValue("output").jsonPrimitive.content })
+        assertEquals(listOf("c1", "c2"), second.drop(4).map { it.getValue("call_id").jsonPrimitive.content })
+    }
+
+    @Test
+    fun `a model that only calls is stopped after the last round, which may not call`() = runBlocking {
+        repeat(6) { server.enqueue(events(callItem("c$it"), finished)) }
+        val toolbox = Toolbox { "nothing" }
+
+        assertEquals(emptyList<String>(), client.streamWithTools({ connection() }, AiTextRequest("m", "hi"), toolbox).toList())
+
+        assertEquals(3, toolbox.calls.size)
+        assertEquals(4, server.requestCount)
+        val choices = List(4) { sentInput()["tool_choice"]?.jsonPrimitive?.content }
+        assertEquals(listOf(null, null, null, "none"), choices)
+    }
+
+    @Test
+    fun `nothing more is sent when the connection is gone, and searches are limited over all rounds`() = runBlocking {
+        val search = """{"type":"response.output_item.done","item":{"type":"web_search_call"}}"""
+        server.enqueue(events(search, search, search, callItem("c1"), finished))
+        server.enqueue(events(callItem("c2"), finished))
+        var asked = 0
+        var searches = 0
+        client.streamWithTools({ connection().takeIf { asked++ < 2 } }, searching, Toolbox { "x" }) { searches++ }.toList()
+
+        assertEquals(3, searches)
+        assertEquals(2, server.requestCount)
+        val offered = List(2) { sentInput().getValue("tools").jsonArray.map { it.jsonObject.getValue("type").jsonPrimitive.content } }
+        assertEquals(listOf(listOf("web_search", "function"), listOf("function")), offered)
     }
 }

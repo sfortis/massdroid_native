@@ -58,6 +58,12 @@ private val EXAMPLES = listOf(
     "instrumental music to focus on work"
 )
 
+/** The examples for a provider whose model can look into the listener's own library and listening. */
+private val EXAMPLES_WITH_LIBRARY = EXAMPLES + listOf(
+    "my recently added tracks",
+    "songs like the ones I played yesterday"
+)
+
 /**
  * Asks what the listener wants to hear, for a described AI mix. The last requests that built a
  * mix are offered below the field; a tap puts one into it, ready to be changed.
@@ -66,11 +72,12 @@ private val EXAMPLES = listOf(
 @Composable
 internal fun DescribeMixSheet(
     recentRequests: List<String>,
+    looksUpLibrary: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
     var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
-    val example = rememberSaveable { EXAMPLES.indices.random() }
+    val example = rememberSaveable { (if (looksUpLibrary) EXAMPLES_WITH_LIBRARY else EXAMPLES).random() }
     val focusRequester = remember { FocusRequester() }
     val canCreate = sanitizeMixRequest(field.text).isNotEmpty()
     // Spoken words join what is already in the field, so a request can be typed and then extended.
@@ -104,7 +111,7 @@ internal fun DescribeMixSheet(
                 OutlinedTextField(
                     value = field,
                     onValueChange = { field = it.copy(text = cutWhole(it.text, MAX_MIX_REQUEST_CHARS)) },
-                    placeholder = { Text("For example: ${EXAMPLES[example]}") },
+                    placeholder = { Text("For example: $example") },
                     supportingText = if (field.text.length >= COUNTER_FROM_CHARS) {
                         { Text("${field.text.length} / $MAX_MIX_REQUEST_CHARS") }
                     } else {

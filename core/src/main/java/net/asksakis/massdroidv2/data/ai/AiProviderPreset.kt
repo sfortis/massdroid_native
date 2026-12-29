@@ -52,7 +52,7 @@ enum class AiProviderPreset(
     val recommendedModelId: String? = null,
     /** The model id of a section in which the user chose none, as this provider writes it, or the empty string. */
     val defaultModelId: String = "",
-    /** Null when the provider is not known to offer web search. */
+    /** Null when the provider is not known to offer the Responses API, which web search and function calls need. */
     val webSearchForm: AiWebSearchForm? = null,
 ) {
     OPENAI(
@@ -78,6 +78,9 @@ enum class AiProviderPreset(
 
     /** Any OpenAI-compatible server. Many local models reject a reasoning field, so none is sent by default. */
     CUSTOM("custom", null, AiReasoningForm.FLAT, AiReasoningEffort.PROVIDER_DEFAULT);
+
+    /** Whether a described mix can look into the listener's own music: the lookups are function calls of the Responses API. */
+    val looksUpLibrary: Boolean get() = webSearchForm != null
 
     /** The effort the picker marks as recommended. Null for [CUSTOM], where nothing is known about the model. */
     val recommendedEffort: AiReasoningEffort? get() = defaultEffort.takeIf { recommendedModelId != null }

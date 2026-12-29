@@ -60,7 +60,7 @@ class AiMixSelectionTest {
         selection.accept(mixTrack("A", "Three"), own = false)
         selection.accept(mixTrack("B", "Recent", uri = "library://track/recent"), own = false)
         selection.accept(mixTrack("Blocked Act", "Song"), own = false)
-        assertEquals("2 second track of an artist, 1 in a recent mix, 1 blocked artist", selection.refusalSummary())
+        assertEquals("2 too many tracks of an artist, 1 in a recent mix, 1 blocked artist", selection.refusalSummary())
     }
 
     @Test
