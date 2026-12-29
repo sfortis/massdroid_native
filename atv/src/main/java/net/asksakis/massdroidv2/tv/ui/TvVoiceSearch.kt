@@ -12,6 +12,10 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -23,12 +27,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
@@ -44,6 +50,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import kotlinx.coroutines.launch
 
 /**
  * Voice input for the TV: listens through the TV's speech recogniser with a panel of our own, and
@@ -97,6 +104,7 @@ private fun VoiceDialog(onHeard: (String) -> Unit, onDismiss: () -> Unit) {
         session.close()
         onDismiss()
     }
+    val loudness = rememberSmoothLoudness(session)
     TvDialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp)) {
             Column(
@@ -109,7 +117,7 @@ private fun VoiceDialog(onHeard: (String) -> Unit, onDismiss: () -> Unit) {
                     tint = if (session.phase == VoicePhase.LISTENING) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(48.dp).graphicsLayer {
-                        val scale = 1f + session.level * LEVEL_SCALE
+                        val scale = 1f + loudness.value * LEVEL_SCALE
                         scaleX = scale
                         scaleY = scale
                     }
@@ -127,6 +135,23 @@ private fun VoiceDialog(onHeard: (String) -> Unit, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/**
+ * The session's loudness as a value that glides. The recogniser reports it only a few times a
+ * second and in jumps, so drawn as it comes the microphone twitches. Read it in the draw phase only.
+ */
+@Composable
+private fun rememberSmoothLoudness(session: VoiceSession): Animatable<Float, AnimationVector1D> {
+    val loudness = remember(session) { Animatable(0f) }
+    LaunchedEffect(session) {
+        snapshotFlow { session.level }.collect { level ->
+            // Launched, not awaited: the new animation then takes over the speed of the one it
+            // replaces, and the movement does not stop at every report.
+            launch { loudness.animateTo(level, spring(stiffness = Spring.StiffnessLow)) }
+        }
+    }
+    return loudness
 }
 
 private enum class VoicePhase { STARTING, LISTENING, WORKING, FAILED }
@@ -147,7 +172,7 @@ private class VoiceSession(private val context: Context, private val onHeard: (S
     var error by mutableStateOf("")
         private set
 
-    /** Loudness from 0 to 1. Read in the draw phase only. */
+    /** The last reported loudness, from 0 to 1. */
     var level by mutableFloatStateOf(0f)
         private set
 
