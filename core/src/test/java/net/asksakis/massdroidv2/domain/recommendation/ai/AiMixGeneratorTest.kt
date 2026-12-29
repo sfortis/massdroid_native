@@ -874,7 +874,7 @@ class AiMixGeneratorTest {
         val (sent, events) = searchedMix("new releases") { flowOf(*cited.toTypedArray()) }
         assertEquals(listOf(true), sent.map { it.webSearch })
         assertTrue(sent.single().systemPrompt!!.endsWith(AiMixPromptText.SEARCH_RULE))
-        assertEquals(4, sent.single().tools.size)
+        assertEquals(5, sent.single().tools.size)
         assertEquals(10, events.titles().size)
     }
 
@@ -939,7 +939,7 @@ class AiMixGeneratorTest {
             if (sent.last().tools.isEmpty()) flowOf(*tenPicks.toTypedArray()) else flow { throw AiClientException(AiError.Http(400, "no tools")) }
         }
         assertEquals(10, describedEvents().titles().size)
-        assertEquals(listOf(4, 0), sent.map { it.tools.size })
+        assertEquals(listOf(5, 0), sent.map { it.tools.size })
 
         sent.clear()
         every { store.settings } returns flowOf(settings().copy(preset = AiProviderPreset.CUSTOM))

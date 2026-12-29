@@ -8,18 +8,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonObjectBuilder
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 import net.asksakis.massdroidv2.data.ai.AiTool
 import net.asksakis.massdroidv2.data.ai.AiToolCall
 import net.asksakis.massdroidv2.data.ai.AiToolbox
@@ -38,6 +28,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+import kotlin.random.Random
 
 /** Opens an [AiMixLibrary] for one mix. */
 class AiMixLibraryTools @Inject constructor(
@@ -53,12 +44,13 @@ class AiMixLibraryTools @Inject constructor(
 
 /**
  * What the model of a described mix may look up in the listener's own music: the play history of
- * this phone, the library of the server, and the tracks an artist has there. It only reads.
+ * this phone, the library and the playlists of the server, and the tracks an artist has there. It
+ * only reads.
  *
  * Every listed track gets an id ("t12"). The model puts it into the mix by that id
  * ([track]), so the exact track plays and no search is needed. Tracks no mix may hold (blocked
- * artist, disliked, skipped) are not listed. The model gets names, album years, likes, play
- * counts and play times, and no uri or address.
+ * artist, disliked, skipped) are not listed. The model gets names (of
+ * playlists and genres too), album years, likes, play counts and play times, and no uri or address.
  */
 internal class AiMixLibrary(
     private val musicRepository: MusicRepository,
@@ -67,6 +59,7 @@ internal class AiMixLibrary(
     private val json: Json,
     private val rules: AiMixSelection,
     private val zone: ZoneId,
+    private val random: Random = Random.Default,
 ) : AiToolbox {
     private val lock = Any()
     private val byId = HashMap<String, Track>()
@@ -87,16 +80,18 @@ internal class AiMixLibrary(
                 text("from", "Start, as 2026-01-31 or 2026-01-31T18:00.")
                 text("to", "End, in the same form; a date alone includes that day. Leave out for now.")
                 choice("order", PLAYED_ORDERS)
+                genre()
                 limit(MAX_TRACKS)
             },
         ),
         AiTool(
             TRACKS,
-            "Tracks of the listener's library.",
+            "Tracks of the listener's library. For recently liked tracks set liked and use recently_added.",
             schema("order") {
                 flag("liked", "True for liked tracks only.")
                 choice("order", LIBRARY_ORDERS.keys)
                 text("search", "Only tracks whose title or artist matches this text.")
+                genre()
                 limit(MAX_TRACKS)
             },
         ),
@@ -107,7 +102,17 @@ internal class AiMixLibrary(
                 flag("liked", "True for liked albums only.")
                 choice("order", LIBRARY_ORDERS.keys)
                 text("search", "Only albums whose title or artist matches this text.")
+                genre()
                 limit(MAX_ALBUMS)
+            },
+        ),
+        AiTool(
+            PLAYLIST,
+            "Tracks of one of the listener's playlists, a random draw when it is longer than the limit. When no playlist has this name, the names there are.",
+            schema("playlist") {
+                text("playlist", "The playlist's name.")
+                genre()
+                limit(MAX_TRACKS)
             },
         ),
         AiTool(
@@ -122,7 +127,7 @@ internal class AiMixLibrary(
         used = true
         val startedNs = System.nanoTime()
         val answer = try {
-            withTimeoutOrNull(CALL_TIMEOUT_MS) { serve(call.name, arguments(call.arguments)) } ?: "No answer in time."
+            withTimeoutOrNull(if (call.name == PLAYLIST) PLAYLIST_TIMEOUT_MS else CALL_TIMEOUT_MS) { serve(call.name, toolArguments(json, call.arguments)) } ?: "No answer in time."
         } catch (e: CancellationException) {
             throw e
         } catch (e: BadArgument) {
@@ -141,53 +146,86 @@ internal class AiMixLibrary(
         HISTORY -> history(args)
         TRACKS -> libraryTracks(args)
         ALBUMS -> libraryAlbums(args)
+        PLAYLIST -> playlistTracks(args)
         ARTIST -> artistTracks(args)
         else -> throw BadArgument("there is no tool with this name")
     }
 
     private suspend fun history(args: JsonObject): String {
-        val from = instant(args.text("from") ?: throw BadArgument("from is missing"), end = false)
-        val to = args.text("to")?.let { instant(it, end = true) } ?: Long.MAX_VALUE
+        val from = instant(args.textArgument("from") ?: throw BadArgument("from is missing"), end = false)
+        val to = args.textArgument("to")?.let { instant(it, end = true) } ?: Long.MAX_VALUE
         if (to <= from) throw BadArgument("to is before from")
-        val limit = args.limit(DEFAULT_TRACKS, MAX_TRACKS)
+        val limit = args.limitArgument(DEFAULT_TRACKS, MAX_TRACKS)
+        val genre = genreFilter(args)
         // The same recording can be stored under several uris, so more rows are read than listed.
-        val played = playHistoryRepository.getPlayedTracks(from, to, mostPlayed = args.text("order") == MOST_PLAYED, limit = limit * 2)
+        val rows = if (genre == null) limit * 2 else SCAN_PAGE
+        val played = playHistoryRepository.getPlayedTracks(from, to, mostPlayed = args.textArgument("order") == MOST_PLAYED, limit = rows)
+            .let { all -> genre?.keep(all) { trackFirstArtistName(it.track) } ?: all }
             .filterNot { rules.neverTakes(it.track) }
             .distinctBy { recordingKey(it.track) }
             .take(limit)
-        return listing("played tracks", played) { row ->
+        return listing("played tracks", played, genre) { row ->
             val times = if (row.plays == 1) "1 play" else "${row.plays} plays"
             "${line(row.track)} | $times, last ${PLAY_TIME.format(Instant.ofEpochMilli(row.lastPlayedAt).atZone(zone))}"
         }
     }
 
     private suspend fun libraryTracks(args: JsonObject): String {
-        val tracks = musicRepository.getTracks(
-            search = args.text("search"),
-            limit = args.limit(DEFAULT_TRACKS, MAX_TRACKS),
-            orderBy = libraryOrder(args),
-            favoriteOnly = args.flag("liked"),
-        )
-        return listing("library tracks", tracks.usable()) { line(it) }
+        val genre = genreFilter(args)
+        val tracks = inOrder(args.limitArgument(DEFAULT_TRACKS, MAX_TRACKS), genre, ::trackFirstArtistName) { limit, offset ->
+            musicRepository.getTracks(
+                search = args.textArgument("search"),
+                limit = limit,
+                offset = offset,
+                orderBy = libraryOrder(args),
+                favoriteOnly = args.flagArgument("liked"),
+            )
+        }
+        return listing("library tracks", tracks.usable(), genre) { line(it) }
     }
 
     private suspend fun libraryAlbums(args: JsonObject): String {
-        val albums = musicRepository.getAlbums(
-            search = args.text("search"),
-            limit = args.limit(DEFAULT_ALBUMS, MAX_ALBUMS),
-            orderBy = libraryOrder(args),
-            favoriteOnly = args.flag("liked"),
-        )
+        val genre = genreFilter(args)
+        val albums = inOrder(args.limitArgument(DEFAULT_ALBUMS, MAX_ALBUMS), genre, { it.artistNames.substringBefore(",").trim() }) { limit, offset ->
+            musicRepository.getAlbums(
+                search = args.textArgument("search"),
+                limit = limit,
+                offset = offset,
+                orderBy = libraryOrder(args),
+                favoriteOnly = args.flagArgument("liked"),
+            )
+        }
         val gate = Semaphore(PARALLEL_ALBUMS)
         val listed = coroutineScope {
             albums.map { album -> async { album to gate.withPermit { albumTracks(album) } } }.awaitAll()
         }.filter { (_, tracks) -> tracks.isNotEmpty() }
-        return listing("library albums", listed) { (album, tracks) ->
+        return listing("library albums", listed, genre) { (album, tracks) ->
             val year = album.year?.let { " ($it)" }.orEmpty()
             val liked = if (album.favorite) " | liked" else ""
             "Album: ${promptName(album.artistNames)} - ${promptName(album.name)}$year$liked\n" +
                 tracks.joinToString("\n") { line(it, withAlbum = false) }
         }
+    }
+
+    /**
+     * The first [limit] items [page] gives, or with a [genre] the first [limit] of that genre. The
+     * server cannot filter by it, so the library is then read in its order until there are enough.
+     */
+    private suspend fun <T> inOrder(
+        limit: Int,
+        genre: AiMixGenreFilter?,
+        artistOf: (T) -> String,
+        page: suspend (limit: Int, offset: Int) -> List<T>,
+    ): List<T> {
+        if (genre == null) return page(limit, 0)
+        // A set: the random order is drawn again for every page, so an item can come twice.
+        val kept = LinkedHashSet<T>()
+        for (index in 0 until SCAN_PAGES) {
+            val rows = page(SCAN_PAGE, index * SCAN_PAGE)
+            kept += genre.keep(rows, artistOf)
+            if (rows.size < SCAN_PAGE || kept.size >= limit) break
+        }
+        return kept.take(limit)
     }
 
     /** The first tracks of [album], or none when its call fails: one album must not end the lookup. */
@@ -202,16 +240,34 @@ internal class AiMixLibrary(
             emptyList()
         }
 
+    private suspend fun playlistTracks(args: JsonObject): String {
+        val name = args.textArgument("playlist") ?: throw BadArgument("playlist is missing")
+        val limit = args.limitArgument(DEFAULT_TRACKS, MAX_TRACKS)
+        val playlists = musicRepository.getPlaylists(limit = MAX_PLAYLISTS)
+        val key = playlistKey(name)
+        val similar = playlists.filter { key.isNotEmpty() && key in playlistKey(it.name) }
+        val playlist = similar.firstOrNull { playlistKey(it.name) == key } ?: similar.singleOrNull()
+            ?: return listing("playlists, and none with exactly this name", similar.ifEmpty { playlists }.take(MAX_PLAYLIST_NAMES)) { promptName(it.name) }
+        val genre = genreFilter(args)
+        val all = musicRepository.getPlaylistTracks(playlist.itemId, playlist.provider).usable().distinctBy { it.uri }
+        val fitting = genre?.keep(all, ::trackFirstArtistName) ?: all
+        val drawn = if (fitting.size > limit) fitting.shuffled(random).take(limit) else fitting
+        val what = if (drawn.size < fitting.size) "of ${fitting.size} tracks, drawn at random from" else "tracks of"
+        return listing("$what the playlist ${promptName(playlist.name)}", drawn, genre) { line(it) }
+    }
+
     private suspend fun artistTracks(args: JsonObject): String {
-        val artist = args.text("artist") ?: throw BadArgument("artist is missing")
+        val artist = args.textArgument("artist") ?: throw BadArgument("artist is missing")
         val found = catalog.list(listOf(RepairWant(artist, missedTitle = null)), ARTIST_TRACKS, rules, CALL_TIMEOUT_MS)
         return listing("tracks of this artist", found.flatMap { it.tracks }) { line(it) }
     }
 
     private fun List<Track>.usable(): List<Track> = filter { it.available && it.uri.isNotEmpty() && !rules.neverTakes(it) }
 
-    private fun <T> listing(what: String, rows: List<T>, format: (T) -> String): String =
-        if (rows.isEmpty()) "No $what found." else rows.joinToString("\n", prefix = "${rows.size} $what:\n", transform = format)
+    private fun genreFilter(args: JsonObject): AiMixGenreFilter? = args.textArgument("genre")?.let { AiMixGenreFilter(it, playHistoryRepository) }
+
+    private fun <T> listing(what: String, rows: List<T>, genre: AiMixGenreFilter? = null, format: (T) -> String): String =
+        if (rows.isEmpty()) "No $what found.${genre?.namesInUse().orEmpty()}" else rows.joinToString("\n", prefix = "${rows.size} $what:\n", transform = format)
 
     private fun line(track: Track, withAlbum: Boolean = true): String = buildString {
         append(idOf(track)).append(" | ").append(promptName(trackFirstArtistName(track))).append(" - ").append(promptName(track.name))
@@ -225,17 +281,8 @@ internal class AiMixLibrary(
         idByUri.getOrPut(track.uri) { "t${byId.size + 1}".also { byId[it] = track } }
     }
 
-    private fun arguments(text: String): JsonObject {
-        if (text.isBlank()) return JsonObject(emptyMap())
-        return try {
-            json.parseToJsonElement(text) as? JsonObject
-        } catch (_: SerializationException) {
-            null
-        } ?: throw BadArgument("the arguments are not a JSON object")
-    }
-
     private fun libraryOrder(args: JsonObject): String =
-        (LIBRARY_ORDERS[args.text("order")] ?: SortOption.RECENTLY_ADDED).orderBy(descending = true)
+        (LIBRARY_ORDERS[args.textArgument("order")] ?: SortOption.RECENTLY_ADDED).orderBy(descending = true)
 
     /** A local date or date and time. As an [end], a date alone means the end of that day. */
     private fun instant(text: String, end: Boolean): Long {
@@ -247,14 +294,12 @@ internal class AiMixLibrary(
         return local.atZone(zone).toInstant().toEpochMilli()
     }
 
-    /** What the model wrote cannot be served. The message goes back to the model. */
-    private class BadArgument(message: String) : Exception(message)
-
     internal companion object {
         private const val TAG = "AiMixTools"
         const val HISTORY = "listening_history"
         const val TRACKS = "library_tracks"
         const val ALBUMS = "library_albums"
+        const val PLAYLIST = "playlist_tracks"
         const val ARTIST = "artist_tracks"
 
         private const val MOST_PLAYED = "most_played"
@@ -275,8 +320,20 @@ internal class AiMixLibrary(
         private const val ARTIST_TRACKS = 30
         private const val PARALLEL_ALBUMS = 4
 
+        /** With a genre the library is read in pages of this size, and at most this many of them. */
+        private const val SCAN_PAGE = 500
+        private const val SCAN_PAGES = 4
+
+        private const val MAX_PLAYLISTS = 500
+
+        /** Names listed when the playlist was not found. */
+        private const val MAX_PLAYLIST_NAMES = 150
+
         /** One lookup. Measured on 2026-12-29: 60 library tracks in 80 to 100 ms, an album's tracks in 33 ms. */
         private const val CALL_TIMEOUT_MS = 8_000L
+
+        /** The server reads a playlist from the music provider. Measured: 0.9 s for 490 tracks, 2.8 s for a dynamic one of 500. */
+        private const val PLAYLIST_TIMEOUT_MS = 15_000L
         private val PLAY_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
         private val TRACK_LINE = Regex("""^t\d+ \|""")
     }
@@ -285,36 +342,5 @@ internal class AiMixLibrary(
 private fun recordingKey(track: Track): String =
     trackIdentityKey(trackFirstArtistName(track), track.name).ifBlank { track.uri }
 
-private fun schema(required: String, properties: JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject {
-    put("type", "object")
-    putJsonObject("properties", properties)
-    putJsonArray("required") { add(required) }
-    put("additionalProperties", false)
-}
-
-private fun JsonObjectBuilder.property(name: String, type: String, description: String? = null, more: JsonObjectBuilder.() -> Unit = {}) {
-    putJsonObject(name) {
-        put("type", type)
-        description?.let { put("description", it) }
-        more()
-    }
-}
-
-private fun JsonObjectBuilder.text(name: String, description: String) = property(name, "string", description)
-
-private fun JsonObjectBuilder.flag(name: String, description: String) = property(name, "boolean", description)
-
-private fun JsonObjectBuilder.limit(max: Int) = property("limit", "integer", "At most $max.")
-
-private fun JsonObjectBuilder.choice(name: String, values: Collection<String>) =
-    property(name, "string") { putJsonArray("enum") { values.forEach { add(it) } } }
-
-private fun JsonObject.text(key: String): String? =
-    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let(::oneLine)?.takeIf { it.isNotEmpty() }?.let { cutText(it, MAX_ARGUMENT_CHARS) }
-
-private fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull == true
-
-private fun JsonObject.limit(default: Int, max: Int): Int =
-    ((this["limit"] as? JsonPrimitive)?.doubleOrNull?.toInt() ?: default).coerceIn(1, max)
-
-private const val MAX_ARGUMENT_CHARS = 120
+/** Letters and digits only, so case, accents, spaces and punctuation of a playlist's name do not matter. */
+private fun playlistKey(name: String): String = comparable(name).lowercase().filter { it.isLetterOrDigit() }

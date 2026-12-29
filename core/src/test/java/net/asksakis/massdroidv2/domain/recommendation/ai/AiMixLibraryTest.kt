@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import net.asksakis.massdroidv2.data.ai.AiToolCall
 import net.asksakis.massdroidv2.domain.model.Album
+import net.asksakis.massdroidv2.domain.model.Playlist
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import net.asksakis.massdroidv2.domain.repository.PlayedTrack
@@ -108,5 +109,89 @@ class AiMixLibraryTest {
         coEvery { catalog.list(any(), any(), any(), any()) } returns
             listOf(RepairArtist("1", "Royksopp", null, listOf(mixTrack("Royksopp", "Eple"))))
         assertEquals("1 tracks of this artist:\nt1 | Royksopp - Eple", run("artist_tracks", """{"artist": "Roykshop"}"""))
+    }
+
+    private fun genres(vararg of: Pair<String, List<String>>) {
+        coEvery { history.getArtistGenreMapByName(any()) } answers { of.toMap().filterKeys { it in firstArg<Collection<String>>() } }
+    }
+
+    @Test
+    fun `with a genre the library is read in its order until there are enough`() {
+        genres("Miles" to listOf("jazz"), "Nu" to listOf("nu jazz", "electronic"), "Rock" to listOf("rock"))
+        val first = List(500) { mixTrack("Rock", "Song $it") }.toMutableList().also { it[499] = mixTrack("Miles", "Blue") }
+        coEvery { music.getTracks(any(), 500, 0, any(), true, any(), any()) } returns first
+        coEvery { music.getTracks(any(), 500, 500, any(), true, any(), any()) } returns
+            listOf(mixTrack("Nu", "Late"), mixTrack("Rock", "Last"), mixTrack("Unknown", "Song"), mixTrack("Nu", "Later"))
+
+        val answer = run("library_tracks", """{"liked": true, "order": "recently_added", "genre": "Jazz", "limit": 2}""")
+
+        assertEquals("2 library tracks:\nt1 | Miles - Blue\nt2 | Nu - Late", answer)
+    }
+
+    @Test
+    fun `a genre nobody has is answered with the genres in use`() {
+        genres("A" to listOf("rock", "indie"), "B" to listOf("rock"))
+        coEvery { music.getTracks(any(), any(), any(), any(), any(), any(), any()) } returns listOf(mixTrack("A", "One"), mixTrack("B", "Two"))
+        val answer = run("library_tracks", """{"order": "random", "genre": "polka"}""")
+        assertEquals("No library tracks found. Genres in use there: rock, indie.", answer)
+    }
+
+    @Test
+    fun `the play history and the albums are kept to a genre as well`() {
+        genres("A" to listOf("jazz"), "B" to listOf("rock"))
+        coEvery { history.getPlayedTracks(any(), any(), any(), any()) } returns
+            listOf(PlayedTrack(mixTrack("B", "Two"), 1, at(28, 9)), PlayedTrack(mixTrack("A", "Three"), 2, at(28, 8)))
+        assertEquals(
+            "1 played tracks:\nt1 | A - Three | 2 plays, last 2026-12-28 08:00",
+            run("listening_history", """{"from": "2026-12-28", "genre": "jazz"}"""),
+        )
+
+        val album = Album("7", "library", "Album", "library://album/7", artistNames = "A, Guest")
+        coEvery { music.getAlbums(any(), any(), any(), any(), any(), any(), any(), any()) } returns
+            listOf(album.copy(itemId = "8", artistNames = "B"), album)
+        coEvery { music.getAlbumTracks("7", "library") } returns listOf(mixTrack("A", "Song"))
+        assertEquals(
+            listOf("1 library albums:", "Album: A, Guest - Album"),
+            run("library_albums", """{"order": "random", "genre": "jazz"}""").lines().take(2),
+        )
+    }
+
+    private fun playlists(vararg names: String) {
+        coEvery { music.getPlaylists(any(), any(), any(), any(), any(), any()) } returns
+            names.mapIndexed { index, name -> Playlist("$index", "library", name, "library://playlist/$index") }
+    }
+
+    @Test
+    fun `a playlist is found by its name whatever the case, accents and punctuation`() {
+        playlists("Dark Rock", "Καλοκαίρι - 2026", "Dark Rock Classics")
+        coEvery { music.getPlaylistTracks("1", "library", any(), any()) } returns
+            listOf(mixTrack("A", "Two"), mixTrack("A", "Two"), mixTrack("Blocked Act", "Three"))
+        coEvery { music.getPlaylistTracks("0", "library", any(), any()) } returns listOf(mixTrack("B", "Four"))
+
+        assertEquals("1 tracks of the playlist Καλοκαίρι - 2026:\nt1 | A - Two", run("playlist_tracks", """{"playlist": "καλοκαιρι 2026"}"""))
+        assertEquals("the exact name wins", "1 tracks of the playlist Dark Rock:\nt2 | B - Four", run("playlist_tracks", """{"playlist": "dark rock"}"""))
+    }
+
+    @Test
+    fun `a playlist name that fits several or none is answered with names`() {
+        playlists("Dark Rock", "Dark Ambient", "Beats")
+        assertEquals("2 playlists, and none with exactly this name:\nDark Rock\nDark Ambient", run("playlist_tracks", """{"playlist": "dark"}"""))
+        assertEquals(3, run("playlist_tracks", """{"playlist": "workout"}""").lines().drop(1).size)
+        assertEquals("a name without letters is no match for everything", 3, run("playlist_tracks", """{"playlist": "!!"}""").lines().drop(1).size)
+        coVerify(exactly = 0) { music.getPlaylistTracks(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a long playlist is drawn from as a whole, not from its start`() {
+        playlists("Long")
+        val all = List(400) { mixTrack("A$it", "Song $it") }
+        coEvery { music.getPlaylistTracks("0", "library", any(), any()) } returns all
+
+        val lines = run("playlist_tracks", """{"playlist": "Long", "limit": 30}""").lines()
+
+        assertEquals("30 of 400 tracks, drawn at random from the playlist Long:", lines[0])
+        val listed = lines.drop(1).map { line -> all.indexOfFirst { it.uri == library.track(line.substringBefore(" |"))?.uri } }
+        assertEquals(30, listed.toSet().size)
+        assertTrue("tracks past the first 100 are drawn", listed.any { it >= 100 })
     }
 }

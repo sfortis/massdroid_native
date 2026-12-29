@@ -324,7 +324,7 @@ private const val AI_MIX_DISCLOSURE =
         "(titles of your local files included) and which of them you liked, the names of artists you blocked " +
         "or marked Not for me, the themes, artists and tracks of your recent AI mixes, and the day and time. " +
         "When you describe a mix, the text you type is sent as well, and with OpenAI or OpenRouter the model may look up " +
-        "tracks and albums of your library, which of them you liked, and what you played and when. " +
+        "tracks and albums of your library with their genres, which of them you liked, your playlists, and what you played and when. " +
         "With Search the web on, the provider may also send search terms taken from any of this to a search service. " +
         "When a mix needs tracks it could not find, the names, track titles and album names of those artists " +
         "from your music providers and local files are sent too. " +

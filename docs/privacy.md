@@ -41,8 +41,8 @@ The app connects to the following services, and to nothing else.
   you liked; the names of artists you blocked or marked "Not for me"; the themes, artists and
   tracks of your recent AI mixes; and the day and time. When you describe a mix, the text of your
   request is sent as well. With OpenAI or OpenRouter the model may then also look up what the request
-  is about: names of tracks, artists and albums in your library with their release years, which of them you
-  liked, and which tracks you played, how often and when. When you also turn on "Search the web", which
+  is about: names of tracks, artists, albums and genres in your library with the release years, which of them you
+  liked, the names of your playlists and the tracks in them, and which tracks you played, how often and when. When you also turn on "Search the web", which
   is off by default, the provider may send search terms taken from any of this to a search service. When a mix needs tracks that could not be found, the names, track titles
   and album names of those artists from your music providers and local files are sent too. Your
   Music Assistant address and account are not sent. The provider handles this data under its own

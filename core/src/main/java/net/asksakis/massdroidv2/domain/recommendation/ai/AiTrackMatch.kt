@@ -108,7 +108,7 @@ internal fun plainTitleKey(title: String): String {
  * Machine" and "Florence + The Machine"). It is used for the comparison only, never for a key
  * that is stored.
  */
-private fun comparable(name: String): String =
+internal fun comparable(name: String): String =
     Normalizer.normalize(name.replace(AND_SIGNS, " and "), Normalizer.Form.NFD).replace(COMBINING_MARKS, "")
 
 private val PART_WORDS = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
