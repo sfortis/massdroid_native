@@ -37,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.tv.material3.Button
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
@@ -89,6 +91,11 @@ private fun VoiceDialog(onHeard: (String) -> Unit, onDismiss: () -> Unit) {
     DisposableEffect(session) {
         session.start()
         onDispose { session.close() }
+    }
+    // HOME or another app in front: the composition stays, so listening has to be ended here.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        session.close()
+        onDismiss()
     }
     TvDialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(16.dp)) {

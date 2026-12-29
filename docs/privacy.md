@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Effective date: December 28, 2026
+Effective date: December 29, 2026
 
 MassDroid is an open-source Android app for controlling a Music Assistant server. It is available
 for phones, Android TV and Android Automotive OS. This policy describes what the app does with
@@ -81,8 +81,8 @@ policy describes, nothing is sent anywhere. Uninstalling the app or clearing its
 
 ## Permissions
 
-- **Microphone** (optional). Used only by the sync measurements: the output calibration and Auto
-  Sync. The sound is analyzed on the device and is never stored or uploaded. Voice input on the phone
+- **Microphone** (optional). On the phone it is used only by the sync measurements: the output
+  calibration and Auto Sync. The sound is analyzed on the device and is never stored or uploaded. Voice input on the phone
   does not use this permission. On Android TV the permission is used only for voice search: the
   speech recognizer of the TV does the recording, and the app receives only the text.
 - **Location, Bluetooth scanning and physical activity** (optional). Used only by
