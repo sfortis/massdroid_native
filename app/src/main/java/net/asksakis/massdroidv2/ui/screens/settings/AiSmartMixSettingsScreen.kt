@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -97,6 +98,15 @@ internal fun AiSmartMixSettingsScreen(
             onSelect = { id -> AiReasoningEffort.fromStored(id)?.let(viewModel::setEffort) },
             supporting = "${settings.effort.title()}. Lower starts the music sooner and costs less; higher may order the set better.",
         )
+        if (settings.preset.webSearchForm != null) {
+            SettingsSwitchRow(
+                title = "Search the web",
+                icon = Icons.Default.TravelExplore,
+                checked = settings.webSearch,
+                onCheckedChange = viewModel::setWebSearch,
+                supporting = "For Describe your mix only, such as new releases. The music starts later, and the provider charges for searches.",
+            )
+        }
         SettingsRow(
             title = "Test connection",
             icon = Icons.Default.NetworkCheck,
@@ -314,6 +324,7 @@ private const val AI_MIX_DISCLOSURE =
         "(titles of your local files included) and which of them you liked, the names of artists you blocked " +
         "or marked Not for me, the themes, artists and tracks of your recent AI mixes, and the day and time. " +
         "When you describe a mix, the text you type is sent as well. " +
+        "With Search the web on, the provider may also send search terms taken from it to a search service. " +
         "When a mix needs tracks it could not find, the names, track titles and album names of those artists " +
         "from your music providers and local files are sent too. " +
         "Your Music Assistant address and account are not sent. The key is stored encrypted on this device only. " +

@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import net.asksakis.massdroidv2.data.ai.AiMixSettings
 import net.asksakis.massdroidv2.data.ai.AiMixSettingsStore
 import net.asksakis.massdroidv2.data.genre.GenreRepository
 import net.asksakis.massdroidv2.data.websocket.MaApiException
@@ -594,13 +595,18 @@ class MixPlaybackOrchestrator @Inject constructor(
      * Radio asked for meanwhile answers Busy.
      */
     private suspend fun playAiMix(queueId: String, described: String?): AiAttempt {
-        if (!aiMixEnabled()) {
+        val settings = aiMixSettings()
+        if (settings?.enabled != true) {
             return if (described == null) AiAttempt.NotTried else AiAttempt.Done(MixResult.Failed(AI_NOT_CONFIGURED))
         }
         _aiBuilding.value = true
         try {
             // A described mix has no classic mix to fall back to and searches more, so it may take longer.
-            val timeoutMs = if (described == null) AI_MIX_START_TIMEOUT_MS else DESCRIBED_MIX_START_TIMEOUT_MS
+            val timeoutMs = when {
+                described == null -> AI_MIX_START_TIMEOUT_MS
+                settings.webSearch -> SEARCHED_MIX_START_TIMEOUT_MS
+                else -> DESCRIBED_MIX_START_TIMEOUT_MS
+            }
             val run = aiMixDelivery.launch(scope, queueId, aiMixRequest(described, timeoutMs))
             val inTime = try {
                 withTimeoutOrNull(timeoutMs) { run.start.await() }
@@ -646,16 +652,16 @@ class MixPlaybackOrchestrator @Inject constructor(
         }
     }
 
-    /** Whether the AI engine is on. A settings read that fails must not fail the classic Smart Mix. */
+    /** The AI settings, or null when they cannot be read, which must not fail the classic Smart Mix. */
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun aiMixEnabled(): Boolean =
+    private suspend fun aiMixSettings(): AiMixSettings? =
         try {
-            aiMixSettingsStore.settings.first().enabled
+            aiMixSettingsStore.settings.first()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(AiMixDelivery.TAG, "AI mix settings not read: ${e.javaClass.simpleName}")
-            false
+            null
         }
 
     /** What the listener is told when a described mix did not start. The queue was not touched. */
@@ -2237,6 +2243,9 @@ class MixPlaybackOrchestrator @Inject constructor(
 
         /** [AI_MIX_START_TIMEOUT_MS] for a described mix, which has no classic mix to fall back to. */
         const val DESCRIBED_MIX_START_TIMEOUT_MS = 40_000L
+
+        /** [DESCRIBED_MIX_START_TIMEOUT_MS] when the model may search the web before it answers. */
+        const val SEARCHED_MIX_START_TIMEOUT_MS = 90_000L
 
         /**
          * How long an AI mix may take until its first tracks play. After it the classic engine

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
@@ -36,6 +37,7 @@ import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import java.time.LocalDateTime
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import kotlin.random.Random
 
@@ -164,7 +166,8 @@ class AiMixGenerator @Inject constructor(
             }
             readAnswer(connection, settings, prompt, run, request.nowMs, startedNs, second = asked > 0)
             asked++
-            if (asked > 1 || !shouldAskAgain(run, request.startWindowMs, buildNs)) break
+            val searched = settings.webSearch && described != null
+            if (asked > 1 || !shouldAskAgain(run, request.startWindowMs, buildNs, searched)) break
             Log.d(TAG, "answer: ${run.lines} lines, asking once more")
         }
         if (!run.declined && !run.refusedLate) {
@@ -255,13 +258,15 @@ class AiMixGenerator @Inject constructor(
      * stop after two lines although the request fits many tracks: on 2026-12-19 one request got
      * 2 lines and, 12 s later, 20. Only an answer that ended normally, was not refused and has
      * fewer than [MIN_DESCRIBED_LINES] lines is asked again, and before the start only while
-     * [MIN_ASK_AGAIN_WINDOW_MS] of the start window is left.
+     * [MIN_ASK_AGAIN_WINDOW_MS] of the start window is left, or [MIN_SEARCH_AGAIN_WINDOW_MS]
+     * when the model may search the web.
      */
-    private fun shouldAskAgain(run: MixRun, startWindowMs: Long?, buildNs: Long): Boolean {
+    private fun shouldAskAgain(run: MixRun, startWindowMs: Long?, buildNs: Long, searched: Boolean): Boolean {
         if (!run.described || run.declined || run.refusedLate || !run.complete) return false
         if (run.lines >= MIN_DESCRIBED_LINES || run.delivered.size >= MIX_LENGTH) return false
         if (run.started || startWindowMs == null) return true
-        return startWindowMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - buildNs) >= MIN_ASK_AGAIN_WINDOW_MS
+        val neededMs = if (searched) MIN_SEARCH_AGAIN_WINDOW_MS else MIN_ASK_AGAIN_WINDOW_MS
+        return startWindowMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - buildNs) >= neededMs
     }
 
     /**
@@ -282,12 +287,11 @@ class AiMixGenerator @Inject constructor(
         nowMs: Long,
     ): Flow<Step> =
         flow<Deferred<Step>> {
-            val textRequest = AiTextRequest(settings.modelId, prompt.user, prompt.system, settings.effort)
             coroutineScope {
                 try {
                     var picks = 0
                     var refused = false
-                    client.streamText(connection, textRequest).takeWhile { line ->
+                    answerLines(connection, settings, prompt, run).takeWhile { line ->
                         for (parsed in parseAiMixLines(line, json)) {
                             if (refused || picks >= MAX_PICKS_READ) break
                             when (parsed) {
@@ -315,6 +319,30 @@ class AiMixGenerator @Inject constructor(
                 }
             }
         }.buffer(RESOLVE_AHEAD).map { it.await() }
+
+    /**
+     * The lines of the answer. A described mix may search the web when the listener allows it. A
+     * model or provider that refuses the search answers with an error before any line, and is
+     * then asked without it. A plain mix never searches: it follows the listening history.
+     */
+    private fun answerLines(connection: AiConnection, settings: AiMixSettings, prompt: AiMixPrompt, run: MixRun): Flow<String> = flow {
+        val request = AiTextRequest(settings.modelId, prompt.user, prompt.system, settings.effort)
+        if (settings.webSearch && run.described) {
+            val searches = AtomicInteger()
+            val searching = request.copy(systemPrompt = prompt.system + " " + AiMixPromptText.SEARCH_RULE, webSearch = true)
+            try {
+                emitAll(client.streamText(connection, searching) { searches.incrementAndGet() }.map(::withoutCitations))
+                return@flow
+            } catch (e: AiClientException) {
+                val status = (e.error as? AiError.Http)?.status
+                if (status !in SEARCH_REFUSED) throw e
+                Log.w(TAG, "web search refused with $status, asking without it")
+            } finally {
+                Log.d(TAG, "web searches: ${searches.get()}")
+            }
+        }
+        emitAll(client.streamText(connection, request))
+    }
 
     /**
      * What the repair round is asked when the server has the pick but the mix rules refuse it,
@@ -617,10 +645,16 @@ class AiMixGenerator @Inject constructor(
         /** Asking again before the start needs this much of the window: the call, its searches and a repair round. */
         const val MIN_ASK_AGAIN_WINDOW_MS = 20_000L
 
+        /** [MIN_ASK_AGAIN_WINDOW_MS] for a call that may search the web first. */
+        const val MIN_SEARCH_AGAIN_WINDOW_MS = 45_000L
+
         /** A round before the start needs at least this much of the window, or it is skipped. */
         const val MIN_REPAIR_WINDOW_MS = 8_000L
 
         private const val HTTP_BAD_REQUEST = 400
+
+        /** How a provider answers a model that cannot search, or a missing Responses API. */
+        private val SEARCH_REFUSED = setOf(HTTP_BAD_REQUEST, 404, 422)
 
         /** With the track being waited for and the one being handed over, about four searches run at once. */
         private const val RESOLVE_AHEAD = 2

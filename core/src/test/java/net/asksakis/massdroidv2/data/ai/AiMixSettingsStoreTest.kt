@@ -432,4 +432,27 @@ class AiMixSettingsStoreTest {
 
         assertEquals("https://one.example/v1", store.settings.first().baseUrl)
     }
+
+    @Test
+    fun `web search is off until allowed, leaves the engine on, and ends with the provider`() = runBlocking {
+        val store = store()
+        assertFalse(store.settings.first().webSearch)
+        store.setEnabled(true)
+        val before = store.settings.first()
+        store.setWebSearch(true)
+        assertTrue(store.settings.first().webSearch)
+        assertTrue(store.settings.first().enabled)
+        assertTrue("a running mix goes on", store.connectionFor(before) != null)
+
+        store.setPreset(AiProviderPreset.OPENROUTER)
+        assertFalse(store.settings.first().webSearch)
+    }
+
+    @Test
+    fun `a custom server has no web search`() = runBlocking {
+        val store = store()
+        store.setPreset(AiProviderPreset.CUSTOM)
+        store.setWebSearch(true)
+        assertFalse(store.settings.first().webSearch)
+    }
 }

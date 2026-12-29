@@ -58,6 +58,12 @@ internal fun parseAiMixLines(line: String, json: Json): List<AiMixLine> {
     return listOfNotNull(parseAiMixLine(text, json))
 }
 
+/** A link a model with web search puts after or inside a line, with the brackets around it. */
+private val CITATION = Regex("""\s*\(?\[[^\[\]]*]\(https?://[^\s)]*\)\)?""")
+
+/** [line] without the source links of a web search, which would make the object on it unreadable. */
+internal fun withoutCitations(line: String): String = line.replace(CITATION, "")
+
 /** Reads a line that holds one object, with or without the punctuation of an array around it. */
 internal fun parseAiMixLine(line: String, json: Json): AiMixLine? {
     val text = line.trim().removePrefix("[").trimEnd { it == ',' || it == ']' || it.isWhitespace() }.trim()

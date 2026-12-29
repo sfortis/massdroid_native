@@ -846,4 +846,55 @@ class AiMixGeneratorTest {
         assertFalse(events.contains(AiMixEvent.Declined))
         assertEquals(listOf("Song of A", "Real M1", "Real M2"), events.titles())
     }
+
+    /** Runs one mix with web search allowed and gives back the requests that were sent, with the events. */
+    private fun searchedMix(described: String?, answers: (AiTextRequest) -> Flow<String>): Pair<List<AiTextRequest>, List<AiMixEvent>> {
+        every { store.settings } returns flowOf(settings().copy(webSearch = true))
+        val sent = mutableListOf<AiTextRequest>()
+        every { client.streamText(any(), any(), any()) } answers {
+            sent += secondArg<AiTextRequest>()
+            answers(secondArg())
+        }
+        val request = AiMixRequest(0.5, recency(), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1), described)
+        val events = runBlocking { withTimeout(10_000) { generator.build(request).toList() } }
+        return sent to events
+    }
+
+    private val tenPicks = ('A'..'J').map { pick("$it") }
+
+    @Test
+    fun `a described mix searches the web when allowed, and its source links do not hide a track`() {
+        val cited = tenPicks.map { "$it ([site.example](https://site.example/a?utm_source=x))" }
+        val (sent, events) = searchedMix("new releases") { flowOf(*cited.toTypedArray()) }
+        assertEquals(listOf(true), sent.map { it.webSearch })
+        assertTrue(sent.single().systemPrompt!!.endsWith(AiMixPromptText.SEARCH_RULE))
+        assertEquals(10, events.titles().size)
+    }
+
+    @Test
+    fun `a model that refuses to search builds the mix without it`() {
+        val (sent, events) = searchedMix("new releases") { request ->
+            if (request.webSearch) flow { throw AiClientException(AiError.Http(400, "tool not supported")) } else flowOf(*tenPicks.toTypedArray())
+        }
+        assertEquals(listOf(true, false), sent.map { it.webSearch })
+        assertFalse(sent.last().systemPrompt!!.contains(AiMixPromptText.SEARCH_RULE))
+        assertEquals(10, events.titles().size)
+    }
+
+    @Test
+    fun `a rejected key is not asked again without the search`() {
+        try {
+            searchedMix("new releases") { flow { throw AiClientException(AiError.Http(401, null)) } }
+            fail("the mix should have failed")
+        } catch (e: AiClientException) {
+            assertEquals(AiError.Http(401, null), e.error)
+        }
+        verify(exactly = 1) { client.streamText(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a plain mix never searches`() {
+        val (sent, _) = searchedMix(described = null) { flowOf(*tenPicks.toTypedArray()) }
+        assertEquals(listOf(false), sent.map { it.webSearch })
+    }
 }

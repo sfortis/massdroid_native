@@ -31,6 +31,8 @@ data class AiTextRequest(
     val userPrompt: String,
     val systemPrompt: String? = null,
     val effort: AiReasoningEffort = AiReasoningEffort.PROVIDER_DEFAULT,
+    /** Lets the model search the web. Ignored for a preset with no [AiProviderPreset.webSearchForm]. */
+    val webSearch: Boolean = false,
 )
 
 sealed interface AiError {

@@ -336,4 +336,45 @@ class OpenAiCompatClientTest {
         val printed = AiConnection(AiProviderPreset.CUSTOM, "user:secret@api.example/v1", null).toString()
         assertFalse(printed, printed.contains("secret"))
     }
+
+    private val searching = AiTextRequest("m", "hi", webSearch = true)
+
+    private fun events(vararg data: String) = MockResponse().setHeader("Content-Type", "text/event-stream")
+        .setBody(data.joinToString("") { "event: x\ndata: $it\n\n" })
+
+    @Test
+    fun `a searching request goes to responses, counts its searches and keeps a remark off the first line`() = runBlocking {
+        server.enqueue(
+            events(
+                """{"type":"response.created","response":{"error":null}}""",
+                """{"type":"response.output_text.delta","delta":"Let me look."}""",
+                """{"type":"response.output_text.done","text":"Let me look."}""",
+                """{"type":"response.output_item.done","item":{"type":"web_search_call"}}""",
+                """{"type":"response.output_item.done","item":{"type":"message"}}""",
+                """{"type":"response.output_text.delta","delta":"one\ntw"}""",
+                """{"type":"response.output_text.delta","delta":"o"}""",
+                """{"type":"response.completed","response":{"output":"${"x".repeat(100_000)}"}}""",
+            ),
+        )
+        var searches = 0
+        val lines = client.streamText(connection(), searching) { searches++ }.toList()
+        assertEquals(listOf("Let me look.", "one", "two"), lines)
+        assertEquals(1, searches)
+        assertEquals("/v1/responses", server.takeRequest().path)
+    }
+
+    @Test
+    fun `a failed searching stream carries the provider's message`() = runBlocking {
+        server.enqueue(events("""{"type":"response.failed","response":{"error":{"code":"x","message":"no quota"}}}"""))
+        server.enqueue(events("""{"type":"error","code":"x","message":"overloaded"}"""))
+        assertEquals(AiError.Http(200, "no quota"), streamError(connection(), searching))
+        assertEquals(AiError.Http(200, "overloaded"), streamError(connection(), searching))
+    }
+
+    @Test
+    fun `a custom server is never asked to search`() = runBlocking {
+        server.enqueue(sse("one"))
+        assertEquals(listOf("one"), client.streamText(connection(preset = AiProviderPreset.CUSTOM), searching).toList())
+        assertEquals("/v1/chat/completions", server.takeRequest().path)
+    }
 }

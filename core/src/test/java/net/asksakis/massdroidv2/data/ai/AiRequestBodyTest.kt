@@ -66,4 +66,23 @@ class AiRequestBodyTest {
         assertEquals(AiReasoningEffort.LOW, AiProviderPreset.OPENROUTER.recommendedEffort)
         assertEquals(null, AiProviderPreset.CUSTOM.recommendedEffort)
     }
+
+    @Test
+    fun `a search request names the tool as each provider writes it and is not stored`() {
+        val openAi = buildSearchRequestBody(request(AiReasoningEffort.LOW, system = "you are a DJ"), AiWebSearchForm.OPENAI)
+        assertEquals("you are a DJ", openAi.getValue("instructions").jsonPrimitive.content)
+        assertEquals("pick tracks", openAi.getValue("input").jsonPrimitive.content)
+        assertEquals("false", openAi.getValue("store").jsonPrimitive.content)
+        assertEquals("low", openAi.getValue("reasoning").jsonObject.getValue("effort").jsonPrimitive.content)
+        val tool = openAi.getValue("tools").jsonArray.single().jsonObject
+        assertEquals("web_search", tool.getValue("type").jsonPrimitive.content)
+        assertEquals("low", tool.getValue("search_context_size").jsonPrimitive.content)
+
+        val openRouter = buildSearchRequestBody(request(AiReasoningEffort.PROVIDER_DEFAULT), AiWebSearchForm.OPENROUTER)
+        assertFalse(openRouter.containsKey("reasoning"))
+        assertFalse(openRouter.containsKey("instructions"))
+        val routed = openRouter.getValue("tools").jsonArray.single().jsonObject
+        assertEquals("openrouter:web_search", routed.getValue("type").jsonPrimitive.content)
+        assertEquals("low", routed.getValue("parameters").jsonObject.getValue("search_context_size").jsonPrimitive.content)
+    }
 }

@@ -40,8 +40,14 @@ internal fun parseProviderMessage(body: String, json: Json, secret: String?): St
         is JsonObject -> error.string("message")
         is JsonPrimitive -> error.takeIf { it.isString }?.content
         else -> null
-    }?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val redacted = if (secret.isNullOrBlank()) message else message.replace(secret, "***")
+    } ?: return null
+    return providerText(message, secret)
+}
+
+/** A provider's error text, bounded and without the key. Null when it is blank. */
+private fun providerText(message: String, secret: String?): String? {
+    val text = message.trim().takeIf { it.isNotEmpty() } ?: return null
+    val redacted = if (secret.isNullOrBlank()) text else text.replace(secret, "***")
     return redacted.take(MAX_PROVIDER_MESSAGE_CHARS)
 }
 
@@ -49,6 +55,9 @@ internal sealed interface ChatStreamEvent {
     data class Delta(val text: String) : ChatStreamEvent
     data class Failed(val message: String?) : ChatStreamEvent
     data object Done : ChatStreamEvent
+
+    /** The model finished one web search. */
+    data object Searched : ChatStreamEvent
 
     /** A comment, a keep-alive, a role-only chunk or anything else that carries no text. */
     data object Ignored : ChatStreamEvent
@@ -64,6 +73,31 @@ internal fun parseChatStreamLine(line: String, json: Json, secret: String?): Cha
     val delta = ((chunk["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("delta") as? JsonObject
     val text = delta?.string("content")
     return if (text.isNullOrEmpty()) ChatStreamEvent.Ignored else ChatStreamEvent.Delta(text)
+}
+
+/**
+ * Reads one line of a Responses event stream. The end of a text part counts as a line break,
+ * because a model may write a remark before it searches and start the answer in a new part.
+ */
+internal fun parseResponsesStreamLine(line: String, json: Json, secret: String?): ChatStreamEvent {
+    if (!line.startsWith(SSE_DATA_PREFIX)) return ChatStreamEvent.Ignored
+    val payload = line.removePrefix(SSE_DATA_PREFIX).trim()
+    if (payload == SSE_DONE) return ChatStreamEvent.Done
+    val event = parseObject(payload, json) ?: return ChatStreamEvent.Ignored
+    return when (event.string("type")) {
+        "response.output_text.delta" -> event.string("delta")?.takeIf { it.isNotEmpty() }
+            ?.let { ChatStreamEvent.Delta(it) } ?: ChatStreamEvent.Ignored
+        "response.output_text.done" -> ChatStreamEvent.Delta("\n")
+        "response.output_item.done" ->
+            if ((event["item"] as? JsonObject)?.string("type")?.contains("web_search") == true) ChatStreamEvent.Searched
+            else ChatStreamEvent.Ignored
+        "response.completed", "response.incomplete" -> ChatStreamEvent.Done
+        "response.failed" -> ChatStreamEvent.Failed(parseProviderMessage(event["response"].toString(), json, secret))
+        "error" -> ChatStreamEvent.Failed(
+            parseProviderMessage(payload, json, secret) ?: event.string("message")?.let { providerText(it, secret) },
+        )
+        else -> ChatStreamEvent.Ignored
+    }
 }
 
 /**

@@ -26,7 +26,8 @@ import kotlin.coroutines.resume
 /**
  * A client for OpenAI-compatible servers: the model list and one streamed Chat Completions call.
  * Chat Completions is the one shape OpenAI, OpenRouter and the local servers (Ollama, LM Studio)
- * all speak.
+ * all speak. A request that may search the web goes to the Responses API instead, which OpenAI
+ * and OpenRouter offer.
  *
  * The HTTP client is derived from the app's plain OkHttp client, not from the Music Assistant
  * one, so it carries no client certificate and verifies host names as usual. It follows no
@@ -91,12 +92,18 @@ class OpenAiCompatClient @Inject constructor(
      * Sends [request] and gives out the answer's text one line at a time, each as soon as its
      * newline arrives; the last line is given out at the end of the stream even without one.
      * Blank lines are dropped. The flow is cold, fails with [AiClientException], and cancelling
-     * its collector cancels the HTTP call.
+     * its collector cancels the HTTP call. [onSearch] is called, on another thread, after each web
+     * search of a request that allows them.
      */
-    fun streamText(connection: AiConnection, request: AiTextRequest): Flow<String> = callbackFlow {
-        val body = buildChatRequestBody(request, connection.preset.reasoningForm).toString()
+    fun streamText(connection: AiConnection, request: AiTextRequest, onSearch: () -> Unit = {}): Flow<String> = callbackFlow {
+        val searchForm = connection.preset.webSearchForm?.takeIf { request.webSearch }
+        val body = when (searchForm) {
+            null -> buildChatRequestBody(request, connection.preset.reasoningForm)
+            else -> buildSearchRequestBody(request, searchForm)
+        }.toString()
+        val format = if (searchForm == null) StreamFormat.CHAT else StreamFormat.RESPONSES
         val call = streamClient.newCall(
-            request(connection, PATH_CHAT)
+            request(connection, format.path)
                 .header("Accept", "text/event-stream")
                 .post(body.toRequestBody(JSON_MEDIA_TYPE))
                 .build(),
@@ -106,7 +113,7 @@ class OpenAiCompatClient @Inject constructor(
         val cancelledByCollector = AtomicBoolean(false)
         launch(Dispatchers.IO) {
             try {
-                readStream(call, connection) { line -> send(line) }
+                readStream(call, connection, format, onSearch) { line -> send(line) }
                 close()
             } catch (e: AiClientException) {
                 close(e)
@@ -123,7 +130,25 @@ class OpenAiCompatClient @Inject constructor(
         }
     }
 
-    private suspend fun readStream(call: Call, connection: AiConnection, emit: suspend (String) -> Unit) {
+    /** The two stream formats: where the call goes, how a line is read and how long one may be. */
+    private enum class StreamFormat(
+        val path: String,
+        val maxLineBytes: Long,
+        val parse: (line: String, json: Json, secret: String?) -> ChatStreamEvent,
+    ) {
+        CHAT("chat/completions", 64L * 1024, ::parseChatStreamLine),
+
+        /** The last event repeats the whole answer with its search results, so a line may be longer. */
+        RESPONSES("responses", 1024L * 1024, ::parseResponsesStreamLine),
+    }
+
+    private suspend fun readStream(
+        call: Call,
+        connection: AiConnection,
+        format: StreamFormat,
+        onSearch: () -> Unit,
+        emit: suspend (String) -> Unit,
+    ) {
         call.execute().use { response ->
             if (!response.isSuccessful) throw AiClientException(httpError(response, connection))
             val source = response.body?.source() ?: throw AiClientException(AiError.Malformed)
@@ -133,13 +158,14 @@ class OpenAiCompatClient @Inject constructor(
             var sawEvent = false
             var charsRead = 0L
             while (true) {
-                val sseLine = readLineBounded(source) ?: break
+                val sseLine = readLineBounded(source, format.maxLineBytes) ?: break
                 charsRead += sseLine.length
                 if (charsRead > MAX_STREAM_CHARS) throw AiClientException(AiError.Malformed)
                 if (sseLine.startsWith(SSE_DATA_PREFIX)) sawEvent = true
-                when (val event = parseChatStreamLine(sseLine, json, connection.apiKey)) {
+                when (val event = format.parse(sseLine, json, connection.apiKey)) {
                     is ChatStreamEvent.Delta -> lines.append(event.text).forEach { emit(it) }
                     is ChatStreamEvent.Failed -> throw AiClientException(AiError.Http(response.code, event.message))
+                    ChatStreamEvent.Searched -> onSearch()
                     ChatStreamEvent.Done -> break
                     ChatStreamEvent.Ignored ->
                         if (!sawEvent && notEvents.length < MAX_ERROR_BYTES) notEvents.append(sseLine).append('\n')
@@ -153,10 +179,10 @@ class OpenAiCompatClient @Inject constructor(
         }
     }
 
-    /** The next line, or null at the end. A line longer than [MAX_SSE_LINE_BYTES] fails the stream. */
-    private fun readLineBounded(source: BufferedSource): String? {
-        val newline = source.indexOf('\n'.code.toByte(), 0, MAX_SSE_LINE_BYTES)
-        if (newline == -1L && source.request(MAX_SSE_LINE_BYTES)) throw AiClientException(AiError.Malformed)
+    /** The next line, or null at the end. A line longer than [maxBytes] fails the stream. */
+    private fun readLineBounded(source: BufferedSource, maxBytes: Long): String? {
+        val newline = source.indexOf('\n'.code.toByte(), 0, maxBytes)
+        if (newline == -1L && source.request(maxBytes)) throw AiClientException(AiError.Malformed)
         return source.readUtf8Line()
     }
 
@@ -176,7 +202,6 @@ class OpenAiCompatClient @Inject constructor(
 
     private companion object {
         const val PATH_MODELS = "models"
-        const val PATH_CHAT = "chat/completions"
         const val CONNECT_TIMEOUT_S = 15L
 
         /**
@@ -191,7 +216,6 @@ class OpenAiCompatClient @Inject constructor(
         /** OpenRouter lists a few hundred models in about 400 kB. */
         const val MAX_MODEL_LIST_BYTES = 2L * 1024 * 1024
         const val MAX_ERROR_BYTES = 16L * 1024
-        const val MAX_SSE_LINE_BYTES = 64L * 1024
 
         /**
          * The most one streamed answer may hold in all. Each token arrives in an event of a few

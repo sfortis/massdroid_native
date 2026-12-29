@@ -31,6 +31,8 @@ data class AiMixSettings(
     val modelId: String,
     val effort: AiReasoningEffort,
     val hasApiKey: Boolean,
+    /** Whether the model may search the web for a described mix. Always false for a preset without web search. */
+    val webSearch: Boolean = false,
 )
 
 /** What [AiMixSettingsStore.setApiKey] did. */
@@ -147,8 +149,9 @@ class AiMixSettingsStore(
 
     /**
      * Switches the provider. The address and the reasoning effort go to the new preset's
-     * defaults, and the model, the key and the enabled flag are cleared: a model id belongs to
-     * one provider, and a key must not be sent to a provider it was not entered for.
+     * defaults, and the model, the key, web search and the enabled flag are cleared: a model id
+     * belongs to one provider, a key must not be sent to a provider it was not entered for, and
+     * searches have a price of their own at each.
      */
     suspend fun setPreset(preset: AiProviderPreset) {
         dataStore.edit { prefs ->
@@ -157,6 +160,7 @@ class AiMixSettingsStore(
             prefs[KEY_BASE_URL] = preset.defaultBaseUrl.orEmpty()
             prefs[KEY_EFFORT] = preset.defaultEffort.storedId
             prefs.remove(KEY_MODEL)
+            prefs.remove(KEY_WEB_SEARCH)
             prefs.remove(KEY_API_KEY)
             prefs.connectionChanged()
         }
@@ -187,6 +191,14 @@ class AiMixSettingsStore(
     suspend fun setModelId(modelId: String) = setField(KEY_MODEL, modelId.trim())
 
     suspend fun setReasoningEffort(effort: AiReasoningEffort) = setField(KEY_EFFORT, effort.storedId)
+
+    /**
+     * Allows or stops web searches for described mixes. It does not turn the engine off: a model
+     * that refuses to search still builds the mix without it.
+     */
+    suspend fun setWebSearch(allowed: Boolean) {
+        dataStore.edit { it[KEY_WEB_SEARCH] = allowed }
+    }
 
     /** Writes a connection field and turns the engine off when the value changed. */
     private suspend fun setField(key: Preferences.Key<String>, value: String) {
@@ -232,10 +244,11 @@ class AiMixSettingsStore(
      * The connection of [settings], or null when the stored configuration is no longer that one.
      * Work that makes several calls asks before each one, so a provider switch, a new key or
      * turning the engine off in between ends it instead of sending a key to the previous server.
+     * The web search setting is no part of the connection, so changing it ends nothing.
      */
     suspend fun connectionFor(settings: AiMixSettings): AiConnection? {
         val prefs = dataStore.data.first()
-        return if (toSettings(prefs) == settings) connectionIn(prefs) else null
+        return if (toSettings(prefs).copy(webSearch = settings.webSearch) == settings) connectionIn(prefs) else null
     }
 
     private suspend fun connectionIn(prefs: Preferences): AiConnection {
@@ -287,6 +300,7 @@ class AiMixSettingsStore(
             modelId = prefs[KEY_MODEL] ?: preset.defaultModelId,
             effort = AiReasoningEffort.fromStored(prefs[KEY_EFFORT]) ?: preset.defaultEffort,
             hasApiKey = prefs[KEY_API_KEY] != null,
+            webSearch = preset.webSearchForm != null && prefs[KEY_WEB_SEARCH] == true,
         )
     }
 
@@ -310,6 +324,7 @@ class AiMixSettingsStore(
         private val KEY_MODEL = stringPreferencesKey("model_id")
         private val KEY_EFFORT = stringPreferencesKey("reasoning_effort")
         private val KEY_API_KEY = stringPreferencesKey("api_key_encrypted")
+        private val KEY_WEB_SEARCH = booleanPreferencesKey("web_search")
         private val KEY_RECENT_REQUESTS = stringPreferencesKey("recent_requests")
         private val REQUESTS = ListSerializer(String.serializer())
 

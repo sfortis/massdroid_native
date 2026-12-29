@@ -82,6 +82,11 @@ class AiSmartMixViewModel @Inject constructor(
 
     fun setEffort(effort: AiReasoningEffort) = change(forgetModels = false) { store.setReasoningEffort(effort) }
 
+    /** Not a change to the connection: the engine stays on and the test result stays valid. */
+    fun setWebSearch(allowed: Boolean) {
+        viewModelScope.launch { store.setWebSearch(allowed) }
+    }
+
     /** Stores the key; a blank one removes it. A key that was not stored is reported in the test row. */
     fun setApiKey(key: String) = change {
         when (store.setApiKey(key)) {

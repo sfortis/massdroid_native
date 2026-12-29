@@ -10,6 +10,19 @@ enum class AiReasoningForm {
 }
 
 /**
+ * How a provider writes its web search tool in a Responses request (read from both providers'
+ * documentation on 2026-12-29). Chat Completions offers it for special search models only at
+ * OpenAI, so a call that may search goes to `/responses`.
+ */
+enum class AiWebSearchForm {
+    /** `{"type": "web_search", "search_context_size": "low"}` */
+    OPENAI,
+
+    /** `{"type": "openrouter:web_search", "parameters": {"search_context_size": "low"}}` */
+    OPENROUTER,
+}
+
+/**
  * The reasoning effort the user picked. [wireValue] is null for [PROVIDER_DEFAULT], which sends
  * no reasoning field at all, so it works with models that reject the field.
  */
@@ -39,8 +52,18 @@ enum class AiProviderPreset(
     val recommendedModelId: String? = null,
     /** The model id of a section in which the user chose none, as this provider writes it, or the empty string. */
     val defaultModelId: String = "",
+    /** Null when the provider is not known to offer web search. */
+    val webSearchForm: AiWebSearchForm? = null,
 ) {
-    OPENAI("openai", "https://api.openai.com/v1", AiReasoningForm.FLAT, AiReasoningEffort.LOW, RECOMMENDED_MODEL, RECOMMENDED_MODEL),
+    OPENAI(
+        "openai",
+        "https://api.openai.com/v1",
+        AiReasoningForm.FLAT,
+        AiReasoningEffort.LOW,
+        RECOMMENDED_MODEL,
+        RECOMMENDED_MODEL,
+        AiWebSearchForm.OPENAI,
+    ),
 
     /** The id carries the vendor's prefix here, as OpenRouter's public model list writes it (read 2026-12-28). */
     OPENROUTER(
@@ -50,6 +73,7 @@ enum class AiProviderPreset(
         AiReasoningEffort.LOW,
         RECOMMENDED_MODEL,
         "openai/$RECOMMENDED_MODEL",
+        AiWebSearchForm.OPENROUTER,
     ),
 
     /** Any OpenAI-compatible server. Many local models reject a reasoning field, so none is sent by default. */
