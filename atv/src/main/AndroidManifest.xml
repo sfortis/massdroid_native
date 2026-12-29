@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Search by voice asks the TV's speech recogniser; on Android 11+ an app must name
-         the intents it resolves. -->
+    <!-- Search by voice binds to the TV's speech recogniser; on Android 11+ an app must name
+         the services it looks for. -->
     <queries>
         <intent>
-            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 
@@ -18,6 +18,9 @@
     <!-- The playback notification. A foreground service shows its own notification without
          this, but the service also posts updates, and from Android 13 those need it. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Search by voice only, requested on its first use. The speech recogniser does the
+         recording, and Android asks the app that calls it for this permission. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- The in-app updater installs the TV APK of a new GitHub release. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -28,6 +31,11 @@
         android:required="true" />
     <uses-feature
         android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <!-- RECORD_AUDIO implies this feature, and a TV has no microphone of its own: without this
+         line Google Play would not offer the app to it. -->
+    <uses-feature
+        android:name="android.hardware.microphone"
         android:required="false" />
 
     <application

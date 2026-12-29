@@ -82,8 +82,9 @@ policy describes, nothing is sent anywhere. Uninstalling the app or clearing its
 ## Permissions
 
 - **Microphone** (optional). Used only by the sync measurements: the output calibration and Auto
-  Sync. The sound is analyzed on the device and is never stored or uploaded. Voice input does not
-  use this permission, because the speech recognizer does the recording.
+  Sync. The sound is analyzed on the device and is never stored or uploaded. Voice input on the phone
+  does not use this permission. On Android TV the permission is used only for voice search: the
+  speech recognizer of the TV does the recording, and the app receives only the text.
 - **Location, Bluetooth scanning and physical activity** (optional). Used only by
   Follow Me, which detects the room you are in from nearby Bluetooth and Wi-Fi signals and uses the
   step detector to know when you move. Everything is processed on the device. Follow Me is off

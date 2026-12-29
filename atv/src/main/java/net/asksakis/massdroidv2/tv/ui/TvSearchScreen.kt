@@ -1,12 +1,6 @@
 package net.asksakis.massdroidv2.tv.ui
 
-import android.content.ActivityNotFoundException
-import android.app.Activity
-import android.content.Intent
-import android.speech.RecognizerIntent
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -92,28 +86,8 @@ fun TvSearchScreen(
     val submit = { focusResults = true; viewModel.submitQuery() }
     val searchAgain = { query: String -> focusResults = true; viewModel.searchAgain(query) }
 
-    // Voice input through the TV's speech recogniser (the Google app on Android TV): what it
-    // heard is searched at once, as a submitted query, since the listener has said it all.
-    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        when {
-            !heard.isNullOrBlank() -> searchAgain(heard)
-            // The recogniser came back without a word: BACK was pressed, or voice is not set up
-            // on this TV (remote not paired, no Assistant). The result does not say which.
-            result.resultCode != Activity.RESULT_OK ->
-                Toast.makeText(context, "No voice input received", Toast.LENGTH_SHORT).show()
-        }
-    }
-    val startVoice = {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Say an artist, album, track or playlist")
-        try {
-            voice.launch(intent)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "This TV has no voice input", Toast.LENGTH_SHORT).show()
-        }
-    }
+    // What was heard is searched at once, as a submitted query, since the listener has said it all.
+    val startVoice = rememberTvVoiceInput(onHeard = searchAgain)
     // The remote's microphone key, pressed here or on another screen on the way in.
     LaunchedEffect(voiceRequested) {
         if (voiceRequested) {
