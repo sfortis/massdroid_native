@@ -449,14 +449,6 @@ class SettingsRepositoryImpl @Inject constructor(
         }
     }
 
-    override val includeBetaUpdates: Flow<Boolean> = safeData.map { prefs ->
-        prefs[KEY_INCLUDE_BETA_UPDATES] ?: false
-    }
-
-    override suspend fun setIncludeBetaUpdates(enabled: Boolean) {
-        context.dataStore.edit { it[KEY_INCLUDE_BETA_UPDATES] = enabled }
-    }
-
     override val showAboutText: Flow<Boolean> = safeData.map { prefs ->
         prefs[KEY_SHOW_ABOUT_TEXT] ?: true
     }
@@ -619,14 +611,6 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setSendspinClockOffsetUs(offsetUs: Long) {
         context.deviceDataStore.edit { it[KEY_SENDSPIN_CLOCK_OFFSET_US] = offsetUs.toString() }
-    }
-
-    override val sendspinSyncSystemVolume: Flow<Boolean> = safeData.map { prefs ->
-        prefs[KEY_SENDSPIN_SYNC_SYSTEM_VOLUME]?.toBooleanStrictOrNull() ?: true
-    }
-
-    override suspend fun setSendspinSyncSystemVolume(enabled: Boolean) {
-        context.dataStore.edit { it[KEY_SENDSPIN_SYNC_SYSTEM_VOLUME] = enabled.toString() }
     }
 
     override val sendspinCompressorLevel: Flow<Int> = safeData.map { prefs ->
@@ -862,6 +846,13 @@ class SettingsRepositoryImpl @Inject constructor(
             prefs[KEY_LEGACY_SYNC_DELAY_RESET] = true
         }
         return previous
+    }
+
+    override suspend fun removeRetiredSettings() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(KEY_INCLUDE_BETA_UPDATES)
+            prefs.remove(KEY_SENDSPIN_SYNC_SYSTEM_VOLUME)
+        }
     }
 
     override val libraryFavoritesOnly: Flow<Map<Int, Boolean>> = safeData.map { prefs ->

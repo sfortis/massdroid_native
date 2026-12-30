@@ -63,7 +63,7 @@ class TvSettingsViewModel @Inject constructor(
         if (!updateCheckEnabled || _updateCheck.value == UpdateCheckStatus.CHECKING) return
         _updateCheck.value = UpdateCheckStatus.CHECKING
         viewModelScope.launch {
-            _updateCheck.value = when (updateChecker.checkForUpdates(force = true, includePrerelease = false)) {
+            _updateCheck.value = when (updateChecker.checkForUpdates(force = true)) {
                 is AppUpdateChecker.CheckResult.UpdateAvailable -> UpdateCheckStatus.AVAILABLE
                 AppUpdateChecker.CheckResult.UpToDate -> UpdateCheckStatus.UP_TO_DATE
                 is AppUpdateChecker.CheckResult.Error -> UpdateCheckStatus.FAILED

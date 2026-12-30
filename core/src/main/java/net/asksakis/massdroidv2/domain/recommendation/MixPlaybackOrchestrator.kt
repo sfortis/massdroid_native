@@ -315,7 +315,7 @@ class MixPlaybackOrchestrator @Inject constructor(
 
     // ---- Smart-filter snapshot (refreshed per build) ----
     private var smartArtistScoreMap = emptyMap<String, Double>()
-    private var excludedArtistUris = emptySet<String>()
+    private var artistExclusions = ArtistExclusions.NONE
     private var excludedTrackUris = emptySet<String>()
 
     /**
@@ -327,7 +327,6 @@ class MixPlaybackOrchestrator @Inject constructor(
     private var excludedTrackKeys = emptySet<String>()
     private var anchorFamiliesCache = emptySet<String>()
     private var anchorFamiliesAtMs = 0L
-    private var blockedArtists = BlockedArtists.NONE
 
     // ---- Recent-mix cool-down history (shared across taps for variety) ----
     private val recentSmartMixHistory: ArrayDeque<Set<String>> = ArrayDeque()
@@ -405,10 +404,9 @@ class MixPlaybackOrchestrator @Inject constructor(
         bllArtistNames = emptyMap()
         artistDominantDecades = emptyMap()
         smartArtistScoreMap = emptyMap()
-        excludedArtistUris = emptySet()
+        artistExclusions = ArtistExclusions.NONE
         excludedTrackUris = emptySet()
         excludedTrackKeys = emptySet()
-        blockedArtists = BlockedArtists.NONE
         recentSmartMixHistory.clear()
         recentSmartMixArtists.clear()
         recentSmartMixGenres.clear()
@@ -764,40 +762,29 @@ class MixPlaybackOrchestrator @Inject constructor(
         // Discover screen uses, reusing a recent load within a short TTL so a Smart
         // Mix immediately followed by a Genre Radio does not reload the library.
         val fresh = artistByUri.isNotEmpty() &&
-            selfLoadedExcluded == excludedArtistUris &&
+            selfLoadedExcluded == artistExclusions.uris &&
             System.currentTimeMillis() - selfLoadedContextAtMs < CONTEXT_SELF_LOAD_TTL_MS
         if (fresh) return
-        val bundle = contentLoader.load(excludedArtistUris)
+        val bundle = contentLoader.load(artistExclusions)
         artistByUri = bundle.mergedArtists.mapNotNull { artist ->
             artist.canonicalKey()?.let { it to artist }
         }.toMap()
         genreArtists = bundle.genreArtists
         strictGenreArtists = bundle.strictGenreArtists
         selfLoadedContextAtMs = System.currentTimeMillis()
-        selfLoadedExcluded = excludedArtistUris
+        selfLoadedExcluded = artistExclusions.uris
         Log.d(TAG, "Self-loaded mix context: ${artistByUri.size} artists, ${genreArtists.size} genres")
     }
 
     private suspend fun refreshSmartFiltersForMix() {
-        // Blocked artists are an EXPLICIT user action: always excluded, even when
-        // Smart Listening (the preference-learning layer) is off.
-        val blockedInfos = smartListeningRepository.getBlockedArtists()
-        val blocked = blockedInfos.map { it.artistUri }.toSet()
-        blockedArtists = BlockedArtists(
-            uris = blocked,
-            names = blockedInfos.mapNotNull { it.artistName?.takeIf(String::isNotBlank) }
-        )
-        val smartListeningEnabled = settingsRepository.smartListeningEnabled.first()
-        if (smartListeningEnabled) {
-            val suppressed = smartListeningRepository.getSuppressedArtistUris(days = 120)
-            val metrics = smartListeningRepository.getArtistMetrics(days = 120)
-            excludedArtistUris = blocked + suppressed
+        artistExclusions = smartListeningRepository.artistExclusions(settingsRepository)
+        if (settingsRepository.smartListeningEnabled.first()) {
+            val metrics = smartListeningRepository.getArtistMetrics(days = ARTIST_SIGNAL_LOOKBACK_DAYS)
             val excludedTracks = smartListeningRepository.getMixExcludedTracks()
             excludedTrackUris = excludedTracks.uris
             excludedTrackKeys = excludedTracks.keys
             smartArtistScoreMap = metrics.mapValues { it.value.score }
         } else {
-            excludedArtistUris = blocked
             excludedTrackUris = emptySet()
             excludedTrackKeys = emptySet()
             smartArtistScoreMap = emptyMap()
@@ -1177,7 +1164,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         anchorFamilies = anchorFamiliesCache,
         recentArtistWindows = recentSmartMixArtists.toList(),
         recentMixTrackUris = recentSmartMixHistory.flatten().toSet(),
-        blockedArtists = blockedArtists,
+        blockedArtists = artistExclusions.blocked,
         recentClusters = recentSeedClusterGenres.toList()
     )
 
@@ -1367,7 +1354,7 @@ class MixPlaybackOrchestrator @Inject constructor(
             bllArtistScoreMap = bllForMix,
             smartArtistScoreMap = smartArtistScoreMap,
             favoriteArtistUris = favoriteArtistUris,
-            excludedArtistUris = excludedArtistUris,
+            excludedArtistUris = artistExclusions.uris,
             randomSeed = mixSeed,
             discovery = smartMixDiscovery
         )
@@ -1386,10 +1373,10 @@ class MixPlaybackOrchestrator @Inject constructor(
                 mode = smartMixMode,
                 artistOrder = artistOrder,
                 tracksByArtist = tracksByArtist,
-                excludedArtistUris = excludedArtistUris,
+                excludedArtistUris = artistExclusions.uris,
                 excludedTrackUris = mixExcludedTrackUris,
                 excludedTrackKeys = excludedTrackKeys,
-                blockedArtists = blockedArtists,
+                blockedArtists = artistExclusions.blocked,
                 favoriteArtistUris = favoriteArtistUris,
                 favoriteAlbumUris = favoriteAlbumUris,
                 artistBaseScore = { uri ->
@@ -1471,7 +1458,7 @@ class MixPlaybackOrchestrator @Inject constructor(
             bllArtistScoreMap = bllForMix,
             smartArtistScoreMap = smartArtistScoreMap,
             favoriteArtistUris = genreFavorites.toSet(),
-            excludedArtistUris = excludedArtistUris,
+            excludedArtistUris = artistExclusions.uris,
             randomSeed = mixSeed,
             discovery = smartMixDiscovery
         )
@@ -1506,7 +1493,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         if (needExpansion) {
             val expansionArtists = resolveExpansionArtists(
                 seedArtistUris = artistOrder,
-                excludedArtistUris = excludedArtistUris
+                excludedArtistUris = artistExclusions.uris
             )
             val seenKeys = artistOrder
                 .mapNotNull { MediaIdentity.artistKeyFromUri(it) ?: it.takeIf { it.isNotBlank() } }
@@ -1536,7 +1523,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         }
 
         if (smartMixDiscovery >= DISCOVERY_EXPANSION_THRESHOLD) {
-            scheduleExpansionPrefetch(artistOrder, excludedArtistUris)
+            scheduleExpansionPrefetch(artistOrder, artistExclusions.uris)
         }
 
         if (tracksByArtist.isEmpty()) return emptyList()
@@ -1545,10 +1532,10 @@ class MixPlaybackOrchestrator @Inject constructor(
             mode = smartMixMode,
             artistOrder = expandedArtistOrder,
             tracksByArtist = tracksByArtist,
-            excludedArtistUris = excludedArtistUris,
+            excludedArtistUris = artistExclusions.uris,
             excludedTrackUris = excludedTrackUrisForMix,
             excludedTrackKeys = excludedTrackKeys,
-            blockedArtists = blockedArtists,
+            blockedArtists = artistExclusions.blocked,
             favoriteArtistUris = genreFavorites.toSet(),
             favoriteAlbumUris = favoriteAlbumUris,
             artistBaseScore = { uri ->
@@ -1776,7 +1763,7 @@ class MixPlaybackOrchestrator @Inject constructor(
             .distinctBy { uri -> MediaIdentity.artistKeyFromUri(uri) ?: uri }
             .filterNot { uri ->
                 val key = MediaIdentity.artistKeyFromUri(uri)
-                key != null && key in excludedArtistUris
+                key != null && key in artistExclusions.uris
             }
     }
 
@@ -1954,7 +1941,7 @@ class MixPlaybackOrchestrator @Inject constructor(
             val artistGenreMap = resolveQueueArtistGenres(items)
             val removals = genreRadioRemovals(
                 items = items,
-                isBlocked = { isArtistExcluded(it, excludedArtistUris, blockedArtists) },
+                isBlocked = { isArtistExcluded(it, artistExclusions.uris, artistExclusions.blocked) },
                 // The server radio knows nothing of the listener's skips and dislikes.
                 isExcluded = {
                     isExcludedFromMixes(

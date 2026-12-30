@@ -18,8 +18,8 @@ import net.asksakis.massdroidv2.domain.repository.PlayerSelectionLock
  * STREAM_MUSIC observer), the in-app slider, sleep-timer fades, the engine's
  * startup re-seed — calls one method here. The coordinator owns:
  *
- *  1. The single `syncEnabled` switch (mirrored from
- *     `SettingsRepository.sendspinSyncSystemVolume`), scoped to the BT route.
+ *  1. Whether STREAM_MUSIC follows the player volume ([mirrorsStreamMusic]): always, except
+ *     during a car-audio session ("full volume on connect").
  *  2. STREAM_MUSIC <-> MA round-trip dedup.
  *  3. The baseline-drop on first server event (so a stale MA-side cache
  *     doesn't yank STREAM_MUSIC on Sendspin start).
@@ -47,7 +47,6 @@ class SendspinVolumeCoordinator(
     private val audioManager: AudioManager,
     private val serverVolumeEvents: SharedFlow<Int>,
     private val serverMuteEvents: SharedFlow<Boolean>,
-    private val syncEnabledFlow: Flow<Boolean>,
     private val sendspinClientIdFlow: Flow<String?>,
     /**
      * Persisted last Sendspin player volume (0..100), survives process death.
@@ -60,9 +59,8 @@ class SendspinVolumeCoordinator(
     /**
      * Returns the current audio output route type as reported by the active
      * Sendspin output (`AudioDeviceInfo.TYPE_*`), or `null` if there's no
-     * authoritative route yet. Lets the coordinator scope the sync-disable
-     * toggle to the Bluetooth route only — on the phone speaker, wired
-     * headphones, or USB, STREAM_MUSIC always tracks the MA player volume.
+     * authoritative route yet. It tells whether the output may be the car while
+     * the car devices are still being read (see [mirrorsStreamMusic]).
      */
     private val currentOutputDeviceType: () -> Int?,
     /** Current BT output device route key (`bt:NAME`), or null if not on BT. */
@@ -134,12 +132,9 @@ class SendspinVolumeCoordinator(
     private var jobs: MutableList<Job> = mutableListOf()
     private var scope: CoroutineScope? = null
 
-    @Volatile private var syncEnabled: Boolean = true
-    // True once syncEnabledFlow has emitted at least once. Until then we don't
-    // know the persisted toggle, so on BT we treat sync as OFF (conservative —
-    // never yank a car-pinned STREAM_MUSIC level during the brief DataStore
-    // hydration window on cold start).
-    @Volatile private var syncHydrated: Boolean = false
+    // True once carAudioDevicesFlow has emitted. Until then a connected Bluetooth sink may be the
+    // car, so STREAM_MUSIC is left as it is during the DataStore read of a cold start.
+    @Volatile private var carAudioDevicesLoaded: Boolean = false
     // Route keys the user flagged as car audio.
     @Volatile private var carAudioDevices: Set<String> = emptySet()
 
@@ -215,26 +210,21 @@ class SendspinVolumeCoordinator(
     private val recentSelfWrites = java.util.concurrent.ConcurrentHashMap<Int, Long>()
 
     /**
-     * The user-facing sync toggle only applies on Bluetooth. On any other route
-     * STREAM_MUSIC always tracks the MA player volume. Falls back to
-     * getDevices() when the active output route is momentarily null.
+     * Whether STREAM_MUSIC and the MA player volume follow each other now. They always do,
+     * except during a car session and, on Bluetooth, until the car devices are known.
      */
-    private fun effectiveSyncEnabled(): Boolean {
+    private fun mirrorsStreamMusic(): Boolean {
         // An active car session is fully decoupled: the volume is pinned to 100%
         // and the head unit's dial does the attenuation, so the bridge must never
         // push/pull it. The session (not a live route-key lookup) is the source of
         // truth, so this holds steadily across a BT connect/disconnect flap.
         if (carSession != null) return false
+        if (carAudioDevicesLoaded) return true
+        // "On BT" is the resolved route OR any connected sink: during a connect or
+        // disconnect flap the resolved route momentarily reads SPEAKER.
         val routeType = currentOutputDeviceType()
         val routeIsBt = routeType != null && isBluetoothSink(routeType)
-        // Treat "on BT" as: the resolved route is BT, OR any A2DP/BLE sink is
-        // connected. During a BT connect/disconnect FLAP the resolved route
-        // momentarily reads SPEAKER while A2DP is still settling.
-        val btConnected = routeIsBt || audioManager.anyBluetoothSinkConnected()
-        if (!btConnected) return true
-        // Other BT: honour the toggle — but until the persisted value has loaded,
-        // default to OFF so a stale MA volume can't yank a freshly-set level.
-        return syncHydrated && syncEnabled
+        return !routeIsBt && !audioManager.anyBluetoothSinkConnected()
     }
 
     /**
@@ -491,18 +481,13 @@ class SendspinVolumeCoordinator(
             }
         }
         jobs += coroutineScope.launch {
-            syncEnabledFlow.collect { enabled ->
-                syncHydrated = true
-                if (syncEnabled != enabled) {
-                    Log.d(TAG, "syncEnabled=$enabled")
-                    syncEnabled = enabled
-                }
-            }
-        }
-        jobs += coroutineScope.launch {
             // Re-evaluate on flag changes too: flagging the currently-connected
             // device as car audio takes effect immediately (no reconnect needed).
-            carAudioDevicesFlow.collect { carAudioDevices = it; onRouteChanged() }
+            carAudioDevicesFlow.collect {
+                carAudioDevices = it
+                carAudioDevicesLoaded = true
+                onRouteChanged()
+            }
         }
         jobs += coroutineScope.launch {
             // The Sendspin player id arrives async; re-evaluate so a cold-start
@@ -562,7 +547,7 @@ class SendspinVolumeCoordinator(
         }
         lastKnownStreamIndex = index
         val pct = ((index * 100f / max) + 0.5f).toInt()
-        if (!effectiveSyncEnabled()) {
+        if (!mirrorsStreamMusic()) {
             Log.d(TAG, "stream_music ->$pct% (sync OFF, no MA push)")
             return
         }
@@ -605,7 +590,7 @@ class SendspinVolumeCoordinator(
         recordLocalPush(bounded)
         playerRepository.applyVolumeOptimistic(id, bounded)
         launchPushToServer(id, bounded, reason = "ui_slider")
-        if (effectiveSyncEnabled()) writeStreamMusic(bounded)
+        if (mirrorsStreamMusic()) writeStreamMusic(bounded)
     }
 
     /**
@@ -634,7 +619,7 @@ class SendspinVolumeCoordinator(
         // persisted IS the remembered phone-route value, so adopt it as the canonical
         // phoneVolume regardless of the current route.
         phoneVolume = persisted
-        if (effectiveSyncEnabled()) writeStreamMusic(persisted)
+        if (mirrorsStreamMusic()) writeStreamMusic(persisted)
         return persisted
     }
 
@@ -655,7 +640,7 @@ class SendspinVolumeCoordinator(
             phoneVolume = bounded
             scope?.launch { persistLastVolume(bounded) }
         }
-        if (!effectiveSyncEnabled()) {
+        if (!mirrorsStreamMusic()) {
             Log.d(TAG, "server vol $bounded% (sync OFF)")
             return
         }
@@ -678,7 +663,7 @@ class SendspinVolumeCoordinator(
     }
 
     private fun onServerMuteEvent(muted: Boolean) {
-        if (!effectiveSyncEnabled()) return
+        if (!mirrorsStreamMusic()) return
         val direction = if (muted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
         audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
         // Re-stamp the index so the resulting observer fire is treated as our

@@ -55,7 +55,7 @@ class TvUpdateViewModel @Inject constructor(
         wsClient.connectionState.collect { state ->
             if (state !is ConnectionState.Connected) return@collect
             try {
-                checker.checkForUpdates(force = false, includePrerelease = false)
+                checker.checkForUpdates(force = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

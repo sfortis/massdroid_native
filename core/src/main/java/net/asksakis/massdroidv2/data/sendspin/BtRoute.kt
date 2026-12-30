@@ -41,9 +41,13 @@ internal fun isBluetoothSink(type: Int): Boolean =
 fun bluetoothHoldsRoomSwitch(routedDeviceType: Int?, audioFlowing: Boolean): Boolean =
     audioFlowing && routedDeviceType != null && isBluetoothSink(routedDeviceType)
 
+/** The first Bluetooth sink among [devices], such as the ones a device callback reports. */
+internal fun firstBluetoothSink(devices: Array<out AudioDeviceInfo>): AudioDeviceInfo? =
+    devices.firstOrNull { isBluetoothSink(it.type) }
+
 /** True if any connected output device is a Bluetooth sink. */
 internal fun AudioManager.anyBluetoothSinkConnected(): Boolean =
-    getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { isBluetoothSink(it.type) }
+    firstBluetoothSink(getDevices(AudioManager.GET_DEVICES_OUTPUTS)) != null
 
 /**
  * Product name of the connected Bluetooth sink ONLY when exactly one is present,

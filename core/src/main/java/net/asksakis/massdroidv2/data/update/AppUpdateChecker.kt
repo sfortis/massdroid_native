@@ -84,10 +84,7 @@ class AppUpdateChecker @Inject constructor(
         }
     }
 
-    suspend fun checkForUpdates(
-        force: Boolean = false,
-        includePrerelease: Boolean = false
-    ): CheckResult = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdates(force: Boolean = false): CheckResult = withContext(Dispatchers.IO) {
         if (!force && !shouldCheck()) return@withContext CheckResult.UpToDate
 
         prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
@@ -111,8 +108,7 @@ class AppUpdateChecker @Inject constructor(
                     val candidate = releases.getJSONObject(i)
                     val isDraft = candidate.optBoolean("draft", false)
                     val isPrerelease = candidate.optBoolean("prerelease", false)
-                    if (isDraft) continue
-                    if (!includePrerelease && isPrerelease) continue
+                    if (isDraft || isPrerelease) continue
                     releaseJson = candidate
                     break
                 }

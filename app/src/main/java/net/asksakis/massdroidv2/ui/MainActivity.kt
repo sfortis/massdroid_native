@@ -188,7 +188,7 @@ class MainActivity : ComponentActivity() {
 
         // Cache sendspin client ID for the local-player checks below. STREAM_MUSIC
         // mirroring of the Sendspin player volume is owned SOLELY by
-        // SendspinVolumeCoordinator, which respects the sync toggle and the
+        // SendspinVolumeCoordinator, which respects the
         // car-audio decoupling. A second mirror used to live here (selectedPlayer
         // volume -> STREAM_MUSIC) but it bypassed that gating and overrode the
         // level on every selectedPlayer emission (e.g. snapping a car-pinned

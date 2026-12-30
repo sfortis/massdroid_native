@@ -45,7 +45,7 @@ class DiscoverContentLoader(
 ) {
 
     @Suppress("TooGenericExceptionCaught")
-    suspend fun load(excludedArtistUris: Set<String>): DiscoverContentBundle = coroutineScope {
+    suspend fun load(exclusions: ArtistExclusions): DiscoverContentBundle = coroutineScope {
         val artistsDef = async { loadLibraryArtists() }
         val randomArtistsDef = async { loadRandomArtists() }
         val favoriteAlbumsDef = async { loadRecentFavoriteAlbums() }
@@ -66,25 +66,18 @@ class DiscoverContentLoader(
             addAll(recommendationArtists)
         }.distinctBy { it.canonicalKey() ?: it.uri }
 
-        val artistByUri = mergedArtists.mapNotNull { artist ->
+        // The genre maps are built from the allowed artists alone, those of the play history included.
+        val allowedArtists = mergedArtists.filterNot(exclusions::excludes)
+        val allowedByUri = allowedArtists.mapNotNull { artist ->
             artist.canonicalKey()?.let { it to artist }
         }.toMap()
-
-        val filteredArtists = if (excludedArtistUris.isEmpty()) {
-            mergedArtists
-        } else {
-            mergedArtists.filterNot { artist ->
-                val key = artist.canonicalKey() ?: return@filterNot false
-                key in excludedArtistUris
-            }
-        }
 
         val historyGenreArtists = try {
             genreRepository.genreArtistMap()
         } catch (_: Exception) {
             emptyMap()
         }
-        val (genreItems, genreArtists, strictGenreArtists) = buildGenreData(filteredArtists, historyGenreArtists, artistByUri)
+        val (genreItems, genreArtists, strictGenreArtists) = buildGenreData(allowedArtists, historyGenreArtists, allowedByUri)
 
         Log.d(LOADER_TAG, "Merged ${mergedArtists.size} artists, ${serverFolders.size} server folders")
 

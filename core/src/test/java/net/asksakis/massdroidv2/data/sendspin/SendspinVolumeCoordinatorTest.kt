@@ -22,7 +22,7 @@ import org.junit.Test
 /**
  * Behavioural lock for [SendspinVolumeCoordinator], the SOLE gateway for the
  * Sendspin player's STREAM_MUSIC side effects. These tests pin the gating that the
- * "full volume on connect (car audio)" + sync-toggle features rely on, so the
+ * "full volume on connect (car audio)" feature relies on, so the
  * decoupling can't silently regress. (The recent "drops on track change" bug was a
  * second, ungated mirror that snapped a car-pinned volume back to a stale MA value;
  * it lived OUTSIDE this gateway, in MainActivity, and was removed. This suite locks
@@ -48,10 +48,11 @@ class SendspinVolumeCoordinatorTest {
         val playerRepository = mockk<PlayerRepository>(relaxed = true)
         val serverVolumeEvents = MutableSharedFlow<Int>(extraBufferCapacity = 16)
         val serverMuteEvents = MutableSharedFlow<Boolean>(extraBufferCapacity = 16)
-        var syncEnabledFlow: Flow<Boolean> = MutableStateFlow(true)
         val clientIdFlow = MutableStateFlow<String?>(PLAYER)
         val lastVolumeFlow = MutableStateFlow(80)
         val carDevicesFlow = MutableStateFlow<Set<String>>(emptySet())
+        // What the coordinator reads; a test replaces it to hold the car devices back.
+        var carDevicesSource: Flow<Set<String>> = carDevicesFlow
         val persisted = mutableListOf<Int>()
         val recordedBt = mutableListOf<String>()
 
@@ -75,14 +76,13 @@ class SendspinVolumeCoordinatorTest {
             audioManager = audioManager,
             serverVolumeEvents = serverVolumeEvents,
             serverMuteEvents = serverMuteEvents,
-            syncEnabledFlow = syncEnabledFlow,
             sendspinClientIdFlow = clientIdFlow,
             lastVolumeFlow = lastVolumeFlow,
             persistLastVolume = { persisted += it },
             playerRepository = playerRepository,
             currentOutputDeviceType = { routeType },
             currentBtRouteKey = { btRouteKey },
-            carAudioDevicesFlow = carDevicesFlow,
+            carAudioDevicesFlow = carDevicesSource,
             recordKnownBtDevice = { recordedBt += it },
         )
 
@@ -107,7 +107,7 @@ class SendspinVolumeCoordinatorTest {
             verify(exactly = 0) { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, index, any()) }
     }
 
-    // region sync gating (phone / BT / toggle)
+    // region sync gating (phone / BT)
 
     @Test
     fun seed_phoneRouteSyncOn_mirrorsToStreamMusic() = runTest(UnconfinedTestDispatcher()) {
@@ -142,11 +142,8 @@ class SendspinVolumeCoordinatorTest {
     }
 
     @Test
-    fun serverVolume_btRouteSyncOff_doesNotMirror() = runTest(UnconfinedTestDispatcher()) {
-        val f = Fixture().apply {
-            onBtRoute()
-            syncEnabledFlow = MutableStateFlow(false)
-        }
+    fun serverVolume_btRouteNotTheCar_mirrors() = runTest(UnconfinedTestDispatcher()) {
+        val f = Fixture().apply { onBtRoute(name = "Buds") }
         val c = f.build()
         c.start(backgroundScope)
         advanceUntilIdle()
@@ -155,15 +152,15 @@ class SendspinVolumeCoordinatorTest {
         f.serverVolumeEvents.emit(60)
         advanceUntilIdle()
 
-        f.assertNoWriteOf(idx(60))
+        verify { f.audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, idx(60), 0) }
     }
 
     @Test
-    fun serverVolume_btRouteNotHydrated_doesNotMirror() = runTest(UnconfinedTestDispatcher()) {
+    fun serverVolume_btRouteCarDevicesNotLoaded_doesNotMirror() = runTest(UnconfinedTestDispatcher()) {
         val f = Fixture().apply {
             onBtRoute()
-            // Never emits, so syncHydrated stays false: conservative OFF on BT.
-            syncEnabledFlow = MutableSharedFlow()
+            // Never emits: the sink may be the car, so its level stays as it is.
+            carDevicesSource = MutableSharedFlow()
         }
         val c = f.build()
         c.start(backgroundScope)

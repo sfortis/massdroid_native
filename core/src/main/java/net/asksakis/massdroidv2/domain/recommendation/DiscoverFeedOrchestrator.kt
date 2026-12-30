@@ -2,7 +2,6 @@ package net.asksakis.massdroidv2.domain.recommendation
 
 import android.util.Log
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
 import net.asksakis.massdroidv2.data.genre.GenreRepository
 import net.asksakis.massdroidv2.data.genre.LibraryGenreEnricher
 import net.asksakis.massdroidv2.domain.model.Artist
@@ -19,7 +18,6 @@ import javax.inject.Singleton
 private const val TAG = "DiscoverFeed"
 private const val BLL_GENRE_SCORE_DAYS = 90
 private const val BLL_GENRE_SCORE_LIMIT = 20
-private const val SUPPRESSED_ARTIST_LOOKBACK_DAYS = 120
 
 /**
  * Builds the full Discover feed (the same engine-driven sections the phone shows):
@@ -66,16 +64,10 @@ class DiscoverFeedOrchestrator @Inject constructor(
 
     @Suppress("TooGenericExceptionCaught")
     suspend fun buildFeed(): DiscoverFeed {
-        // Exclusions first (blocked + suppressed) so the library load and the genre
-        // maps are filtered consistently. Only when Smart Listening is enabled.
-        var excludedArtistUris = emptySet<String>()
-        if (settingsRepository.smartListeningEnabled.first()) {
-            val blocked = smartListeningRepository.getBlockedArtistUris()
-            val suppressed = smartListeningRepository.getSuppressedArtistUris(days = SUPPRESSED_ARTIST_LOOKBACK_DAYS)
-            excludedArtistUris = blocked + suppressed
-        }
+        // Exclusions first, so the library load, the genre maps and the suggestions agree.
+        val exclusions = smartListeningRepository.artistExclusions(settingsRepository)
 
-        val content = contentLoader.load(excludedArtistUris = excludedArtistUris)
+        val content = contentLoader.load(exclusions)
         val merged = content.mergedArtists
         // Fire-and-forget background enrichment (manages its own scope).
         libraryGenreEnricher.enrichInBackground(merged)
@@ -84,26 +76,11 @@ class DiscoverFeedOrchestrator @Inject constructor(
             artist.canonicalKey()?.let { it to artist }
         }.toMap()
 
-        val strictGenreArtists = content.strictGenreArtists.mapValues { (_, uris) ->
-            uris.filterNot { uri ->
-                val key = MediaIdentity.artistKeyFromUri(uri)
-                key != null && key in excludedArtistUris
-            }
-        }
-        val genreArtists = content.genreArtists.mapValues { (_, uris) ->
-            uris.filterNot { uri ->
-                val key = MediaIdentity.artistKeyFromUri(uri)
-                key != null && key in excludedArtistUris
-            }
-        }
-        // The maps are keyed by genreKey and the tiles carry a display spelling.
-        val genreItems = content.genreItems.filter { genreKey(it.name) in genreArtists.keys }
-
         val discovery = try {
             recommendationOrchestrator.buildDiscovery(
                 libraryArtists = merged,
                 serverFolders = content.enrichedFolders,
-                excludedArtistUris = excludedArtistUris,
+                exclusions = exclusions,
             )
         } catch (e: CancellationException) {
             throw e
@@ -126,7 +103,7 @@ class DiscoverFeedOrchestrator @Inject constructor(
             serverFolders = content.enrichedFolders,
             suggestedArtists = discovery.artists,
             suggestedAlbums = discovery.albums,
-            genreItems = genreItems,
+            genreItems = content.genreItems,
             bllGenreScores = bllGenreScores,
             smartPlaylists = content.smartPlaylists,
             homeRows = homeRows,
@@ -135,11 +112,12 @@ class DiscoverFeedOrchestrator @Inject constructor(
 
         return DiscoverFeed(
             sections = sections,
-            topArtists = merged,
+            // The cache rebuilds the genre maps from these, so an excluded artist must not be here.
+            topArtists = merged.filterNot(exclusions::excludes),
             artistByUri = artistByUri,
-            genreArtists = genreArtists,
-            strictGenreArtists = strictGenreArtists,
-            genreItems = genreItems,
+            genreArtists = content.genreArtists,
+            strictGenreArtists = content.strictGenreArtists,
+            genreItems = content.genreItems,
         )
     }
 

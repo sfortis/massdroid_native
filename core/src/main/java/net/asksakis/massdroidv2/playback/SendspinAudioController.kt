@@ -710,7 +710,7 @@ class SendspinAudioController(
         }
         // Note: volumeCoordinator is started once by SendspinCoordinator with
         // its longer-lived scope; this controller's per-start lifecycle would
-        // re-arm it across restarts and lose the syncEnabled observer.
+        // re-arm it across restarts and lose its observers.
         if (collectorJobs.isNotEmpty()) {
             Log.d(TAG, "start() ignored: already running")
             return

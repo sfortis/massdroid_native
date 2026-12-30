@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import net.asksakis.massdroidv2.data.sendspin.anyBluetoothSinkConnected
+import net.asksakis.massdroidv2.data.sendspin.firstBluetoothSink
 import net.asksakis.massdroidv2.data.sendspin.SendspinVolumeCoordinator
 import net.asksakis.massdroidv2.data.sendspin.SendspinManager
 import net.asksakis.massdroidv2.data.sendspin.SendspinNoiseConnector
@@ -161,7 +163,7 @@ class SendspinCoordinator(
             // independent of which player is "selected" or any BT state.
             isActive && playerId != null
         } else {
-            isBtA2dpActive() && isActive && playerId != null &&
+            isBluetoothOutputConnected() && isActive && playerId != null &&
                 playerRepository.selectedPlayer.value?.playerId != playerId
         }
 
@@ -205,7 +207,7 @@ class SendspinCoordinator(
     // list the player yet, and nothing selected it again when it appeared, so the car had no
     // player and browse playback found no queue (#37). Selecting once the player is listed
     // closes that gap. The car always takes it, because it is the car's only player; the phone
-    // and the TV take it only on BT A2DP with nothing selected, so a user's choice is kept.
+    // and the TV take it only on Bluetooth with nothing selected, so a user's choice is kept.
     private fun observeSendspinPlayerListed() {
         scope.launch {
             combine(settingsRepository.sendspinClientId, playerRepository.players) { id, players ->
@@ -216,7 +218,7 @@ class SendspinCoordinator(
                     listed ?: return@collect
                     val selected = playerRepository.selectedPlayer.value?.playerId
                     if (selected == listed) return@collect
-                    if (!isAutomotive && (selected != null || !isBtA2dpActive())) return@collect
+                    if (!isAutomotive && (selected != null || !isBluetoothOutputConnected())) return@collect
                     Log.d(TAG, "Sendspin player listed, selecting it (was $selected)")
                     playerRepository.selectPlayer(listed)
                 }
@@ -556,12 +558,9 @@ class SendspinCoordinator(
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         btAudioCallback = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-                val btAdded = addedDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
-                if (btAdded) {
-                    val deviceName = addedDevices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
-                    }?.productName
-                    autoSelectSendspinForBt("bt_device_added", deviceName)
+                val added = firstBluetoothSink(addedDevices)
+                if (added != null) {
+                    autoSelectSendspinForBt("bt_device_added", added.productName)
                     // Start playback on connect (gated on no active call/meeting,
                     // inside the controller). Only when Sendspin is the active path.
                     if (isActive) controller?.autoPlayOnBtConnect()
@@ -575,15 +574,15 @@ class SendspinCoordinator(
     private fun autoSelectSendspinForBt(reason: String, deviceName: CharSequence? = null) {
         scope.launch {
             // Phone/TV: only hijack selection when audio is actually going out
-            // over BT A2DP. Car: Sendspin is the only player, so always select it
-            // (the car's audio HAL is not a BT A2DP device).
-            if (!isAutomotive && !isBtA2dpActive()) return@launch
+            // over Bluetooth. Car: Sendspin is the only player, so always select it
+            // (the car's audio HAL is not a Bluetooth device).
+            if (!isAutomotive && !isBluetoothOutputConnected()) return@launch
             val target = playerId ?: settingsRepository.sendspinClientId.first() ?: return@launch
             val currentSelected = playerRepository.selectedPlayer.value?.playerId
             if (currentSelected == target) return@launch
             Log.d(
                 TAG,
-                "BT A2DP active${deviceName?.let { " ($it)" } ?: ""}, auto-selecting Sendspin player ($reason)"
+                "BT output connected${deviceName?.let { " ($it)" } ?: ""}, auto-selecting Sendspin player ($reason)"
             )
             playerRepository.selectPlayer(target)
         }
@@ -620,9 +619,8 @@ class SendspinCoordinator(
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
-    private fun isBtA2dpActive(): Boolean {
+    private fun isBluetoothOutputConnected(): Boolean {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+        return audioManager.anyBluetoothSinkConnected()
     }
 }

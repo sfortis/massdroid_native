@@ -3,6 +3,7 @@ package net.asksakis.massdroidv2.domain.repository
 import kotlinx.coroutines.flow.Flow
 import net.asksakis.massdroidv2.data.database.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.ARTIST_SIGNAL_LOOKBACK_DAYS
 
 data class ArtistLearningMetrics(
     val score: Double,
@@ -67,8 +68,8 @@ interface SmartListeningRepository {
      * clearing the learned stats destroyed the only hand-curated list in the app.
      */
     suspend fun clearBlockedArtists()
-    suspend fun getArtistMetrics(days: Int = 120): Map<String, ArtistLearningMetrics>
-    suspend fun getSuppressedArtistUris(days: Int = 120): Set<String>
+    suspend fun getArtistMetrics(days: Int = ARTIST_SIGNAL_LOOKBACK_DAYS): Map<String, ArtistLearningMetrics>
+    suspend fun getSuppressedArtistUris(days: Int = ARTIST_SIGNAL_LOOKBACK_DAYS): Set<String>
 
     /**
      * Tracks kept out of generated mixes, by both engines and by the Genre Radio

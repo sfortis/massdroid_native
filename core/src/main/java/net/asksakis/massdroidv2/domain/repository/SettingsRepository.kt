@@ -90,7 +90,6 @@ interface SettingsRepository : TrustedServerStore {
     val smartMixLength: Flow<Float>
     /** Smart Mix strictness 0f..1f: higher = seed only from your more-loved tracks (by score). */
     val smartMixStrictness: Flow<Float>
-    val includeBetaUpdates: Flow<Boolean>
     /**
      * Whether the app keeps its own log on the device (the file "Share logs" sends). Null until
      * the user chooses; the app then applies its build's default, on in debug builds only.
@@ -135,16 +134,6 @@ interface SettingsRepository : TrustedServerStore {
     val externalSkipMode: Flow<ExternalSkipMode>
     suspend fun setExternalSkipMode(mode: ExternalSkipMode)
     val sendspinClockOffsetUs: Flow<Long>
-    /**
-     * Whether Sendspin player volume should be bridged to the phone's
-     * STREAM_MUSIC. ON (default): hardware volume keys, in-app slider, AA host
-     * volume, and the MA-side player volume all converge on a single gain
-     * stage. OFF: STREAM_MUSIC stays independent — useful in cars where the
-     * head unit attenuates further and the user wants phone STREAM_MUSIC at
-     * 100% for full-fidelity BT transport while still controlling the
-     * Sendspin player volume server-side.
-     */
-    val sendspinSyncSystemVolume: Flow<Boolean>
     /**
      * Phone-as-speaker output dynamic-range compressor level: 0 = off, 1 = soft,
      * 2 = medium, 3 = hard. Amplitude-only effect in the native output (sync-safe).
@@ -303,7 +292,6 @@ interface SettingsRepository : TrustedServerStore {
     suspend fun setSmartMixStrictness(value: Float)
     /** Restore all Smart Mix tuning knobs (variety, discovery, length) to defaults. */
     suspend fun resetSmartMixTuning()
-    suspend fun setIncludeBetaUpdates(enabled: Boolean)
     suspend fun setPersistentLogEnabled(enabled: Boolean)
     suspend fun setShowAboutText(enabled: Boolean)
     suspend fun setSendspinClientId(clientId: String)
@@ -337,7 +325,6 @@ interface SettingsRepository : TrustedServerStore {
     suspend fun setThemeMode(mode: String)
     suspend fun setSendspinAudioFormat(format: String)
     suspend fun setSendspinClockOffsetUs(offsetUs: Long)
-    suspend fun setSendspinSyncSystemVolume(enabled: Boolean)
     suspend fun setSendspinCompressorLevel(level: Int)
     suspend fun setSendspinDither(enabled: Boolean)
     /** Record a BT route key as seen (idempotent), for the car-audio picker. */
@@ -361,6 +348,9 @@ interface SettingsRepository : TrustedServerStore {
      * per output, the TV with a manual output delay per output.
      */
     suspend fun resetLegacySyncDelayOnce(): Int?
+
+    /** Deletes the stored values of settings the app no longer has. Repeating it changes nothing. */
+    suspend fun removeRetiredSettings()
 
     companion object {
         /** Bound of [outputFineTuneMs] either side of 0. */

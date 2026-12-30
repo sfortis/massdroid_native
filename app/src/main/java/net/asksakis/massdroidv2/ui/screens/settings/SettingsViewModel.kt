@@ -29,7 +29,6 @@ import javax.inject.Inject
 
 data class UpdateUiState(
     val appVersion: String,
-    val includeBetaUpdates: Boolean = false,
     val availableUpdate: AppUpdateChecker.UpdateInfo? = null,
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
@@ -161,8 +160,6 @@ class SettingsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.5f)
     val smartMixStrictness = settingsRepository.smartMixStrictness
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.5f)
-    val includeBetaUpdates = settingsRepository.includeBetaUpdates
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     // Unset means the build's default, which MassDroidApp applies the same way.
     val persistentLogEnabled = settingsRepository.persistentLogEnabled
@@ -195,16 +192,7 @@ class SettingsViewModel @Inject constructor(
     private val _updateUiState = MutableStateFlow(
         UpdateUiState(appVersion = appUpdateChecker.getCurrentVersion())
     )
-    val updateUiState: StateFlow<UpdateUiState> = combine(
-        _updateUiState,
-        includeBetaUpdates
-    ) { state, includeBeta ->
-        state.copy(includeBetaUpdates = includeBeta)
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        UpdateUiState(appVersion = appUpdateChecker.getCurrentVersion())
-    )
+    val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
 
     init {
         refreshRecommendationData()
@@ -216,12 +204,6 @@ class SettingsViewModel @Inject constructor(
 
     fun clearUpdateMessage() {
         _updateUiState.update { it.copy(message = null) }
-    }
-
-    fun toggleIncludeBetaUpdates(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.setIncludeBetaUpdates(enabled)
-        }
     }
 
     fun setPersistentLogEnabled(enabled: Boolean) {
@@ -245,7 +227,7 @@ class SettingsViewModel @Inject constructor(
                     message = null
                 )
             }
-            when (val result = appUpdateChecker.checkForUpdates(force = force, includePrerelease = includeBetaUpdates.value)) {
+            when (val result = appUpdateChecker.checkForUpdates(force = force)) {
                 is AppUpdateChecker.CheckResult.UpdateAvailable -> {
                     _updateUiState.update {
                         it.copy(

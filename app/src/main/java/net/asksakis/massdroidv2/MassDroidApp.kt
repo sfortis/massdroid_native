@@ -122,6 +122,8 @@ class MassDroidApp : Application(), ImageLoaderFactory {
             }
         }
 
+        appScope.launch { settingsRepository.removeRetiredSettings() }
+
         // Clean up old play history entries
         appScope.launch {
             try {
@@ -136,8 +138,7 @@ class MassDroidApp : Application(), ImageLoaderFactory {
         if (BuildConfig.ENABLE_UPDATE_CHECK) {
             appScope.launch {
                 try {
-                    val includeBeta = settingsRepository.includeBetaUpdates.first()
-                    val result = appUpdateChecker.checkForUpdates(force = false, includePrerelease = includeBeta)
+                    val result = appUpdateChecker.checkForUpdates(force = false)
                     if (result is net.asksakis.massdroidv2.data.update.AppUpdateChecker.CheckResult.UpdateAvailable) {
                         Log.d("MassDroidApp", "Update available: ${result.info.version}")
                     }

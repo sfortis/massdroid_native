@@ -20,6 +20,7 @@ import net.asksakis.massdroidv2.domain.player.clampSeekPosition
 import net.asksakis.massdroidv2.domain.player.ExternalSkipAction
 import net.asksakis.massdroidv2.domain.player.externalSkipAction
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
+import net.asksakis.massdroidv2.domain.recommendation.suppressedArtistUris
 import net.asksakis.massdroidv2.domain.recommendation.distinctGenres
 import net.asksakis.massdroidv2.domain.recommendation.genreKey
 import net.asksakis.massdroidv2.domain.recommendation.normalizeGenre
@@ -1111,9 +1112,8 @@ class PlayerRepositoryImpl @Inject constructor(
     private suspend fun purgeBlockedTracksFromQueue(queueId: String, reason: String) {
         val blocked = blockedArtistUrisSnapshot
         val suppressed = try {
-            val smartEnabled = settingsRepository.smartListeningEnabled.first()
-            if (smartEnabled && shouldApplySuppressedFiltering(queueId)) {
-                smartListeningRepository.getSuppressedArtistUris(days = 120)
+            if (shouldApplySuppressedFiltering(queueId)) {
+                smartListeningRepository.suppressedArtistUris(settingsRepository)
             } else {
                 emptySet()
             }

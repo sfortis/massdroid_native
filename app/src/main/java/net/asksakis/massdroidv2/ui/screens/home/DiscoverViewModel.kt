@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -28,7 +27,6 @@ import net.asksakis.massdroidv2.presentation.discover.userMessage
 import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
-import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.shortcut.ShortcutAction
 import net.asksakis.massdroidv2.domain.shortcut.ShortcutActionDispatcher
 import javax.inject.Inject
@@ -65,7 +63,6 @@ class DiscoverViewModel @Inject constructor(
     private val savedCredentialsConnector: net.asksakis.massdroidv2.data.websocket.SavedCredentialsConnector,
     private val musicRepository: MusicRepository,
     private val playerRepository: PlayerRepository,
-    private val settingsRepository: SettingsRepository,
     private val wsClient: MaWebSocketClient,
     private val feedStore: DiscoverFeedStore,
     private val mixLauncher: MixLauncher,
@@ -171,8 +168,7 @@ class DiscoverViewModel @Inject constructor(
         wsClient.connectionState.collect { state ->
             if (state !is ConnectionState.Connected) return@collect
             try {
-                val beta = settingsRepository.includeBetaUpdates.first()
-                appUpdateChecker.checkForUpdates(force = false, includePrerelease = beta)
+                appUpdateChecker.checkForUpdates(force = false)
             } catch (_: Exception) { /* best-effort */ }
         }
     }

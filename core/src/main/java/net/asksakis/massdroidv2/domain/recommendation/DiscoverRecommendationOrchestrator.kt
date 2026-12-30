@@ -70,7 +70,7 @@ class DiscoverRecommendationOrchestrator(
     suspend fun buildDiscovery(
         libraryArtists: List<Artist>,
         serverFolders: List<RecommendationFolder>,
-        excludedArtistUris: Set<String>,
+        exclusions: ArtistExclusions,
         // The pool routinely holds far more than the row shows: a measured build
         // had 39 artists and 20 albums ready and displayed 10 of each, throwing
         // away three quarters of candidates already fetched and ranked. The rows
@@ -86,13 +86,13 @@ class DiscoverRecommendationOrchestrator(
             .map { it.name.lowercase() }
             .toSet()
 
-        val pool = buildEnrichedCandidatePool(libraryNames, excludedArtistUris)
+        val pool = buildEnrichedCandidatePool(libraryNames, exclusions)
 
         val artistsSimilar = rankArtistsFromPool(pool)
         val artistsFallback = buildProviderArtistsFallback(
             serverFolders,
             libraryNames,
-            excludedArtistUris,
+            exclusions,
             alreadyPickedNames = artistsSimilar.mapTo(mutableSetOf()) { it.name.lowercase() }
         )
         val artists = (artistsSimilar + artistsFallback)
@@ -113,6 +113,7 @@ class DiscoverRecommendationOrchestrator(
         val albumsFallback = buildProviderAlbumsFallback(
             serverFolders,
             libraryArtists,
+            exclusions,
             recentAlbumKeys,
             alreadyPickedAlbumKeys = albumsSimilar.mapNotNullTo(mutableSetOf()) {
                 MediaIdentity.canonicalAlbumKey(uri = it.uri) ?: it.uri.ifBlank { null }
@@ -145,7 +146,7 @@ class DiscoverRecommendationOrchestrator(
      */
     private suspend fun buildEnrichedCandidatePool(
         libraryNames: Set<String>,
-        excludedArtistUris: Set<String>
+        exclusions: ArtistExclusions
     ): List<Pair<DiscoveryCandidate, Artist>> = coroutineScope {
         trackRouteBudget.set(DISCOVERY_TRACK_ROUTE_SEEDS)
         val seeds = buildDiverseSeeds()
@@ -183,7 +184,7 @@ class DiscoverRecommendationOrchestrator(
                 if (artist.uri.isBlank()) return@forEachIndexed
                 if (artist.name.trim().lowercase() in seedNames) return@forEachIndexed
                 if (artist.name.lowercase() in libraryNames) return@forEachIndexed
-                if (isExcluded(artist, excludedArtistUris)) return@forEachIndexed
+                if (exclusions.excludes(artist)) return@forEachIndexed
                 // The server's ordering is the only similarity measure this
                 // route has; position stands in for the match score Last.fm
                 // used to hand over.
@@ -646,7 +647,7 @@ class DiscoverRecommendationOrchestrator(
     private fun buildProviderArtistsFallback(
         serverFolders: List<RecommendationFolder>,
         libraryNames: Set<String>,
-        excludedArtistUris: Set<String>,
+        exclusions: ArtistExclusions,
         alreadyPickedNames: Set<String>
     ): List<Artist> {
         return serverFolders
@@ -656,7 +657,7 @@ class DiscoverRecommendationOrchestrator(
             .filter { it.imageUrl != null }
             .filter { it.name.lowercase() !in libraryNames }
             .filter { it.name.lowercase() !in alreadyPickedNames }
-            .filter { !isExcluded(it, excludedArtistUris) }
+            .filterNot(exclusions::excludes)
             .distinctBy { it.uri.ifBlank { it.name.lowercase() } }
             .toList()
     }
@@ -664,6 +665,7 @@ class DiscoverRecommendationOrchestrator(
     private fun buildProviderAlbumsFallback(
         serverFolders: List<RecommendationFolder>,
         libraryArtists: List<Artist>,
+        exclusions: ArtistExclusions,
         recentAlbumKeys: Set<String>,
         alreadyPickedAlbumKeys: Set<String>
     ): List<Album> {
@@ -678,6 +680,7 @@ class DiscoverRecommendationOrchestrator(
             .flatMap { it.items.albums.asSequence() }
             .filter { it.imageUrl != null }
             .filter { it.albumType != "single" && it.albumType != "compilation" }
+            .filter { album -> album.artists.none(exclusions::excludes) }
             .filter { album ->
                 val key = MediaIdentity.canonicalAlbumKey(uri = album.uri) ?: album.uri
                 key !in recentAlbumKeys && key !in alreadyPickedAlbumKeys
@@ -689,12 +692,6 @@ class DiscoverRecommendationOrchestrator(
             }
             .distinctBy { MediaIdentity.canonicalAlbumKey(uri = it.uri) ?: it.uri.ifBlank { it.name.lowercase() } }
             .toList()
-    }
-
-    private fun isExcluded(artist: Artist, excludedArtistUris: Set<String>): Boolean {
-        if (artist.uri in excludedArtistUris) return true
-        val canonical = MediaIdentity.canonicalArtistKey(itemId = artist.itemId, uri = artist.uri)
-        return canonical != null && canonical in excludedArtistUris
     }
 
     private class DiscoveryCandidate(
