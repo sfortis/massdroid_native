@@ -454,12 +454,11 @@ class AndroidAutoController(
         // Warn Sendspin of the discontinuity whenever it is the active output
         // (directly selected OR BT-routed), not only when it is the selected
         // player — otherwise a routed queue jump leaves the gate un-warned.
-        if (isSendspinActive() &&
+        val playsOnSendspin = isSendspinActive() &&
             (routeToSendspin() || playerRepository.selectedPlayer.value?.playerId == sendspinPlayerId())
-        ) {
-            sendspinManager.expectDiscontinuity(reason)
-        }
         scope.launch(Dispatchers.IO) {
+            // Off the main thread: it can wait for a stream start or teardown to finish.
+            if (playsOnSendspin) sendspinManager.expectDiscontinuity(reason)
             try {
                 musicRepository.playQueueIndex(queueState.queueId, index)
             } catch (e: Exception) {
