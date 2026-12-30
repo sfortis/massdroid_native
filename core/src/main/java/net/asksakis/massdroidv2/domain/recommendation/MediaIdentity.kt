@@ -270,7 +270,10 @@ object MediaIdentity {
     // The addresses Music Assistant takes as an item id (BUILTIN_URL_SCHEMES in its helpers/uri.py).
     private const val ADDRESS_SCHEME = "(?:https?|rtsp|rtmp)://"
     private val WEB_ADDRESS = Regex("^$ADDRESS_SCHEME", RegexOption.IGNORE_CASE)
-    private val ADDRESS_IN_TEXT = Regex("($ADDRESS_SCHEME)[^\\s\"<>]+", RegexOption.IGNORE_CASE)
+    // The app's own server is logged as ws or wss. The blanks are named one by one: on Android \s
+    // also takes U+00A0, which a letter like "à" becomes in a log read byte by byte, and the match
+    // would end inside a login.
+    internal val ADDRESS_IN_TEXT = Regex("((?:https?|wss?|rtsp|rtmp)://)[^ \\t\\r\\n\"<>]+", RegexOption.IGNORE_CASE)
     private val WEB_ADDRESS_ITEM = Regex("^[^:/]+://[^/]+/$ADDRESS_SCHEME", RegexOption.IGNORE_CASE)
 
     /**

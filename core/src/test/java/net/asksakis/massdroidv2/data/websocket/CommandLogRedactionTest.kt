@@ -9,6 +9,7 @@ import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import net.asksakis.massdroidv2.util.PersistentLogcatWriter
 import org.junit.Test
+import java.util.regex.Pattern
 
 /**
  * What the per-command outbound trace is allowed to write down.
@@ -113,10 +114,12 @@ class CommandLogRedactionTest {
     fun `an apostrophe does not end the address, and an address inside another one loses its login too`() {
         val login = MediaIdentity.withoutAddressLogins("Playing https://me:it's-secret@host.example/live now")
         val query = MediaIdentity.withoutAddressLogins("Playing https://host.example/live?token=ab'cd now")
+        val server = MediaIdentity.withoutAddressLogins("connecting to wss://me:s3cret@ma.example/sendspin")
         val relay = MediaIdentity.withoutAddressLogins("https://relay.example/https://me:s3cret@host.example/live")
 
         assertThat(login).isEqualTo("Playing https://host.example/live now")
         assertThat(query).matches("Playing https://host\\.example/live#[0-9a-f]+ now")
+        assertThat(server).isEqualTo("connecting to wss://ma.example/sendspin")
         assertThat(relay).isEqualTo("https://relay.example/https://host.example/live")
     }
 
@@ -129,5 +132,22 @@ class CommandLogRedactionTest {
 
         assertThat(shared.toString("UTF-8"))
             .isEqualTo("12:00 Playing builtin://radio/https://host.example/live\n12:01 Μουσική library://track/5\n")
+    }
+
+    /**
+     * "à" holds the byte 0xA0, a no-break space when the log is read byte by byte. Android counts
+     * that as a blank and the desktop does not, unless the pattern asks for Unicode classes.
+     */
+    @Test
+    fun `an address in a log goes on after a letter that holds a no-break space`() {
+        val asOnAndroid = MediaIdentity.ADDRESS_IN_TEXT.toPattern().run {
+            Pattern.compile(pattern(), flags() or Pattern.UNICODE_CHARACTER_CLASS)
+        }
+        val line = "Playing https://à:s3cret@host.example/live".toByteArray().toString(Charsets.ISO_8859_1)
+
+        val match = asOnAndroid.matcher(line)
+
+        assertThat(match.find()).isTrue()
+        assertThat(match.group()).contains("s3cret@host.example/live")
     }
 }

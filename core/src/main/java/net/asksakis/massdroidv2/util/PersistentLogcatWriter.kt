@@ -32,6 +32,7 @@ import java.util.zip.ZipOutputStream
  * [MAX_FILE_COUNT]) is a disk backstop so a high-volume day cannot run away.
  * Pull them manually with:
  *   adb pull /sdcard/Android/data/<package>/files/logs/ ./logs/
+ * A pulled file is the raw log: only [buildShareIntent] takes the stream logins out.
  *
  * Lifecycle: MassDroidApp follows the user's "Keep a log" setting through
  * [setEnabled], which is off by default in release builds because the log
