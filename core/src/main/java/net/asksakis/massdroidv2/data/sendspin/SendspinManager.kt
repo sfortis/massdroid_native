@@ -1049,8 +1049,10 @@ class SendspinManager(
         // configure the incoming engine here from the cached format as a
         // CONTINUATION. Otherwise it stays unconfigured: no output, no playback
         // thread, stuck "measuring" while frames pile up unconsumed.
-        val active = lastStreamInfo
-        if (hasActiveProtocolStream && active != null) {
+        val active = lastStreamInfo?.takeIf { hasActiveProtocolStream }
+        // The outgoing engine no longer reports, and its pending teardown was cancelled above.
+        _audioResourcesActive.value = active != null
+        if (active != null) {
             Log.d(TAG, "Engine swap: re-configuring ${target::class.simpleName} for the in-progress stream")
             target.configure(
                 active.codec, active.sampleRate, active.channels, active.bitDepth,

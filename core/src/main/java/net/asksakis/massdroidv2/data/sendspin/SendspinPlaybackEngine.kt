@@ -540,6 +540,9 @@ abstract class SendspinPlaybackEngine(context: Context) {
         // Armed silent until the new stream's audio starts (lifted in writeChunk).
         beginStartupMute()
         transitionSyncState(SyncState.IDLE)
+        // A new engine is already IDLE, so the transition arms nothing. An output that opens
+        // for a paused stream has to stop as well.
+        scheduleIdleStop()
         ensurePlaybackThread()
     }
 
@@ -883,8 +886,13 @@ abstract class SendspinPlaybackEngine(context: Context) {
      * real-time Oboe callback and let the producer thread exit, so a connected
      * but-not-playing app holds no audio HAL / burns no CPU. The stream stays
      * open and the ring is preserved; [ensureOutputRunning] restarts it.
+     *
+     * A released engine has nothing to stop and must not report: its release goes to IDLE
+     * and arms this, and after a group join or leave the report took the wake and Wi-Fi
+     * locks from the engine that had replaced it.
      */
     private fun stopOutputForIdle() {
+        if (!configured) return
         if (syncState != SyncState.IDLE || playbackStarted || outputPausedForIdle) return
         Log.d(TAG, "Idle ${IDLE_OUTPUT_STOP_GRACE_MS}ms: stopping native output + producer (power save)")
         outputPausedForIdle = true
