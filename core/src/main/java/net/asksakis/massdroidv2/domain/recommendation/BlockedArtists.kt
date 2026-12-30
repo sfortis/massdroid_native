@@ -46,3 +46,12 @@ class BlockedArtists(uris: Collection<String>, names: Collection<String>) {
         private const val ARTIST_NAME_SEPARATOR = ", "
     }
 }
+
+/**
+ * Whether an artist credited on [track] is left out of mixes: one of [excludedArtistUris], or
+ * one of [blocked] under any uri or spelling.
+ */
+internal fun isArtistExcluded(track: Track, excludedArtistUris: Set<String>, blocked: BlockedArtists): Boolean =
+    (track.artistUris + listOfNotNull(track.artistUri))
+        .any { MediaIdentity.canonicalArtistKey(uri = it) in excludedArtistUris } ||
+        blocked.blocksAnyArtistOf(track)

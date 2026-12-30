@@ -15,16 +15,34 @@ class GenreEngineExclusionTest {
 
     private val artist = "library://artist/1"
 
-    private fun track(id: String, name: String, uri: String = "deezer://track/$id") = Track(
+    private fun track(
+        id: String,
+        name: String,
+        uri: String = "deezer://track/$id",
+        artists: String = "Zed, Alma",
+        firstArtist: String = "",
+        artistUris: List<String> = emptyList(),
+    ) = Track(
         itemId = id,
         provider = "deezer",
         name = name,
         uri = uri,
-        artistNames = "Zed, Alma",
-        artistUri = artist,
+        artistNames = artists,
+        primaryArtistName = firstArtist,
+        artistUri = artistUris.firstOrNull() ?: artist,
+        artistUris = artistUris,
     )
 
-    private fun build(excludedUris: Set<String>, excludedKeys: Set<String>): List<Track> = MixEngine().buildTracks(
+    private fun build(
+        excludedUris: Set<String> = emptySet(),
+        excludedKeys: Set<String> = emptySet(),
+        blocked: BlockedArtists = BlockedArtists.NONE,
+        tracks: List<Track> = listOf(
+            track("1", "Disliked"),
+            track("2", "Disliked", uri = "library://track/2"),
+            track("3", "Kept"),
+        ),
+    ): List<Track> = MixEngine().buildTracks(
         mode = MixMode.SmartMix(
             artistScores = emptyList(),
             genreScores = emptyList(),
@@ -34,15 +52,12 @@ class GenreEngineExclusionTest {
         ),
         artistOrder = listOf(artist),
         tracksByArtist = mapOf(
-            artist to listOf(
-                track("1", "Disliked"),
-                track("2", "Disliked", uri = "library://track/2"),
-                track("3", "Kept"),
-            )
+            artist to tracks
         ),
         excludedArtistUris = emptySet(),
         excludedTrackUris = excludedUris,
         excludedTrackKeys = excludedKeys,
+        blockedArtists = blocked,
         favoriteArtistUris = emptySet(),
         favoriteAlbumUris = emptySet(),
         artistBaseScore = { 1.0 },
@@ -66,5 +81,32 @@ class GenreEngineExclusionTest {
         val mix = build(excludedUris = setOf("deezer://track/1"), excludedKeys = emptySet())
 
         assertThat(mix.map { it.uri }).doesNotContain("deezer://track/1")
+    }
+
+    @Test
+    fun `a disliked track by an artist with a comma in the name is left out`() {
+        val mix = build(
+            excludedKeys = setOf(trackIdentityKey("Tyler, The Creator", "Disliked")),
+            tracks = listOf(
+                track("1", "Disliked", artists = "Tyler, The Creator", firstArtist = "Tyler, The Creator"),
+                track("3", "Kept", artists = "Tyler, The Creator", firstArtist = "Tyler, The Creator"),
+            )
+        )
+
+        assertThat(mix.map { it.name }).containsExactly("Kept")
+    }
+
+    @Test
+    fun `a blocked artist is left out under another provider's uri`() {
+        val mix = build(
+            blocked = BlockedArtists(uris = setOf("library://artist/9"), names = setOf("Étienne Daho")),
+            tracks = listOf(
+                track("1", "Blocked", artists = "Etienne Daho", artistUris = listOf("spotify--x://artist/abc")),
+                track("2", "Guest", artists = "Zed, Etienne Daho", artistUris = listOf(artist, "spotify--x://artist/abc")),
+                track("3", "Kept"),
+            )
+        )
+
+        assertThat(mix.map { it.name }).containsExactly("Kept")
     }
 }

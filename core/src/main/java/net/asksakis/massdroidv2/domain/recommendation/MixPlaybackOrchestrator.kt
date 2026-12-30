@@ -1389,6 +1389,7 @@ class MixPlaybackOrchestrator @Inject constructor(
                 excludedArtistUris = excludedArtistUris,
                 excludedTrackUris = mixExcludedTrackUris,
                 excludedTrackKeys = excludedTrackKeys,
+                blockedArtists = blockedArtists,
                 favoriteArtistUris = favoriteArtistUris,
                 favoriteAlbumUris = favoriteAlbumUris,
                 artistBaseScore = { uri ->
@@ -1547,6 +1548,7 @@ class MixPlaybackOrchestrator @Inject constructor(
             excludedArtistUris = excludedArtistUris,
             excludedTrackUris = excludedTrackUrisForMix,
             excludedTrackKeys = excludedTrackKeys,
+            blockedArtists = blockedArtists,
             favoriteArtistUris = genreFavorites.toSet(),
             favoriteAlbumUris = favoriteAlbumUris,
             artistBaseScore = { uri ->
@@ -1943,66 +1945,35 @@ class MixPlaybackOrchestrator @Inject constructor(
         return started == true
     }
 
-    @Suppress("TooGenericExceptionCaught", "LongMethod", "CyclomaticComplexMethod")
+    @Suppress("TooGenericExceptionCaught")
     private suspend fun sanitizeGenreRadioQueue(queueId: String, genre: String) {
         try {
             val items = musicRepository.getQueueItems(queueId)
             if (items.size < 2) return
 
             val artistGenreMap = resolveQueueArtistGenres(items)
-            val seenTrackUris = mutableSetOf<String>()
-            var previousArtistKeys = emptySet<String>()
-            val removeQueueItemIds = mutableListOf<String>()
-            var offGenreCount = 0
-            var excludedCount = 0
-
-            items.forEachIndexed { index, item ->
-                val track = item.track
-                val trackUri = track?.uri.orEmpty()
-                val artistKeys = buildSet {
-                    track?.artistUris?.forEach(::add)
-                    track?.artistUri?.let { uri ->
-                        MediaIdentity.canonicalArtistKey(uri = uri)?.let(::add)
-                    }
-                }
-
-                val duplicateTrack = trackUri.isNotBlank() && !seenTrackUris.add(trackUri)
-                val consecutiveSameArtist = index > 0 &&
-                    artistKeys.isNotEmpty() &&
-                    previousArtistKeys.isNotEmpty() &&
-                    artistKeys.any { it in previousArtistKeys }
-                val blockedArtist = artistKeys.any { it in excludedArtistUris }
+            val removals = genreRadioRemovals(
+                items = items,
+                isBlocked = { isArtistExcluded(it, excludedArtistUris, blockedArtists) },
                 // The server radio knows nothing of the listener's skips and dislikes.
-                val excludedTrack = track != null && isExcludedFromMixes(
-                    track.uri, trackFirstArtistName(track), track.name, excludedTrackUris, excludedTrackKeys
-                )
-
-                val artistName = track?.artistNames?.split(",")?.firstOrNull()?.trim()
-                val artistGenres = artistName?.let { artistGenreMap[it.lowercase()] }
-                val offGenre = !artistGenres.isNullOrEmpty() &&
-                    artistGenres.none { isGenreRelated(it, genre) }
-
-                if (duplicateTrack || consecutiveSameArtist || offGenre || blockedArtist || excludedTrack) {
-                    removeQueueItemIds += item.queueItemId
-                    if (excludedTrack) excludedCount++
-                    if (offGenre) {
-                        offGenreCount++
-                        Log.d(TAG, "sanitize off-genre: ${track?.artistNames} - ${track?.name} genres=$artistGenres")
-                    }
-                } else if (artistKeys.isNotEmpty()) {
-                    previousArtistKeys = artistKeys
+                isExcluded = {
+                    isExcludedFromMixes(
+                        it.uri, trackFirstArtistName(it), it.name, excludedTrackUris, excludedTrackKeys
+                    )
+                },
+                isOffGenre = { track ->
+                    val artistName = track.artistNames.split(",").firstOrNull()?.trim()
+                    val artistGenres = artistName?.let { artistGenreMap[it.lowercase()] }
+                    !artistGenres.isNullOrEmpty() && artistGenres.none { isGenreRelated(it, genre) }
                 }
-            }
+            )
+            if (removals.isEmpty()) return
 
-            if (removeQueueItemIds.isEmpty()) return
-
-            removeQueueItemIds.forEach { itemId ->
-                musicRepository.deleteQueueItem(queueId, itemId)
-            }
+            removals.forEach { removal -> musicRepository.deleteQueueItem(queueId, removal.item.queueItemId) }
             Log.d(
                 TAG,
-                "sanitizeGenreRadioQueue[$genre]: removed ${removeQueueItemIds.size} items " +
-                    "($offGenreCount off-genre, $excludedCount excluded)"
+                "sanitizeGenreRadioQueue[$genre]: removed ${removals.size} items, by reason " +
+                    removals.groupingBy { it.reason }.eachCount()
             )
         } catch (e: Exception) {
             Log.w(TAG, "sanitizeGenreRadioQueue failed: ${e.message}")

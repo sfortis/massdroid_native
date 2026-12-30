@@ -10,7 +10,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import net.asksakis.massdroidv2.data.util.moveAsideAsCorrupt
+import net.asksakis.massdroidv2.data.util.replaceTextAtomically
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -28,24 +31,39 @@ class ProximityConfigStore @Inject constructor(
     val config: StateFlow<ProximityConfig> = _config.asStateFlow()
     private val mutex = Mutex()
 
+    /** Publish what is on disk. A file that cannot be read leaves the published config as it is. */
     suspend fun load() = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
-                val text = file.readText()
-                _config.value = json.decodeFromString<ProximityConfig>(text).normalized()
+                _config.value = readFile()
             } catch (e: Exception) {
-                Log.d(TAG, "No config or corrupt: ${e.message}")
-                _config.value = ProximityConfig()
+                Log.w(TAG, "Could not read the config: ${e.message}")
             }
         }
     }
 
+    /**
+     * Apply a change to what is on disk.
+     *
+     * The starting point is read from the file inside the lock, not taken from [config], which
+     * may never have been loaded. Building on the empty default would drop every room.
+     *
+     * A file whose content cannot be parsed is moved aside and the change starts from the
+     * defaults. A file that cannot be read at all may be fine, so it aborts the change.
+     */
     suspend fun update(transform: (ProximityConfig) -> ProximityConfig) {
         mutex.withLock {
-            val updated = transform(_config.value).normalized()
             withContext(Dispatchers.IO) {
                 try {
-                    file.writeText(json.encodeToString(ProximityConfig.serializer(), updated))
+                    val current = try {
+                        readFile()
+                    } catch (e: SerializationException) {
+                        val aside = file.moveAsideAsCorrupt()
+                        Log.e(TAG, "Unreadable config moved to ${aside.name}, starting from defaults", e)
+                        ProximityConfig()
+                    }
+                    val updated = transform(current).normalized()
+                    file.replaceTextAtomically(json.encodeToString(ProximityConfig.serializer(), updated))
                     _config.value = updated
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to save config: ${e.message}")
@@ -53,4 +71,12 @@ class ProximityConfigStore @Inject constructor(
             }
         }
     }
+
+    /** The config as it stands on disk. An absent file is the default one; a broken file throws. */
+    private fun readFile(): ProximityConfig =
+        if (file.exists()) {
+            json.decodeFromString<ProximityConfig>(file.readText()).normalized()
+        } else {
+            ProximityConfig()
+        }
 }

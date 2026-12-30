@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import net.asksakis.massdroidv2.data.util.replaceTextAtomically
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -99,7 +100,9 @@ class NfcTagStore @Inject constructor(
             withContext(Dispatchers.IO) {
                 try {
                     val updated = transform(readFile()).sortedByDescending { it.writtenAtMs }
-                    file.writeText(json.encodeToString(NfcTagRegistry.serializer(), NfcTagRegistry(updated)))
+                    file.replaceTextAtomically(
+                        json.encodeToString(NfcTagRegistry.serializer(), NfcTagRegistry(updated))
+                    )
                     _tags.value = updated
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to save tag record: ${e.message}")

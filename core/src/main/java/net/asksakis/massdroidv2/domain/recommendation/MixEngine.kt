@@ -139,6 +139,9 @@ class MixEngine @Inject constructor() {
         // Rejected recordings by identity (see trackIdentityKey), for the copy of a disliked
         // track that lives under another uri; the uri set alone let it back in.
         excludedTrackKeys: Set<String> = emptySet(),
+        // The blocked artists by uri and name, for a blocked artist reached under another
+        // provider's uri; [excludedArtistUris] knows only the uris of the block.
+        blockedArtists: BlockedArtists = BlockedArtists.NONE,
         favoriteArtistUris: Set<String>,
         favoriteAlbumUris: Set<String>,
         artistBaseScore: (String) -> Double,
@@ -179,6 +182,7 @@ class MixEngine @Inject constructor() {
         for (artistUri in artistOrder) {
             val tracks = tracksByArtist[artistUri].orEmpty()
             if (tracks.isEmpty()) continue
+            if ((MediaIdentity.artistKeyFromUri(artistUri) ?: artistUri) in excludedArtistUris) continue
 
             val ranked = tracks
                 .asSequence()
@@ -186,18 +190,10 @@ class MixEngine @Inject constructor() {
                 .filterNot { it.uri in excludedTrackUris }
                 .filterNot { track ->
                     excludedTrackKeys.isNotEmpty() &&
-                        trackIdentityKey(track.artistNames.substringBefore(","), track.name)
+                        trackIdentityKey(trackFirstArtistName(track), track.name)
                             .takeIf { it.isNotBlank() } in excludedTrackKeys
                 }
-                .filterNot { track ->
-                    val trackArtistKeys = buildSet {
-                        addAll(track.artistUris)
-                        MediaIdentity.canonicalArtistKey(track.artistItemId, track.artistUri)
-                            ?.let(::add)
-                        add(MediaIdentity.artistKeyFromUri(artistUri) ?: artistUri)
-                    }
-                    trackArtistKeys.any { it in excludedArtistUris }
-                }
+                .filterNot { track -> isArtistExcluded(track, excludedArtistUris, blockedArtists) }
                 .mapNotNull { track ->
                     // Non-negative, tag-count-fair affinity: a loved-but-binged
                     // genre has a negative log-domain BLL score, which must NOT
@@ -836,7 +832,7 @@ class MixEngine @Inject constructor() {
 
     /** Normalized first-artist name, the cross-provider artist bucket key. */
     private fun artistNameKey(track: Track): String =
-        flattenTrackText(track.artistNames.substringBefore(","))
+        flattenTrackText(trackFirstArtistName(track))
 
     companion object {
         private const val SM_FAV_ARTIST_BONUS = 0.8

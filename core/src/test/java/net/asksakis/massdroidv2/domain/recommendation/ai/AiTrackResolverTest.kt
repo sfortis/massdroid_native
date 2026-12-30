@@ -380,7 +380,7 @@ class AiTrackResolverTest {
 
         assertEquals(found, resolveWithAlt("Kormi Ki Alati"))
 
-        assertEquals("κορμί κι αλάτι", stored.captured.titleKey)
+        assertEquals("κορμι κι αλατι", stored.captured.titleKey)
         assertEquals(found.uri, stored.captured.uri)
     }
 

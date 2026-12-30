@@ -32,6 +32,21 @@ class TrackIdentityKeyTest {
     }
 
     @Test
+    fun `accents do not create a second identity`() {
+        assertThat(trackIdentityKey("Sigur Rós", "Hoppípolla")).isEqualTo(trackIdentityKey("Sigur Ros", "Hoppipolla"))
+        assertThat(trackIdentityKey("Beyoncé", "Déjà Vu")).isEqualTo(trackIdentityKey("Beyonce", "Deja Vu"))
+        assertThat(trackIdentityKey("Μάνος Χατζιδάκις", "Το πέλαγο είναι βαθύ"))
+            .isEqualTo(trackIdentityKey("ΜΑΝΟΣ ΧΑΤΖΙΔΑΚΙΣ", "ΤΟ ΠΕΛΑΓΟ ΕΙΝΑΙ ΒΑΘΥ"))
+    }
+
+    @Test
+    fun `letters outside the Latin alphabet are kept`() {
+        assertThat(flattenTrackText("Χάρτινο το φεγγαράκι")).isEqualTo("χαρτινο το φεγγαρακι")
+        assertThat(flattenTrackText("Группа крови")).isEqualTo("группа крови")
+        assertThat(trackIdentityKey("Кино", "Группа крови")).isNotEqualTo(trackIdentityKey("Кино", "Звезда"))
+    }
+
+    @Test
     fun `a remaster reads as a different recording`() {
         // Deliberate: the suffix is part of the title we were given, and treating
         // every parenthetical as noise would collapse genuinely different versions

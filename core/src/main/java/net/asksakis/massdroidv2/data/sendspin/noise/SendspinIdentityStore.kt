@@ -8,9 +8,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import net.asksakis.massdroidv2.data.util.moveAsideAsCorrupt
+import net.asksakis.massdroidv2.data.util.replaceTextAtomically
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
 import java.security.SecureRandom
 
 /**
@@ -87,9 +87,7 @@ class SendspinIdentityStore(
             decoded.getOrNull()?.let { return it }
             // Malformed content. Keep the bad file for inspection, but only the latest one: it may
             // still hold a private key and PSKs, and older copies serve no purpose.
-            val aside = File(file.parentFile, "${file.name}.corrupt")
-            aside.delete()
-            if (!file.renameTo(aside)) throw IOException("cannot move the unreadable ${file.name} aside")
+            val aside = file.moveAsideAsCorrupt()
             Log.e(
                 TAG,
                 "Unreadable Sendspin identity, moved to ${aside.name}; creating a new one. " +
@@ -111,13 +109,7 @@ class SendspinIdentityStore(
                 state.longTermPsks.forEach { (serverId, psk) -> put(serverId, SendspinNoise.b64urlEncode(psk)) }
             }
         }.toString()
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        FileOutputStream(tmp).use { out ->
-            out.write(text.toByteArray(Charsets.UTF_8))
-            out.fd.sync()
-        }
-        if (!tmp.renameTo(file)) throw IOException("cannot replace ${file.name}")
+        file.replaceTextAtomically(text)
     }
 
     private fun decode(text: String): State {

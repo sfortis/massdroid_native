@@ -40,6 +40,7 @@ fun normalizeGenre(genre: String): String = genre.trim().lowercase()
 
 private val COMBINING_MARKS = Regex("\\p{M}+")
 private val NON_KEY_CHARS = Regex("[^a-z0-9]")
+private val NON_TEXT_CHARS = Regex("[^\\p{L}\\p{N}]+")
 private const val ASCII_LIMIT = 128
 
 /**
@@ -68,15 +69,20 @@ private const val ASCII_LIMIT = 128
  * its own instead of colliding with every other one on an empty key.
  */
 fun genreKey(name: String): String {
-    val lowered = name.trim().lowercase()
-    // Plain ASCII has nothing to decompose, and genre names almost always are.
-    // This runs per track in the mix builders, so the Normalizer is skipped there.
-    val unaccented = if (lowered.all { it.code < ASCII_LIMIT }) {
-        lowered
-    } else {
-        Normalizer.normalize(lowered, Normalizer.Form.NFD).replace(COMBINING_MARKS, "").lowercase()
-    }
+    val unaccented = lowercaseWithoutAccents(name.trim())
     return unaccented.replace(NON_KEY_CHARS, "").ifEmpty { normalizeGenre(name) }
+}
+
+/**
+ * [value] in lowercase with its accents removed: "Björk" becomes "bjork".
+ *
+ * Plain ASCII has nothing to decompose, and most names are ASCII. This runs per track in the
+ * mix builders, so the Normalizer is skipped there.
+ */
+private fun lowercaseWithoutAccents(value: String): String {
+    val lowered = value.lowercase()
+    if (lowered.all { it.code < ASCII_LIMIT }) return lowered
+    return Normalizer.normalize(lowered, Normalizer.Form.NFD).replace(COMBINING_MARKS, "")
 }
 
 /** The names of [genres] with one entry per [genreKey], keeping the first spelling seen. */
@@ -121,7 +127,7 @@ fun canonicalGenreSpellings(usesBySpelling: Map<String, Int>): Map<String, Strin
         }
 /**
  * Identity of a recording by what it IS rather than by which uri serves it:
- * lead artist and title, lowercased with punctuation and spacing flattened.
+ * lead artist and title, lowercased with accents, punctuation and spacing flattened.
  *
  * Needed because the same recording legitimately exists under several uris. On a
  * real library, 5 of the 22 tracks the listener had explicitly disliked were also
@@ -140,16 +146,13 @@ fun trackIdentityKey(artist: String?, title: String?): String {
 }
 
 /**
- * Lowercases and flattens punctuation and spacing, so "Sigur Rós" and "sigur ros"
- * or "Hoppipolla (Remastered)" and "hoppipolla remastered" compare equal. The
- * shared primitive behind [trackIdentityKey] and the artist bucket key.
+ * Lowercases, removes accents and flattens punctuation and spacing, so "Sigur Rós" and
+ * "sigur ros" or "Hoppipolla (Remastered)" and "hoppipolla remastered" compare equal.
+ * Letters of every alphabet are kept. The shared primitive behind [trackIdentityKey] and
+ * the artist bucket key.
  */
 fun flattenTrackText(value: String): String =
-    value
-        .lowercase()
-        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
-        .replace(Regex("\\s+"), " ")
-        .trim()
+    lowercaseWithoutAccents(value).replace(NON_TEXT_CHARS, " ").trim()
 
 
 /**
