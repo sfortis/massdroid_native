@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +48,8 @@ object SearchFieldDefaults {
  * clipped the placeholder from the inside. Everything the four call sites had in common,
  * the pill shape, the container colour, the leading magnifier and the clear button, lives
  * here now instead of being spelled out at each one.
+ *
+ * With [onVoice] an empty field shows a microphone where the clear button goes once there is text.
  */
 @Composable
 fun MdSearchField(
@@ -55,7 +58,8 @@ fun MdSearchField(
     placeholder: String,
     modifier: Modifier = Modifier,
     onSearch: () -> Unit = {},
-    onClear: () -> Unit = { onValueChange("") }
+    onClear: () -> Unit = { onValueChange("") },
+    onVoice: (() -> Unit)? = null
 ) {
     BasicTextField(
         value = value,
@@ -103,6 +107,15 @@ fun MdSearchField(
                                 Icons.Default.Clear,
                                 contentDescription = "Clear",
                                 modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else if (onVoice != null) {
+                        MdIconButton(onClick = onVoice, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                Icons.Default.Mic,
+                                contentDescription = "Search by voice",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

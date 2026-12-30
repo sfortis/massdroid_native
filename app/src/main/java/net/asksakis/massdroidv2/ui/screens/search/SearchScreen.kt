@@ -4,6 +4,7 @@ import net.asksakis.massdroidv2.ui.components.MdSearchField
 import net.asksakis.massdroidv2.ui.components.MdIconButton
 import net.asksakis.massdroidv2.ui.components.MdTextButton
 import net.asksakis.massdroidv2.ui.components.hapticClickable
+import net.asksakis.massdroidv2.ui.components.rememberVoiceInput
 
 import androidx.compose.foundation.layout.*
 import net.asksakis.massdroidv2.ui.components.LocalMiniPlayerPadding
@@ -79,6 +80,11 @@ fun SearchScreen(
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val focusRequester = remember { FocusRequester() }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    // Spoken words are a finished query, so they are searched at once and the keyboard makes room.
+    val startVoice = rememberVoiceInput(prompt = "Say an artist, album, track or playlist") { heard ->
+        viewModel.searchAgain(heard)
+        focusManager.clearFocus()
+    }
     var selectedProviders by remember { mutableStateOf(emptySet<String>()) }
     val gridMode by viewModel.gridMode.collectAsStateWithLifecycle()
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
@@ -202,6 +208,7 @@ fun SearchScreen(
                         viewModel.updateQuery("")
                         focusRequester.requestFocus()
                     },
+                    onVoice = startVoice,
                     modifier = Modifier
                         .then(if (hasChips) Modifier.widthIn(min = 200.dp, max = 320.dp) else Modifier.weight(1f))
                         .focusRequester(focusRequester)
@@ -287,6 +294,7 @@ fun SearchScreen(
                     viewModel.updateQuery("")
                     focusRequester.requestFocus()
                 },
+                onVoice = startVoice,
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focusRequester)
