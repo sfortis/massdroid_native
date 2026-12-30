@@ -1147,7 +1147,7 @@ class MusicRepositoryImpl @Inject constructor(
             Log.d(TAG, "Refreshed item via ${MaCommands.Music.REFRESH_ITEM}: $uri")
             true
         } catch (e: Exception) {
-            Log.w(TAG, "${MaCommands.Music.REFRESH_ITEM} failed for '$uri': ${e.message}")
+            Log.w(TAG, "${MaCommands.Music.REFRESH_ITEM} failed: ${e.message}")
             false
         }
     }

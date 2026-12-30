@@ -10,7 +10,6 @@ import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 
 /** The name stored for an artist the server credits without one. */
-private const val UNNAMED_ARTIST = "Artist"
 
 /** The database keys of a track, its album and its credited artists (key to name, first one first). */
 internal data class TrackRowKeys(
@@ -21,7 +20,8 @@ internal data class TrackRowKeys(
 
 /**
  * The keys [track] is stored under, or null when it has none. [artists] are its credited artists
- * as uri and name; without a usable one, the first artist of the track itself is taken.
+ * as uri and name; without a usable one, the first artist of the track itself is taken. An artist
+ * without a name keeps an empty one: any made-up name would be looked up on MusicBrainz.
  */
 internal fun trackRowKeys(track: Track, artists: List<Pair<String, String>>): TrackRowKeys? {
     val trackKey = MediaIdentity.canonicalTrackKey(track.itemId, track.uri) ?: return null
@@ -35,7 +35,7 @@ internal fun trackRowKeys(track: Track, artists: List<Pair<String, String>>): Tr
     return TrackRowKeys(
         track = trackKey,
         album = MediaIdentity.canonicalAlbumKey(track.albumItemId, track.albumUri),
-        artists = credited.map { (key, name) -> key to name.ifBlank { UNNAMED_ARTIST } }
+        artists = credited.map { (key, name) -> key to name.trim() }
     )
 }
 

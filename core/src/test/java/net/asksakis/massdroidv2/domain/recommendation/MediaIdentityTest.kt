@@ -35,6 +35,14 @@ class MediaIdentityTest {
     }
 
     @Test
+    fun `every kind of stream address and a bare one lose their login`() {
+        assertThat(MediaIdentity.canonicalMediaKey(uri = "builtin://radio/rtsp://me:pass@host:554/live"))
+            .isEqualTo("builtin://radio/rtsp://host:554/live")
+        assertThat(MediaIdentity.canonicalMediaKey(itemId = "https://me:pass@host/live")).isEqualTo("https://host/live")
+        assertThat(MediaIdentity.canonicalMediaKey(itemId = "Pop/01 What?.flac")).isEqualTo("Pop/01 What?.flac")
+    }
+
+    @Test
     fun `the key of a stream address holds no login and no query`() {
         val seven = MediaIdentity.canonicalMediaKey(uri = "builtin://radio/https://me:pass@host/live/a@b?token=7")!!
         val eight = MediaIdentity.canonicalMediaKey(uri = "builtin://radio/https://me:pass@host/live/a@b?token=8")!!

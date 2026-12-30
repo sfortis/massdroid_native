@@ -49,6 +49,5 @@ class TrackLiker @Inject constructor(
 /** The track's first artist as its canonical uri and name, or nothing when the uri is unknown. */
 internal fun Track.primaryArtist(): List<Pair<String, String>> {
     val uri = MediaIdentity.canonicalArtistKey(itemId = artistItemId, uri = artistUri) ?: return emptyList()
-    val name = trackFirstArtistName(this).ifBlank { "Artist" }
-    return listOf(uri to name)
+    return listOf(uri to trackFirstArtistName(this))
 }

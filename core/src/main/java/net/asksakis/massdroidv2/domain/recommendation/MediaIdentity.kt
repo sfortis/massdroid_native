@@ -264,10 +264,13 @@ object MediaIdentity {
         if (raw.isNotEmpty()) return withoutAddressSecrets(raw)
 
         val direct = itemId?.trim().orEmpty()
-        return direct.ifEmpty { null }
+        return addressWithoutSecrets(direct, scheme = WEB_ADDRESS.find(direct)?.value).ifEmpty { null }
     }
 
-    private val WEB_ADDRESS_ITEM = Regex("^[^:/]+://[^/]+/https?://", RegexOption.IGNORE_CASE)
+    // The addresses Music Assistant takes as an item id (BUILTIN_URL_SCHEMES in its helpers/uri.py).
+    private const val ADDRESS_SCHEME = "(?:https?|rtsp|rtmp)://"
+    private val WEB_ADDRESS = Regex("^$ADDRESS_SCHEME", RegexOption.IGNORE_CASE)
+    private val WEB_ADDRESS_ITEM = Regex("^[^:/]+://[^/]+/$ADDRESS_SCHEME", RegexOption.IGNORE_CASE)
 
     /**
      * The key of a radio station or a stream added by its address, `builtin://radio/https://...`.
@@ -275,14 +278,18 @@ object MediaIdentity {
      * that Android backs up. The login is left out, and the query is replaced by a hash, which
      * still tells two stations of one host apart. Any other uri, and a key made here, is unchanged.
      */
-    private fun withoutAddressSecrets(uri: String): String {
-        val prefix = WEB_ADDRESS_ITEM.find(uri)?.value ?: return uri
-        val address = uri.substring(prefix.length)
+    private fun withoutAddressSecrets(uri: String): String =
+        addressWithoutSecrets(uri, scheme = WEB_ADDRESS_ITEM.find(uri)?.value)
+
+    /** [text] unchanged without a [scheme], which is all of it up to the host of the address. */
+    private fun addressWithoutSecrets(text: String, scheme: String?): String {
+        if (scheme == null) return text
+        val address = text.substring(scheme.length)
         val location = address.substringBefore('?')
         val query = address.substringAfter('?', "")
         val host = location.substringBefore('/').substringAfterLast('@')
         val path = location.substring(location.substringBefore('/').length)
         val queryMark = if (query.isEmpty()) "" else "#" + Integer.toHexString(query.hashCode())
-        return prefix + host + path + queryMark
+        return scheme + host + path + queryMark
     }
 }

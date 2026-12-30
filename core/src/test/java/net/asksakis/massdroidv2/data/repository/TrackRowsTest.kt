@@ -32,7 +32,7 @@ class TrackRowsTest {
         dao.insertTrackRows(track, trackRowKeys(track, credits)!!)
 
         coVerify(exactly = 1) { dao.insertArtist(ArtistEntity(uri = "library://artist/1", name = "Tyler, The Creator")) }
-        coVerify(exactly = 1) { dao.insertArtist(ArtistEntity(uri = "library://artist/2", name = "Artist")) }
+        coVerify(exactly = 1) { dao.insertArtist(ArtistEntity(uri = "library://artist/2", name = "")) }
         coVerify(exactly = 1) { dao.insertTrackArtist(TrackArtistEntity("library://track/7", "library://artist/1")) }
         coVerify(exactly = 1) { dao.insertTrackArtist(TrackArtistEntity("library://track/7", "library://artist/2")) }
         coVerify(exactly = 0) { dao.insertAlbum(any()) }
@@ -43,6 +43,17 @@ class TrackRowsTest {
         assertThat(trackRowKeys(track, emptyList())?.artists)
             .containsExactly("library://artist/1" to "Tyler, The Creator")
         assertThat(trackRowKeys(track.copy(artistUri = null), emptyList())?.artists).isEmpty()
+    }
+
+    @Test
+    fun `an artist without a name is stored without one`() {
+        // The genre enricher skips empty names. A label such as "Artist" would be looked up on
+        // MusicBrainz, and the band found would give its genres to every nameless artist.
+        val nameless = track.copy(artistNames = " ", primaryArtistName = "")
+
+        assertThat(trackRowKeys(nameless, emptyList())?.artists).containsExactly("library://artist/1" to "")
+        assertThat(trackRowKeys(track, listOf("library://artist/2" to " "))?.artists)
+            .containsExactly("library://artist/2" to "")
     }
 
     @Test
