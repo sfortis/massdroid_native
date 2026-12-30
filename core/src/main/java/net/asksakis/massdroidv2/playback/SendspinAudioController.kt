@@ -638,21 +638,19 @@ class SendspinAudioController(
         if (now - lastGroupJoinRelockAtMs < GROUP_JOIN_RELOCK_COOLDOWN_MS) return
         lastGroupJoinRelockAtMs = now
 
-        val immediatePosition = relockSeekPosition(player)
         groupJoinRelockJob?.cancel()
         groupJoinRelockJob = scope.launch {
             // At a track change MA's queue position can sit past the end of the old track,
-            // and a seek there stalled MA. Wait for a position inside the track instead,
+            // and a seek there stalled MA. Ask again until the position is inside the track,
             // which usually comes with the queue's move to the next one.
-            val positionSec = immediatePosition ?: run {
-                Log.d(TAG, "Group $reason relock: no position inside the track yet, waiting")
-                withTimeoutOrNull(GroupJoinRelockPolicy.VALID_POSITION_WAIT_MS) {
-                    combine(playerRepository.players, playerRepository.elapsedTime) { players, _ ->
-                        players.firstOrNull { it.playerId == player.playerId }
-                    }
-                        .mapNotNull { latest -> latest?.let(::relockSeekPosition) }
-                        .first()
+            val positionSec = withTimeoutOrNull(GroupJoinRelockPolicy.VALID_POSITION_WAIT_MS) {
+                var position = relockSeekPosition(player.playerId)
+                while (position == null) {
+                    Log.d(TAG, "Group $reason relock: no position inside the track yet, waiting")
+                    delay(GroupJoinRelockPolicy.VALID_POSITION_RETRY_MS)
+                    position = relockSeekPosition(player.playerId)
                 }
+                position
             }
             if (positionSec == null) {
                 Log.w(TAG, "Group $reason relock skipped: no position inside the track within ${GroupJoinRelockPolicy.VALID_POSITION_WAIT_MS}ms")
@@ -668,23 +666,15 @@ class SendspinAudioController(
         }
     }
 
-    /** The relock position from the freshest source, or null when it falls outside the track. */
-    private fun relockSeekPosition(player: net.asksakis.massdroidv2.domain.model.Player): Double? {
-        val media = player.currentMedia
-        // The queue ticker moves with time. The other two are snapshots from the last
-        // position event, so a join some time after it sent the group back by that long
-        // (2026-10-22: a seek to 514 s on a join at 531 s).
-        val tickerSec = playerRepository.elapsedTime.value
-            .takeIf { playerRepository.selectedPlayer.value?.playerId == player.playerId && it > 0.0 }
-        val positionSec = when {
-            tickerSec != null -> tickerSec
-            currentPositionMs > 0L -> currentPositionMs / 1000.0
-            media != null -> media.elapsedTime
-            else -> playerRepository.elapsedTime.value
-        }
-        val durationSec = if (currentDurationMs > 0L) currentDurationMs / 1000.0 else media?.duration ?: 0.0
-        return GroupJoinRelockPolicy.seekPosition(positionSec, durationSec)
-    }
+    /**
+     * The relock position, or null when it is unknown or falls outside the track. It comes from
+     * the server, because what the phone holds is a snapshot from the last seek or track change
+     * unless its own player is the selected one: a relock from that snapshot sent the music back
+     * by the time played since (2026-12-30: a seek to 12 s when a speaker left at 92 s).
+     */
+    private suspend fun relockSeekPosition(playerId: String): Double? =
+        playerRepository.fetchQueuePosition(playerId)
+            ?.let { GroupJoinRelockPolicy.seekPosition(it.position, it.duration) }
 
     fun start() {
         currentRoute = resolveOutputRoute()

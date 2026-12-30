@@ -29,8 +29,10 @@ import net.asksakis.massdroidv2.domain.repository.PlaybackPosition
 import net.asksakis.massdroidv2.domain.repository.PlayerDiscontinuityCommand
 import net.asksakis.massdroidv2.domain.repository.PlayerSelectionLock
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
+import net.asksakis.massdroidv2.domain.repository.QueuePosition
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
+import net.asksakis.massdroidv2.util.tryOrElse
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -1011,6 +1013,23 @@ class PlayerRepositoryImpl @Inject constructor(
         refreshQueueForPlayerWithRetry(id)
     }
 
+    override suspend fun fetchQueuePosition(playerId: String): QueuePosition? = tryOrElse({ e ->
+        Log.w(TAG, "fetchQueuePosition($playerId) failed: ${e.message}")
+        null
+    }) {
+        val result = wsClient.sendCommand(
+            MaCommands.PlayerQueues.GET_ACTIVE_QUEUE,
+            ActiveQueueArgs(playerId = playerId)
+        )
+        result?.let { json.decodeFromJsonElement<ServerQueue>(it) }?.let { queue ->
+            queue.positionAt(
+                nowMs = System.currentTimeMillis(),
+                capturedAtMs = queue.elapsedTimeLastUpdated?.let(wsClient::serverWallSecondsToLocalMs),
+                playing = _players.value.find { it.playerId == playerId }?.state == PlaybackState.PLAYING
+            )
+        }
+    }
+
     private suspend fun refreshQueueForPlayer(playerId: String) {
         // The selection this fetch is for. Every caller fetches for the current selection, and an
         // answer that arrives after the user switched players belongs to the old one: written,
@@ -1706,6 +1725,18 @@ class PlayerRepositoryImpl @Inject constructor(
         }
         return false
     }
+}
+
+/**
+ * Where the queue is at [nowMs]: the position the server captured at [capturedAtMs], moved on by
+ * the time since then while the player plays.
+ */
+internal fun ServerQueue.positionAt(nowMs: Long, capturedAtMs: Long?, playing: Boolean): QueuePosition {
+    val sinceCaptureMs = if (playing && capturedAtMs != null) (nowMs - capturedAtMs).coerceAtLeast(0L) else 0L
+    return QueuePosition(
+        position = elapsedTime + sinceCaptureMs / 1000.0,
+        duration = currentItem?.duration ?: 0.0
+    )
 }
 
 fun ServerPlayer.toDomain(

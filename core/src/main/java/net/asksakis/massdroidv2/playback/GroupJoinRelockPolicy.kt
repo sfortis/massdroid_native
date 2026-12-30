@@ -19,6 +19,9 @@ internal object GroupJoinRelockPolicy {
     /** How long a join waits for MA to report a position inside the track. */
     const val VALID_POSITION_WAIT_MS = 15_000L
 
+    /** How often a join asks MA again while it waits for that position. */
+    const val VALID_POSITION_RETRY_MS = 1_000L
+
     /**
      * The position to seek to, or null when it cannot be trusted yet. A track with no
      * known length (a radio stream) keeps the position as it is, as before.

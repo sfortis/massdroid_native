@@ -28,6 +28,12 @@ data class PlaybackPosition(
     val position: Double
 )
 
+/** Where a queue plays now, with the length of its current track (0 when it has none), in seconds. */
+data class QueuePosition(
+    val position: Double,
+    val duration: Double
+)
+
 data class PlayerSelectionLock(
     val playerId: String,
     val reason: String
@@ -100,6 +106,14 @@ interface PlayerRepository {
      * event. No-op when no player is selected.
      */
     suspend fun refreshActiveQueue()
+
+    /**
+     * Asks the server where the queue of [playerId] plays now, whether or not that player is
+     * selected. [Player.currentMedia] cannot answer this: its elapsed time is written at a seek
+     * or a track change and stays the same while the track plays. Null when the server does
+     * not answer or the player has no queue.
+     */
+    suspend fun fetchQueuePosition(playerId: String): QueuePosition?
 
     /** Emits explicit discontinuities like next/previous/seek so buffered local playback can reset policy. */
     val discontinuityCommands: SharedFlow<PlayerDiscontinuityCommand>
