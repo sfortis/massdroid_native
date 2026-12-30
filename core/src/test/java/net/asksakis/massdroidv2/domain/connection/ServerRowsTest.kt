@@ -88,4 +88,11 @@ class ServerRowsTest {
     fun `nothing saved and nothing found leaves the list empty`() {
         assertThat(serverRows("", emptyList())).isEmpty()
     }
+
+    @Test
+    fun `a shown address holds no login`() {
+        assertThat(displayAddressOf("https://me:s3cret@ma.example.com:8095/music/")).isEqualTo("ma.example.com:8095/music")
+        assertThat(displayAddressOf("http://192.168.1.5:8095")).isEqualTo("192.168.1.5:8095")
+        assertThat(displayAddressOf("http://ma.local/@home")).isEqualTo("ma.local/@home")
+    }
 }
