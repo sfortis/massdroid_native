@@ -38,7 +38,7 @@ import net.asksakis.massdroidv2.ui.components.LocalMiniPlayerPadding
 import net.asksakis.massdroidv2.ui.components.MdIconButton
 import net.asksakis.massdroidv2.ui.components.MediaActionSheet
 import net.asksakis.massdroidv2.ui.components.fadingEdges
-import net.asksakis.massdroidv2.ui.util.formatPlaybackTime
+import net.asksakis.massdroidv2.ui.shared.formatPlaybackTime
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

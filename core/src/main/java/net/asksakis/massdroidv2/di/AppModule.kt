@@ -24,6 +24,7 @@ import net.asksakis.massdroidv2.data.sendspin.noise.NoisePairingCredentials
 import net.asksakis.massdroidv2.data.sendspin.noise.SendspinIdentityStore
 import net.asksakis.massdroidv2.data.sendspin.soleBluetoothSinkName
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
+import net.asksakis.massdroidv2.util.MILLIS_PER_DAY
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -335,7 +336,6 @@ object AppModule {
      */
     private const val V19_FEEDBACK_RETENTION_DAYS = 120L
 
-    private const val MILLIS_PER_DAY = 86_400_000L
 
     /**
      * Gives the track score a time, so it can fade, and turns "Not for me" into an

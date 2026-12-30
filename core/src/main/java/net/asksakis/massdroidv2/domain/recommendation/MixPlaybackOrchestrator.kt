@@ -51,6 +51,7 @@ import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
+import net.asksakis.massdroidv2.util.MILLIS_PER_DAY
 import java.time.LocalDateTime
 import java.time.LocalTime
 import javax.inject.Inject
@@ -91,6 +92,9 @@ fun smartMixTrackTargetFor(length: Double): Int {
     return (SMART_MIX_TARGET_MIN + safe * SMART_MIX_TARGET_SPAN).toInt()
 }
 private const val DISCOVERY_ADJACENT_THRESHOLD = 0.34
+// Weights of the recent plays and of the learned preference in the base score of an artist's track.
+private const val RECENT_ARTIST_WEIGHT = 0.75
+private const val SMART_ARTIST_WEIGHT = 0.5
 private const val FALLBACK_GENRE_BREADTH = 6
 private const val DISCOVERY_EXPANSION_THRESHOLD = 0.66
 private const val MIX_MAX_TRACKS_PER_ARTIST = 2
@@ -808,10 +812,10 @@ class MixPlaybackOrchestrator @Inject constructor(
         }) {
             val families = anchorFamilies(
                 rows = playHistoryRepository.getGenrePlayRows(
-                    now - ANCHOR_SHARE_WINDOW_DAYS * 86_400_000L
+                    now - ANCHOR_SHARE_WINDOW_DAYS * MILLIS_PER_DAY
                 ),
                 organicRows = playHistoryRepository.getOrganicGenrePlayRows(
-                    now - ANCHOR_ORGANIC_WINDOW_DAYS * 86_400_000L
+                    now - ANCHOR_ORGANIC_WINDOW_DAYS * MILLIS_PER_DAY
                 ),
                 minShare = ANCHOR_MIN_SHARE,
                 organicDoorPlays = ANCHOR_ORGANIC_DOOR_PLAYS
@@ -1319,7 +1323,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         }
 
         Log.d(TAG, "Smart mix: single-genre fallback exhausted, using multi-genre mix")
-        val smartMixMode = MixMode.SmartMix(
+        val smartMixMode = MixMode(
             artistScores = artistScores,
             genreScores = blendedGenreScores,
             genreArtists = mixGenreArtists,
@@ -1356,13 +1360,7 @@ class MixPlaybackOrchestrator @Inject constructor(
                 blockedArtists = artistExclusions.blocked,
                 favoriteArtistUris = favoriteArtistUris,
                 favoriteAlbumUris = favoriteAlbumUris,
-                artistBaseScore = { uri ->
-                    val key = MediaIdentity.artistKeyFromUri(uri) ?: uri
-                    (artistScoreMap[key] ?: bllForMix[key] ?: 0.0) +
-                        (recentArtistScoreMap[key] ?: 0.0) * 0.75 +
-                        (smartArtistScoreMap[key] ?: 0.0) * 0.5 +
-                        daypartTrackBias(daypartAffinity[key])
-                },
+                artistBaseScore = { trackArtistBaseScore(it, artistScoreMap, bllForMix, recentArtistScoreMap, daypartAffinity) },
                 target = smartMixTrackTarget(),
                 randomSeed = mixSeed + 17L,
                 variety = smartMixVariety
@@ -1422,7 +1420,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         }
         val filteredArtistScores = artistScores.filter { it.artistUri in genreArtistKeys }
 
-        val smartMixMode = MixMode.SmartMix(
+        val smartMixMode = MixMode(
             artistScores = filteredArtistScores,
             genreScores = filteredGenreScores,
             genreArtists = filteredGenreArtists,
@@ -1515,18 +1513,27 @@ class MixPlaybackOrchestrator @Inject constructor(
             blockedArtists = artistExclusions.blocked,
             favoriteArtistUris = genreFavorites.toSet(),
             favoriteAlbumUris = favoriteAlbumUris,
-            artistBaseScore = { uri ->
-                val key = MediaIdentity.artistKeyFromUri(uri) ?: uri
-                (artistScoreMap[key] ?: bllForMix[key] ?: 0.0) +
-                    (recentArtistScoreMap[key] ?: 0.0) * 0.75 +
-                    (smartArtistScoreMap[key] ?: 0.0) * 0.5 +
-                    daypartTrackBias(daypartAffinity[key])
-            },
+            artistBaseScore = { trackArtistBaseScore(it, artistScoreMap, bllForMix, recentArtistScoreMap, daypartAffinity) },
             target = target,
             randomSeed = mixSeed + 17L,
             adjacentGenres = adjacentGenres,
             variety = smartMixVariety
         )
+    }
+
+    /** What a track starts with for its artist, before its own genres, favorites and the jitter. */
+    private fun trackArtistBaseScore(
+        uri: String,
+        artistScores: Map<String, Double>,
+        bllScores: Map<String, Double>,
+        recentScores: Map<String, Double>,
+        daypartAffinity: Map<String, Double>
+    ): Double {
+        val key = MediaIdentity.artistKeyFromUri(uri) ?: uri
+        return (artistScores[key] ?: bllScores[key] ?: 0.0) +
+            (recentScores[key] ?: 0.0) * RECENT_ARTIST_WEIGHT +
+            (smartArtistScoreMap[key] ?: 0.0) * SMART_ARTIST_WEIGHT +
+            daypartTrackBias(daypartAffinity[key])
     }
 
     private fun weightedRandomGenre(scores: List<GenreScore>, random: kotlin.random.Random): String? {

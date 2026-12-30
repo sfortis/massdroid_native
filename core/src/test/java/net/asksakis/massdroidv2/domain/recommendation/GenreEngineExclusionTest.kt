@@ -43,7 +43,7 @@ class GenreEngineExclusionTest {
             track("3", "Kept"),
         ),
     ): List<Track> = MixEngine().buildTracks(
-        mode = MixMode.SmartMix(
+        mode = MixMode(
             artistScores = emptyList(),
             genreScores = emptyList(),
             genreArtists = emptyMap(),

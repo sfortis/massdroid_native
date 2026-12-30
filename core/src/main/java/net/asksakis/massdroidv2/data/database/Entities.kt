@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import net.asksakis.massdroidv2.domain.model.PlayOrigin
 
 @Entity(tableName = "albums")
 data class AlbumEntity(
@@ -151,28 +152,6 @@ data class PlayHistoryEntity(
  * a unit test keeps it equal to the origins marked [PlayOrigin.generated].
  */
 const val GENERATED_ORIGINS_SQL = "'smart_mix', 'genre_radio', 'ai_mix'"
-
-/**
- * Where a play came from. Stored as a string so an unrecognised future value read
- * by an older build degrades to [UNKNOWN] instead of failing to parse.
- */
-enum class PlayOrigin(val stored: String, val generated: Boolean = false) {
-    /** The listener picked this: library, search, an album, a playlist. */
-    ORGANIC("organic"),
-    /** Served by Smart Mix. */
-    SMART_MIX("smart_mix", generated = true),
-    /** Served by Genre Radio. */
-    GENRE_RADIO("genre_radio", generated = true),
-    /** Served by the AI Smart Mix engine. */
-    AI_MIX("ai_mix", generated = true),
-    /** Predates the column, or the queue's provenance was not known at the time. */
-    UNKNOWN("unknown");
-
-    companion object {
-        fun from(stored: String?): PlayOrigin =
-            entries.firstOrNull { it.stored == stored } ?: UNKNOWN
-    }
-}
 
 @Entity(
     tableName = "smart_feedback",

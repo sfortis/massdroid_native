@@ -10,7 +10,6 @@ import net.asksakis.massdroidv2.data.database.ArtistTrackCacheEntity
 import net.asksakis.massdroidv2.data.database.GenreEntity
 import net.asksakis.massdroidv2.data.database.PlayHistoryDao
 import net.asksakis.massdroidv2.data.database.PlayHistoryEntity
-import net.asksakis.massdroidv2.data.database.PlayOrigin
 import net.asksakis.massdroidv2.data.database.MaArtistTopTracksEntity
 import net.asksakis.massdroidv2.data.database.MaSimilarArtistEntity
 import net.asksakis.massdroidv2.data.database.MaSimilarTrackCacheEntity
@@ -19,6 +18,7 @@ import net.asksakis.massdroidv2.data.database.ArtistGenreEntity
 import net.asksakis.massdroidv2.data.database.TrackGenreEntity
 import net.asksakis.massdroidv2.data.database.TrackUriScoreRow
 import net.asksakis.massdroidv2.data.genre.GenreSpellingResolver
+import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.effectiveTrackScore
 import net.asksakis.massdroidv2.domain.recommendation.genreNamesMatching
@@ -38,6 +38,7 @@ import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import net.asksakis.massdroidv2.domain.repository.PlayedTrack
 import net.asksakis.massdroidv2.domain.repository.RecentAlbum
 import net.asksakis.massdroidv2.domain.repository.SeedTrack
+import net.asksakis.massdroidv2.util.MILLIS_PER_DAY
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CancellationException
@@ -62,7 +63,12 @@ class PlayHistoryRepositoryImpl @Inject constructor(
 
     companion object {
         private const val TAG = "PlayHistoryRepo"
-        private const val MILLIS_PER_DAY = 86_400_000L
+        private const val RECENT_ALBUM_DAYS = 30
+        /** An album to rediscover was last played between these two ages. */
+        private const val REDISCOVER_MIN_AGE_DAYS = 30
+        private const val REDISCOVER_MAX_AGE_DAYS = 180
+        private const val ARTIST_TRACK_CACHE_DAYS = 14
+        private const val DAYS_PER_MONTH = 30L
         /** Bound variables per `IN` query, under the 999 SQLite allows on older Android. */
         private const val SQL_IN_CHUNK = 500
 
@@ -146,7 +152,7 @@ class PlayHistoryRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getRecentAlbums(limit: Int): List<RecentAlbum> {
-        val since = System.currentTimeMillis() - (30 * MILLIS_PER_DAY)
+        val since = System.currentTimeMillis() - (RECENT_ALBUM_DAYS * MILLIS_PER_DAY)
         return dao.getRecentAlbums(since, limit).map {
             RecentAlbum(
                 albumName = it.albumName,
@@ -299,8 +305,8 @@ class PlayHistoryRepositoryImpl @Inject constructor(
 
     override suspend fun getRediscoverAlbums(limit: Int): List<RecentAlbum> {
         val now = System.currentTimeMillis()
-        val before = now - (30 * MILLIS_PER_DAY)
-        val after = now - (180 * MILLIS_PER_DAY)
+        val before = now - (REDISCOVER_MIN_AGE_DAYS * MILLIS_PER_DAY)
+        val after = now - (REDISCOVER_MAX_AGE_DAYS * MILLIS_PER_DAY)
         return dao.getRediscoverAlbums(before, after, limit).map {
             RecentAlbum(
                 albumName = it.albumName,
@@ -505,7 +511,7 @@ class PlayHistoryRepositoryImpl @Inject constructor(
                 fetchedAt = now
             )
         )
-        dao.deleteExpiredArtistTrackCache(now - (14 * MILLIS_PER_DAY))
+        dao.deleteExpiredArtistTrackCache(now - (ARTIST_TRACK_CACHE_DAYS * MILLIS_PER_DAY))
     }
 
     override suspend fun cacheArtistTopTracks(artistUri: String, tracks: List<Track>) {
@@ -570,7 +576,7 @@ class PlayHistoryRepositoryImpl @Inject constructor(
 
     override suspend fun cleanup(retentionMonths: Int, countDuplicates: Boolean) {
         val startedAt = System.nanoTime()
-        val cutoff = System.currentTimeMillis() - (retentionMonths * 30L * MILLIS_PER_DAY)
+        val cutoff = System.currentTimeMillis() - (retentionMonths * DAYS_PER_MONTH * MILLIS_PER_DAY)
         val feedbackCutoff = System.currentTimeMillis() - (FEEDBACK_RETENTION_DAYS * MILLIS_PER_DAY)
         val dupBefore = if (countDuplicates) dao.countDuplicateArtistMappings() else null
         val fadedTracks = appDatabase.withTransaction {

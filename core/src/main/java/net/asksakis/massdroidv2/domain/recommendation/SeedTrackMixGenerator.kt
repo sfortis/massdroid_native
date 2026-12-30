@@ -16,6 +16,7 @@ import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import net.asksakis.massdroidv2.domain.repository.CachedSimilarArtist
 import net.asksakis.massdroidv2.domain.repository.SeedTrack
+import net.asksakis.massdroidv2.util.MILLIS_PER_DAY
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.pow
@@ -166,8 +167,8 @@ private const val OFF_FAMILY_SCALE = 0.35
 // Cache lifetimes. Similar-artist and top-track listings barely move, and without
 // caching the MA route made ~42 live calls per mix (18s) against the Last.fm
 // route's 6.6s, which is answered from Room.
-private const val MA_SIMILAR_TTL_MS = 14L * 24 * 60 * 60 * 1000
-private const val MA_TOP_TRACKS_TTL_MS = 14L * 24 * 60 * 60 * 1000
+private const val MA_SIMILAR_TTL_MS = 14L * MILLIS_PER_DAY
+private const val MA_TOP_TRACKS_TTL_MS = 14L * MILLIS_PER_DAY
 
 /**
  * Lifetime of a seed's cached `similar_tracks`. Same 14 days as the artist route's
@@ -178,7 +179,7 @@ private const val MA_TOP_TRACKS_TTL_MS = 14L * 24 * 60 * 60 * 1000
  * rotate: a seed asked today is unlikely to be asked again tomorrow, so the cache
  * pays off across weeks rather than within a session.
  */
-private const val MA_SIMILAR_TRACKS_TTL_MS = 14L * 24 * 60 * 60 * 1000
+private const val MA_SIMILAR_TRACKS_TTL_MS = 14L * MILLIS_PER_DAY
 
 /**
  * Lifetime of a cached EMPTY `similar_tracks` answer, i.e. "this provider returned
@@ -190,7 +191,7 @@ private const val MA_SIMILAR_TRACKS_TTL_MS = 14L * 24 * 60 * 60 * 1000
  * simply had nothing for one particular track may well have something later, and a
  * fortnight of silence for that track would be too long.
  */
-private const val MA_SIMILAR_TRACKS_EMPTY_TTL_MS = 2L * 24 * 60 * 60 * 1000
+private const val MA_SIMILAR_TRACKS_EMPTY_TTL_MS = 2L * MILLIS_PER_DAY
 
 /**
  * Added to a candidate's score when BOTH routes returned it independently.
@@ -284,7 +285,6 @@ private const val LOVED_INJECT_POOL_LIMIT = 600
 // ranking them, so it only orders them among themselves in the Autoplay tail.
 private const val OWN_INJECT_SCORE = 0.5
 // Rediscovery bias applied to the loved-injection pool (see rediscoveryOrder).
-private const val MILLIS_PER_DAY = 24L * 60 * 60 * 1000
 private const val REDISCOVERY_JITTER_MIN = 0.5
 private const val REDISCOVERY_JITTER_SPAN = 1.0
 
@@ -1852,7 +1852,7 @@ class SeedTrackMixGenerator @Inject constructor(
         recency: Recency,
         strictness: Double
     ): List<CandidateTrack> {
-        val since = System.currentTimeMillis() - GENRE_SEED_LOOKBACK_DAYS * 24L * 60 * 60 * 1000
+        val since = System.currentTimeMillis() - GENRE_SEED_LOOKBACK_DAYS * MILLIS_PER_DAY
         // Floor derives from the Strictness slider, matching the seed threshold
         // (strictness * STRICTNESS_MAX_SCORE). A low Discovery therefore reserves
         // a slice for genuinely loved tracks, not weakly-liked (score ~0.1) filler.
@@ -2025,7 +2025,7 @@ class SeedTrackMixGenerator @Inject constructor(
         random: kotlin.random.Random,
         recency: Recency
     ): SeedSelection {
-        val since = System.currentTimeMillis() - SEED_LOOKBACK_DAYS * 24L * 60 * 60 * 1000
+        val since = System.currentTimeMillis() - SEED_LOOKBACK_DAYS * MILLIS_PER_DAY
         val ranked = strictnessRankedPool(querySeedPool(since, tuning.strictness), tuning.strictness)
         // Blocked artists are dropped HERE, before a primary is chosen, not later
         // when the seed list is assembled. Filtering afterwards removed the blocked
@@ -2294,7 +2294,7 @@ class SeedTrackMixGenerator @Inject constructor(
         tuning: Tuning,
         random: kotlin.random.Random
     ): List<SeedTrack> {
-        val since = System.currentTimeMillis() - GENRE_SEED_LOOKBACK_DAYS * 24L * 60 * 60 * 1000
+        val since = System.currentTimeMillis() - GENRE_SEED_LOOKBACK_DAYS * MILLIS_PER_DAY
         // Relax on the IN-GENRE count (a strict score may leave plenty overall
         // but few in this genre).
         val inGenre = fetchSeedPool(since, GENRE_SEED_POOL_LIMIT, tuning) { pool ->

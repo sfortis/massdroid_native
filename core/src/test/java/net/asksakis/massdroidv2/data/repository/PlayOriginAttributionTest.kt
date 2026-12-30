@@ -16,12 +16,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import net.asksakis.massdroidv2.data.database.PlayOrigin
-import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.EventType
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.data.websocket.ServerEvent
 import net.asksakis.massdroidv2.data.websocket.SessionEventBus
+import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository.QueueFilterMode
@@ -42,7 +41,7 @@ class PlayOriginAttributionTest {
     private fun repository(): PlayerRepositoryImpl {
         val wsClient = mockk<MaWebSocketClient>(relaxed = true) {
             every { events } returns this@PlayOriginAttributionTest.events
-            every { connectionState } returns MutableStateFlow(ConnectionState.Disconnected)
+            every { connectionState } returns silentConnection()
         }
         val history = mockk<PlayHistoryRepository>(relaxed = true) {
             coEvery { recordPlay(any(), any(), any(), any(), any()) } answers {

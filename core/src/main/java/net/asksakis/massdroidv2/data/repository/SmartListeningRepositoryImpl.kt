@@ -11,7 +11,7 @@ import net.asksakis.massdroidv2.data.database.BlockedArtistEntity
 import net.asksakis.massdroidv2.data.database.PlayHistoryDao
 import net.asksakis.massdroidv2.data.database.SmartFeedbackEntity
 import net.asksakis.massdroidv2.data.database.SUPPRESSED_ARTIST_SEPARATOR
-import net.asksakis.massdroidv2.data.database.PlayOrigin
+import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.repository.ArtistLearningMetrics
 import net.asksakis.massdroidv2.domain.repository.ArtistAliasLookup
@@ -31,6 +31,7 @@ import net.asksakis.massdroidv2.domain.recommendation.addTrackSignal
 import net.asksakis.massdroidv2.domain.recommendation.effectiveTrackScore
 import net.asksakis.massdroidv2.domain.recommendation.isTrackExcludedFromMixes
 import net.asksakis.massdroidv2.domain.recommendation.trackIdentityKey
+import net.asksakis.massdroidv2.util.MILLIS_PER_DAY
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -46,7 +47,6 @@ class SmartListeningRepositoryImpl @Inject constructor(
 
     companion object {
         private const val TAG = "SmartListeningRepo"
-        private const val MILLIS_PER_DAY = 86_400_000L
         private const val DECAY_DAYS = 60.0
 
         private const val SKIP_ARTIST_SIGNAL = -0.50

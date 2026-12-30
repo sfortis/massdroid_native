@@ -1,7 +1,7 @@
 package net.asksakis.massdroidv2.domain.repository
 
 import kotlinx.coroutines.flow.Flow
-import net.asksakis.massdroidv2.data.database.PlayOrigin
+import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.ARTIST_SIGNAL_LOOKBACK_DAYS
 

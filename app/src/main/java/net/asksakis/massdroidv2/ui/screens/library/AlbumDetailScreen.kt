@@ -2,7 +2,7 @@ package net.asksakis.massdroidv2.ui.screens.library
 
 import net.asksakis.massdroidv2.ui.components.toActionSheetItem
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import net.asksakis.massdroidv2.ui.util.formatPlaybackTime
+import net.asksakis.massdroidv2.ui.shared.formatPlaybackTime
 import net.asksakis.massdroidv2.ui.components.TABLET_DETAIL_ART_FRACTION
 import net.asksakis.massdroidv2.ui.components.TabletDetailArtMaxWidth
 import net.asksakis.massdroidv2.ui.components.isTablet

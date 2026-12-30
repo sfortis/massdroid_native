@@ -19,6 +19,7 @@ import net.asksakis.massdroidv2.data.sendspin.noise.NoiseClientSession
 import net.asksakis.massdroidv2.data.sendspin.noise.NoiseProtocolException
 import net.asksakis.massdroidv2.data.sendspin.noise.ResolvedPsk
 import net.asksakis.massdroidv2.data.sendspin.noise.SendspinNoise
+import net.asksakis.massdroidv2.data.websocket.webSocketUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -380,7 +381,7 @@ class SendspinClient(
 
         _state.value = SendspinState.CONNECTING
 
-        val wsUrl = buildSendspinUrl(creds.serverUrl)
+        val wsUrl = webSocketUrl(creds.serverUrl, "sendspin")
         Log.d(TAG, "Connecting to $wsUrl (gen=$gen, attempt=${attempt.get()}, noise=${noise != null})")
 
         val request = Request.Builder().url(wsUrl).build()
@@ -610,13 +611,6 @@ class SendspinClient(
         val base = BACKOFF_MS[idx]
         val jitter = (base * JITTER_FRACTION * Random.nextDouble()).toLong()
         return (base + jitter).coerceAtMost(BACKOFF_MAX_MS)
-    }
-
-    private fun buildSendspinUrl(serverUrl: String): String {
-        val base = serverUrl.trimEnd('/')
-            .replace("http://", "ws://")
-            .replace("https://", "wss://")
-        return "$base/sendspin"
     }
 
     fun sendHello(clientId: String, clientName: String, supportedFormats: List<AudioFormatSpec>, deviceInfo: DeviceInfo) {

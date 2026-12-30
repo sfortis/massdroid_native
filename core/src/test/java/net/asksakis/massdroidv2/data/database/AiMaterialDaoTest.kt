@@ -3,6 +3,7 @@ package net.asksakis.massdroidv2.data.database
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
+import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

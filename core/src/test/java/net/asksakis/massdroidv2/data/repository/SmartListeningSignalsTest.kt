@@ -2,7 +2,7 @@ package net.asksakis.massdroidv2.data.repository
 
 import com.google.common.truth.Truth.assertThat
 import io.mockk.mockk
-import net.asksakis.massdroidv2.data.database.PlayOrigin
+import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import org.junit.Test
 
 /**

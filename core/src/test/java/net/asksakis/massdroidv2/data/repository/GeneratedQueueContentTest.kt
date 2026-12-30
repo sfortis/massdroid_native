@@ -1,7 +1,7 @@
 package net.asksakis.massdroidv2.data.repository
 
 import com.google.common.truth.Truth.assertThat
-import net.asksakis.massdroidv2.data.database.PlayOrigin
+import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository.QueueFilterMode
 import net.asksakis.massdroidv2.domain.recommendation.trackIdentityKey

@@ -10,7 +10,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -23,7 +22,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import net.asksakis.massdroidv2.data.image.ImageUrlResolver
-import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.data.websocket.SessionEventBus
 import net.asksakis.massdroidv2.domain.player.ExternalSkipMode
@@ -50,15 +48,6 @@ class ExternalSkipRoutingTest {
     /** Seeks that fail, counted down per seek sent. */
     @Volatile private var failingSeeks = 0
 
-    /**
-     * A connection state whose collector never gets a value. The repository resets the position
-     * for the initial Disconnected state on IO, and that reset could land after the queue answer.
-     */
-    private val silentConnection = mockk<StateFlow<ConnectionState>> {
-        every { value } returns ConnectionState.Disconnected
-        coEvery { collect(any()) } coAnswers { awaitCancellation() }
-    }
-
     private fun repository(
         mode: ExternalSkipMode,
         mediaType: String,
@@ -66,7 +55,7 @@ class ExternalSkipRoutingTest {
         duration: Double = 600.0,
     ): PlayerRepositoryImpl {
         every { wsClient.events } returns MutableSharedFlow()
-        every { wsClient.connectionState } returns silentConnection
+        every { wsClient.connectionState } returns silentConnection()
         coEvery { wsClient.sendCommand(any(), any(), any(), any(), any()) } coAnswers {
             val command = firstArg<String>()
             val args = secondArg<JsonObject?>()

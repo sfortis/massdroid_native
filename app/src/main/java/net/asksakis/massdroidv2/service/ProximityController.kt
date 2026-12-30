@@ -26,6 +26,7 @@ import net.asksakis.massdroidv2.data.proximity.ScanSuspendPolicy
 import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
+import net.asksakis.massdroidv2.ui.permissions.AppPermissions
 
 class ProximityController(
     private val service: android.app.Service,
@@ -222,13 +223,9 @@ class ProximityController(
         }
     }
 
-    private fun hasFollowMePermissions(): Boolean {
-        val granted = { perm: String -> checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED }
-        val bleOk = hasBleScanPermission()
-        val activityOk = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
-            granted(android.Manifest.permission.ACTIVITY_RECOGNITION)
-        return bleOk && activityOk
-    }
+    /** The list the settings screen asks for, so the service never scans with less than the user was asked. */
+    private fun hasFollowMePermissions(): Boolean =
+        AppPermissions.missing(service, AppPermissions.followMeRequired()).isEmpty()
 
     private fun observeProximityConfig() {
         scope.launch {

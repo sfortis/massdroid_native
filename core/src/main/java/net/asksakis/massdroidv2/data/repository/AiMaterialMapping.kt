@@ -3,7 +3,7 @@ package net.asksakis.massdroidv2.data.repository
 import net.asksakis.massdroidv2.data.database.AI_MATERIAL_CREDIT_SEPARATOR
 import net.asksakis.massdroidv2.data.database.AiMaterialRow
 import net.asksakis.massdroidv2.data.database.AiPlayedTrackRow
-import net.asksakis.massdroidv2.data.database.PlayOrigin
+import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.ai.ARTIST_NAMES_SEPARATOR
 import net.asksakis.massdroidv2.domain.recommendation.ai.MaterialCandidate

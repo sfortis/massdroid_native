@@ -36,6 +36,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import net.asksakis.massdroidv2.domain.model.displayName
+import net.asksakis.massdroidv2.ui.shared.formatPlaybackTime
 
 /** Overscan-safe horizontal inset for 10-foot layout. */
 private val EDGE = 56.dp
@@ -88,7 +89,7 @@ fun TvQueueScreen(viewModel: TvQueueViewModel = hiltViewModel()) {
                             TvNumberedRow(
                                 number = "${idx + 1}",
                                 title = ch.displayName(idx),
-                                time = formatTime(ch.start),
+                                time = formatPlaybackTime(ch.start),
                                 isCurrent = idx == currentChapter,
                                 modifier = if (idx == focusIndex) Modifier.focusRequester(rowFocus) else Modifier,
                                 onClick = { viewModel.seekToChapter(ch) }

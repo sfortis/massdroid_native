@@ -2,6 +2,7 @@ package net.asksakis.massdroidv2.domain.recommendation
 
 import kotlin.math.abs
 import kotlin.math.pow
+import net.asksakis.massdroidv2.util.MILLIS_PER_DAY
 
 /**
  * How long it takes a track score to lose half of its weight.
@@ -28,7 +29,6 @@ const val TRACK_SCORE_HALF_LIFE_DAYS = 60.0
  */
 const val TRACK_SCORE_FORGET_THRESHOLD = 0.05
 
-private const val MILLIS_PER_DAY = 86_400_000.0
 private const val HALF_LIFE_MS = TRACK_SCORE_HALF_LIFE_DAYS * MILLIS_PER_DAY
 private const val HALF = 0.5
 
@@ -71,8 +71,6 @@ const val MIX_SKIP_EXCLUSION_DAYS = 60
  */
 const val MIX_EXCLUSION_SCORE = -0.15
 
-private const val MILLIS_PER_DAY_LONG = 86_400_000L
-
 /**
  * Whether a track is kept out of generated mixes: a "Not for me" ([dislikedAt]),
  * an [effective] score below [MIX_EXCLUSION_SCORE], or a real skip
@@ -94,7 +92,7 @@ fun isTrackExcludedFromMixes(
     if (dislikedAt != null) return true
     if (lastSkippedAt != null && lastPositiveAt != null && lastPositiveAt > lastSkippedAt) return false
     return effective < MIX_EXCLUSION_SCORE ||
-        (lastSkippedAt != null && now - lastSkippedAt < MIX_SKIP_EXCLUSION_DAYS * MILLIS_PER_DAY_LONG)
+        (lastSkippedAt != null && now - lastSkippedAt < MIX_SKIP_EXCLUSION_DAYS * MILLIS_PER_DAY)
 }
 
 /**

@@ -210,15 +210,9 @@ class MaAuthProbe(
     private fun toWsUrl(serverUrl: String): String? {
         val trimmed = serverUrl.trim().trimEnd('/')
         if (trimmed.isEmpty()) return null
-        val withScheme = when {
-            trimmed.startsWith("ws://") || trimmed.startsWith("wss://") -> trimmed
-            trimmed.startsWith("https://") -> "wss://" + trimmed.removePrefix("https://")
-            trimmed.startsWith("http://") -> "ws://" + trimmed.removePrefix("http://")
-            // Refuse to guess a scheme: an unscoped URL would point at an
-            // arbitrary host. Caller is expected to validate first.
-            else -> return null
-        }
-        return "$withScheme/ws"
+        // Refuse to guess a scheme: an unscoped URL would point at an
+        // arbitrary host. Caller is expected to validate first.
+        return webSocketUrl(trimmed, "ws").takeIf { it.startsWith("ws://") || it.startsWith("wss://") }
     }
 }
 

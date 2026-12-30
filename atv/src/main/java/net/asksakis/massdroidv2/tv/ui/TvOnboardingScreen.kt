@@ -28,7 +28,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,14 +67,10 @@ import net.asksakis.massdroidv2.domain.connection.displayAddressOf
 import net.asksakis.massdroidv2.domain.connection.sameServer
 import net.asksakis.massdroidv2.tv.R
 import net.asksakis.massdroidv2.ui.shared.HomeAssistantSignInPage
+import net.asksakis.massdroidv2.ui.shared.ServerAddressInputSaver
 import net.asksakis.massdroidv2.ui.shared.isWebViewAvailable
 
 private val SCREEN_EDGE = 64.dp
-
-private val ServerAddressInputSaver = listSaver<ServerAddressInput, String>(
-    save = { listOf(it.address, it.port, it.portEdited.toString(), it.https.toString()) },
-    restore = { ServerAddressInput(it[0], it[1], it[2].toBoolean(), it[3].toBoolean()) }
-)
 private val COLUMN_GAP = 56.dp
 private val FORM_WIDTH = 480.dp
 private val LOGO_SIZE = 96.dp

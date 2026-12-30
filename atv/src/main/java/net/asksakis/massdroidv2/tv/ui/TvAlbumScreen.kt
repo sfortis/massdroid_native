@@ -35,6 +35,7 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import net.asksakis.massdroidv2.domain.model.Album
 import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.ui.shared.formatPlaybackTime
 
 /** An album's cover and tracks: Play starts the whole album, a track starts it from there. */
 @Composable
@@ -88,7 +89,7 @@ private fun AlbumContent(
             TvNumberedRow(
                 number = row.number,
                 title = row.track.name,
-                time = row.track.duration?.takeIf { it > 0 }?.let(::formatTime),
+                time = row.track.duration?.takeIf { it > 0 }?.let(::formatPlaybackTime),
                 isCurrent = row.track.uri == currentTrackUri,
                 modifier = gridFocus.modifierFor(row.key),
                 subtitle = row.artist,

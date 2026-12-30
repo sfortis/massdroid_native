@@ -1,4 +1,4 @@
-package net.asksakis.massdroidv2.ui.util
+package net.asksakis.massdroidv2.ui.shared
 
 /**
  * Format a playback time (seconds) as `m:ss`, switching to `H:MM:SS` for long content.

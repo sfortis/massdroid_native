@@ -59,7 +59,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,12 +73,7 @@ import net.asksakis.massdroidv2.domain.connection.ServerCheck
 import net.asksakis.massdroidv2.domain.connection.ServerRow
 import net.asksakis.massdroidv2.domain.connection.ServerRowGroup
 import net.asksakis.massdroidv2.domain.connection.displayAddressOf
-
-/** Saves what is typed under Other server across a rotation. */
-private val ServerAddressInputSaver = listSaver<ServerAddressInput, String>(
-    save = { listOf(it.address, it.port, it.portEdited.toString(), it.https.toString()) },
-    restore = { ServerAddressInput(it[0], it[1], it[2].toBoolean(), it[3].toBoolean()) }
-)
+import net.asksakis.massdroidv2.ui.shared.ServerAddressInputSaver
 
 /**
  * Step 1 of the sign-in: the server used last, the servers found on this network, and Other

@@ -435,9 +435,7 @@ class MaWebSocketClient(
         val gen = ++connectionGeneration
         _connectionState.value = ConnectionState.Connecting
         startHandshakeWatchdog(gen)
-        val wsUrl = url.trimEnd('/')
-            .replace("http://", "ws://")
-            .replace("https://", "wss://") + "/ws"
+        val wsUrl = webSocketUrl(url, "ws")
 
         val client = httpClientFor(url)
 
@@ -1343,7 +1341,7 @@ class MaWebSocketClient(
     }
 
     private fun isAuthCommand(command: String): Boolean {
-        return command == "auth" || command == "auth/login"
+        return command == MaCommands.Auth.AUTH || command == MaCommands.Auth.LOGIN
     }
 
     /**

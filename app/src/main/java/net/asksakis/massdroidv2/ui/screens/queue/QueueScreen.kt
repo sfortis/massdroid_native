@@ -85,7 +85,7 @@ import net.asksakis.massdroidv2.domain.model.PartyMark
 import net.asksakis.massdroidv2.domain.model.QueueItem
 import net.asksakis.massdroidv2.ui.components.MediaItemRow
 import net.asksakis.massdroidv2.ui.components.SheetDefaults
-import net.asksakis.massdroidv2.ui.util.formatPlaybackTime
+import net.asksakis.massdroidv2.ui.shared.formatPlaybackTime
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 

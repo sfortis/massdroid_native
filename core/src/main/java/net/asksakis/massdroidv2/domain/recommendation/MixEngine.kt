@@ -69,20 +69,31 @@ private const val DISCOVERY_EXPLORE_SPAN = 24
  */
 private const val OFF_FAMILY_MAX_SHARE = 0.2
 
+// How a mix spreads its artists: distinct artists in the first pass, and tracks between two of
+// the same artist.
+private const val FIRST_PASS_UNIQUE_ARTISTS = 20
+private const val MIN_ARTIST_GAP = 12
+
+// The random part of a track's rank, scaled by the variety setting. The album and track bonuses
+// stay below it: with higher values the same one or two tracks of a favourite artist won every
+// time, and the listener heard them on repeat.
+private const val TRACK_JITTER = 0.7
+private const val FAVORITE_ARTIST_BONUS = 0.8
+private const val FAVORITE_ALBUM_BONUS = 0.3
+private const val FAVORITE_TRACK_BONUS = 0.2
+
 private const val DISCOVERY_SAMPLE_TEMP_BASE = 0.08
 private const val DISCOVERY_SAMPLE_TEMP_SPAN = 0.6
 
-sealed class MixMode {
-    data class SmartMix(
-        val artistScores: List<ArtistScore>,
-        val genreScores: List<GenreScore>,
-        /** Artist keys per genre, keyed by [genreKey]. */
-        val genreArtists: Map<String, List<String>>,
-        val recentArtistScoreMap: Map<String, Double>,
-        val daypartAffinityByArtist: Map<String, Double>,
-    ) : MixMode()
-
-}
+/** What the genre engine knows about the listener when it builds a mix. */
+data class MixMode(
+    val artistScores: List<ArtistScore>,
+    val genreScores: List<GenreScore>,
+    /** Artist keys per genre, keyed by [genreKey]. */
+    val genreArtists: Map<String, List<String>>,
+    val recentArtistScoreMap: Map<String, Double>,
+    val daypartAffinityByArtist: Map<String, Double>,
+)
 
 /** A pre-scored candidate for [MixEngine.buildFromCandidates] (seed-track path). */
 data class CandidateTrack(
@@ -125,10 +136,96 @@ class MixEngine @Inject constructor() {
         // artists up front and a narrower exploration pool; high pushes more
         // exploration/adjacent artists in.
         discovery: Double = DEFAULT_DISCOVERY
-    ): List<String> = buildSmartMixArtistOrder(
-        mode as MixMode.SmartMix, bllArtistScoreMap, smartArtistScoreMap,
-        favoriteArtistUris, excludedArtistUris, randomSeed, discovery
-    )
+    ): List<String> {
+        val random = Random(randomSeed)
+        val discoveryClamped = discovery.coerceIn(0.0, 1.0)
+        val comfortLimit = (
+            DISCOVERY_COMFORT_MAX - discoveryClamped * (DISCOVERY_COMFORT_MAX - DISCOVERY_COMFORT_MIN)
+            ).toInt().coerceAtLeast(DISCOVERY_COMFORT_MIN)
+        val exploreTarget = (DISCOVERY_EXPLORE_MIN + discoveryClamped * DISCOVERY_EXPLORE_SPAN).toInt()
+        val artistScoreMap = mode.artistScores.toScoreMap()
+        // Keys, because mode.genreArtists is keyed by genreKey (see LibraryContext).
+        val topGenres = mode.genreScores.take(TOP_GENRES_LIMIT).map { genreKey(it.genre) }
+        val scoreByUri = mutableMapOf<String, Double>()
+        val comfortCandidates = linkedSetOf<String>()
+        val genreCandidates = linkedSetOf<String>()
+
+        favoriteArtistUris
+            .asSequence()
+            .filterNot { it in excludedArtistUris }
+            .take(FAVORITE_ARTISTS_CANDIDATE_LIMIT)
+            .forEach { comfortCandidates += it }
+        mode.artistScores
+            .asSequence()
+            .map { it.artistUri }
+            .filterNot { it in excludedArtistUris }
+            .take(TOP_ARTISTS_LIMIT)
+            .forEach { comfortCandidates += it }
+
+        for (genre in topGenres) {
+            mode.genreArtists[genre]
+                .orEmpty()
+                .asSequence()
+                .filterNot { it in excludedArtistUris }
+                .distinct()
+                .sortedByDescending { uri ->
+                    compositeArtistScore(
+                        uri, artistScoreMap, bllArtistScoreMap, smartArtistScoreMap,
+                        mode.recentArtistScoreMap, favoriteArtistUris, mode.daypartAffinityByArtist
+                    ).also { scoreByUri[uri] = it }
+                }
+                .take(ARTISTS_PER_GENRE)
+                .forEach { genreCandidates += it }
+        }
+
+        val comfortAnchors = comfortCandidates
+            .sortedByDescending { uri ->
+                compositeArtistScore(
+                    uri, artistScoreMap, bllArtistScoreMap, smartArtistScoreMap,
+                    mode.recentArtistScoreMap, favoriteArtistUris, mode.daypartAffinityByArtist
+                ).also { scoreByUri[uri] = it }
+            }
+            .take(comfortLimit)
+
+        val explorationPool = (genreCandidates + comfortCandidates)
+            .filterNot { it in comfortAnchors }
+            .distinct()
+
+        val explorationArtists = weightedSampleArtists(
+            candidates = explorationPool,
+            scoreByUri = scoreByUri,
+            limit = exploreTarget,
+            random = random
+        )
+
+        val candidates = (comfortAnchors + explorationArtists).distinct()
+        Log.d(
+            TAG,
+            "SmartMix artistOrder: ${candidates.size} candidates " +
+                "(comfort=${comfortAnchors.size}, explore=${explorationArtists.size}, " +
+                "${favoriteArtistUris.size} favorites, ${mode.artistScores.size} BLL, " +
+                "topGenres=${topGenres.joinToString()})"
+        )
+        val sorted = weightedOrderArtists(
+            candidates = candidates,
+            scoreByUri = candidates.associateWith { uri ->
+                compositeArtistScore(
+                    uri, artistScoreMap, bllArtistScoreMap, smartArtistScoreMap,
+                    mode.recentArtistScoreMap, favoriteArtistUris, mode.daypartAffinityByArtist
+                )
+            },
+            random = random
+        )
+        sorted.forEachIndexed { i, uri ->
+            val score = scoreByUri[uri] ?: compositeArtistScore(
+                uri, artistScoreMap, bllArtistScoreMap, smartArtistScoreMap,
+                mode.recentArtistScoreMap, favoriteArtistUris, mode.daypartAffinityByArtist
+            )
+            val isFav = if (uri in favoriteArtistUris) " [FAV]" else ""
+            Log.d(TAG, "  artist #${i + 1}: $uri score=${String.format("%.2f", score)}$isFav")
+        }
+        return sorted
+    }
 
     fun buildTracks(
         mode: MixMode,
@@ -165,14 +262,9 @@ class MixEngine @Inject constructor() {
         // appearing under library:// and a provider URI.
         val usableArtists = artistOrder.count { !tracksByArtist[it].isNullOrEmpty() }
         val maxPerArtist = dynamicMaxPerArtist(target, usableArtists)
-        val jitter = trackJitter(mode) * (VARIETY_JITTER_MIN + varietyClamped * VARIETY_JITTER_SPAN)
-        val favArtist = favArtistBonus(mode)
-        val favAlbum = favAlbumBonus(mode)
-        val favTrack = favTrackBonus(mode)
-        val modeTag = modeTag(mode)
+        val jitter = TRACK_JITTER * (VARIETY_JITTER_MIN + varietyClamped * VARIETY_JITTER_SPAN)
 
-        val smartMode = mode as MixMode.SmartMix
-        val genreScoreMap = smartMode.genreScores.toScoreMap()
+        val genreScoreMap = mode.genreScores.toScoreMap()
 
         val seenTrackKeys = mutableSetOf<String>()
         val byArtistCount = mutableMapOf<String, Int>()
@@ -204,9 +296,9 @@ class MixEngine @Inject constructor() {
                     val trackAlbumKey = MediaIdentity.canonicalAlbumKey(track.albumItemId, track.albumUri)
                     val score = artistBaseScore(artistUri) +
                         genreScore +
-                        (if (artistUri in favoriteArtistUris) favArtist else 0.0) +
-                        (if (track.favorite) favTrack else 0.0) +
-                        (if (!trackAlbumKey.isNullOrBlank() && trackAlbumKey in favoriteAlbumUris) favAlbum else 0.0) +
+                        (if (artistUri in favoriteArtistUris) FAVORITE_ARTIST_BONUS else 0.0) +
+                        (if (track.favorite) FAVORITE_TRACK_BONUS else 0.0) +
+                        (if (!trackAlbumKey.isNullOrBlank() && trackAlbumKey in favoriteAlbumUris) FAVORITE_ALBUM_BONUS else 0.0) +
                         random.nextDouble(-jitter, jitter)
 
                     val nameKey = artistNameKey(track)
@@ -260,7 +352,7 @@ class MixEngine @Inject constructor() {
             .sortedByDescending { it.score }
             .distinctBy { trackDedupeKey(it.track) }
 
-        Log.d(modeTag, "buildTracks: ${ordered.size} scored from ${tracksByArtist.size} artists, target=$target")
+        Log.d(TAG, "buildTracks: ${ordered.size} scored from ${tracksByArtist.size} artists, target=$target")
 
         // Priority is keyed by the same provider-agnostic artistKey the buckets
         // use: each artist's best (highest-scored) position in the ordered list.
@@ -275,11 +367,11 @@ class MixEngine @Inject constructor() {
             // Clamp to the real pool size: with few artists a fixed 20-unique /
             // 12-gap rule blocks every second track (it can never reach 20 unique)
             // and leaves the mix short. Scale both to what's actually available.
-            firstPassUniqueArtists = minOf(firstPassUnique(mode), usableArtists),
-            minArtistGap = minOf(artistGap(mode), (usableArtists - 1).coerceAtLeast(0))
+            firstPassUniqueArtists = minOf(FIRST_PASS_UNIQUE_ARTISTS, usableArtists),
+            minArtistGap = minOf(MIN_ARTIST_GAP, (usableArtists - 1).coerceAtLeast(0))
         )
         interleaved.forEachIndexed { i, track ->
-            Log.d(modeTag, "  track #${i + 1}: ${track.artistNames} - ${track.name}")
+            Log.d(TAG, "  track #${i + 1}: ${track.artistNames} - ${track.name}")
         }
         return interleaved
     }
@@ -485,107 +577,6 @@ class MixEngine @Inject constructor() {
                 "in the last ${tail.size}"
         )
         return ordered.map { it.track }
-    }
-
-    // --- SmartMix artist ordering ---
-
-    private fun buildSmartMixArtistOrder(
-        mode: MixMode.SmartMix,
-        bllArtistScoreMap: Map<String, Double>,
-        smartArtistScoreMap: Map<String, Double>,
-        favoriteArtistUris: Set<String>,
-        excludedArtistUris: Set<String>,
-        randomSeed: Long,
-        discovery: Double
-    ): List<String> {
-        val random = Random(randomSeed)
-        val discoveryClamped = discovery.coerceIn(0.0, 1.0)
-        val comfortLimit = (
-            DISCOVERY_COMFORT_MAX - discoveryClamped * (DISCOVERY_COMFORT_MAX - DISCOVERY_COMFORT_MIN)
-            ).toInt().coerceAtLeast(DISCOVERY_COMFORT_MIN)
-        val exploreTarget = (DISCOVERY_EXPLORE_MIN + discoveryClamped * DISCOVERY_EXPLORE_SPAN).toInt()
-        val artistScoreMap = mode.artistScores.toScoreMap()
-        // Keys, because mode.genreArtists is keyed by genreKey (see LibraryContext).
-        val topGenres = mode.genreScores.take(TOP_GENRES_LIMIT).map { genreKey(it.genre) }
-        val scoreByUri = mutableMapOf<String, Double>()
-        val comfortCandidates = linkedSetOf<String>()
-        val genreCandidates = linkedSetOf<String>()
-
-        favoriteArtistUris
-            .asSequence()
-            .filterNot { it in excludedArtistUris }
-            .take(FAVORITE_ARTISTS_CANDIDATE_LIMIT)
-            .forEach { comfortCandidates += it }
-        mode.artistScores
-            .asSequence()
-            .map { it.artistUri }
-            .filterNot { it in excludedArtistUris }
-            .take(TOP_ARTISTS_LIMIT)
-            .forEach { comfortCandidates += it }
-
-        for (genre in topGenres) {
-            mode.genreArtists[genre]
-                .orEmpty()
-                .asSequence()
-                .filterNot { it in excludedArtistUris }
-                .distinct()
-                .sortedByDescending { uri ->
-                    compositeArtistScore(
-                        uri, artistScoreMap, bllArtistScoreMap, smartArtistScoreMap,
-                        mode.recentArtistScoreMap, favoriteArtistUris, mode.daypartAffinityByArtist
-                    ).also { scoreByUri[uri] = it }
-                }
-                .take(ARTISTS_PER_GENRE)
-                .forEach { genreCandidates += it }
-        }
-
-        val comfortAnchors = comfortCandidates
-            .sortedByDescending { uri ->
-                compositeArtistScore(
-                    uri, artistScoreMap, bllArtistScoreMap, smartArtistScoreMap,
-                    mode.recentArtistScoreMap, favoriteArtistUris, mode.daypartAffinityByArtist
-                ).also { scoreByUri[uri] = it }
-            }
-            .take(comfortLimit)
-
-        val explorationPool = (genreCandidates + comfortCandidates)
-            .filterNot { it in comfortAnchors }
-            .distinct()
-
-        val explorationArtists = weightedSampleArtists(
-            candidates = explorationPool,
-            scoreByUri = scoreByUri,
-            limit = exploreTarget,
-            random = random
-        )
-
-        val candidates = (comfortAnchors + explorationArtists).distinct()
-        Log.d(
-            TAG,
-            "SmartMix artistOrder: ${candidates.size} candidates " +
-                "(comfort=${comfortAnchors.size}, explore=${explorationArtists.size}, " +
-                "${favoriteArtistUris.size} favorites, ${mode.artistScores.size} BLL, " +
-                "topGenres=${topGenres.joinToString()})"
-        )
-        val sorted = weightedOrderArtists(
-            candidates = candidates,
-            scoreByUri = candidates.associateWith { uri ->
-                compositeArtistScore(
-                    uri, artistScoreMap, bllArtistScoreMap, smartArtistScoreMap,
-                    mode.recentArtistScoreMap, favoriteArtistUris, mode.daypartAffinityByArtist
-                )
-            },
-            random = random
-        )
-        sorted.forEachIndexed { i, uri ->
-            val score = scoreByUri[uri] ?: compositeArtistScore(
-                uri, artistScoreMap, bllArtistScoreMap, smartArtistScoreMap,
-                mode.recentArtistScoreMap, favoriteArtistUris, mode.daypartAffinityByArtist
-            )
-            val isFav = if (uri in favoriteArtistUris) " [FAV]" else ""
-            Log.d(TAG, "  artist #${i + 1}: $uri score=${String.format("%.2f", score)}$isFav")
-        }
-        return sorted
     }
 
     // --- Shared scoring helpers ---
@@ -799,24 +790,6 @@ class MixEngine @Inject constructor() {
         val needed = ceil(target.toDouble() / usableArtists).toInt()
         return needed.coerceIn(MAX_PER_ARTIST_FLOOR, MAX_PER_ARTIST_CEIL)
     }
-    @Suppress("UnusedParameter")
-    private fun firstPassUnique(mode: MixMode): Int = 20
-    @Suppress("UnusedParameter")
-    private fun artistGap(mode: MixMode): Int = 12
-    @Suppress("UnusedParameter")
-    private fun trackJitter(mode: MixMode): Double = 0.7
-    @Suppress("UnusedParameter")
-    private fun favArtistBonus(mode: MixMode): Double = 0.8
-    // Lowered so favourite-album/track bonuses no longer overwhelm the ±jitter
-    // that's meant to rotate which album cuts surface across mixes. With the
-    // old values the same 1-2 "hit" tracks of a favourited artist won every
-    // single time and the user heard them on repeat.
-    @Suppress("UnusedParameter")
-    private fun favAlbumBonus(mode: MixMode): Double = 0.3
-    @Suppress("UnusedParameter")
-    private fun favTrackBonus(mode: MixMode): Double = 0.2
-    @Suppress("UnusedParameter")
-    private fun modeTag(mode: MixMode): String = "SmartMix"
 
     private data class ScoredTrack(
         val track: Track,

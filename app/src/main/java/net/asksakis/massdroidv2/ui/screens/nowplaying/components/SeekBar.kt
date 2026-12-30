@@ -22,8 +22,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import net.asksakis.massdroidv2.ui.util.formatPlaybackTime
-import net.asksakis.massdroidv2.ui.util.isLongFormDuration
+import net.asksakis.massdroidv2.ui.shared.formatPlaybackTime
+import net.asksakis.massdroidv2.ui.shared.isLongFormDuration
 
 /**
  * Slider with a synchronized text label pair (current / total). While the

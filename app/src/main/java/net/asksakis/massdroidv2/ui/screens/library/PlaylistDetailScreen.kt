@@ -50,7 +50,7 @@ import net.asksakis.massdroidv2.domain.recommendation.blocksArtist
 import net.asksakis.massdroidv2.ui.components.MediaActionSheet
 import net.asksakis.massdroidv2.ui.components.MediaActionSheetExtraAction
 import net.asksakis.massdroidv2.ui.components.MediaItemRow
-import net.asksakis.massdroidv2.ui.util.formatPlaybackTime
+import net.asksakis.massdroidv2.ui.shared.formatPlaybackTime
 import net.asksakis.massdroidv2.ui.components.RemoveFromLibraryDialog
 import net.asksakis.massdroidv2.ui.components.SheetDefaults
 import net.asksakis.massdroidv2.domain.nfc.NfcTagAction
