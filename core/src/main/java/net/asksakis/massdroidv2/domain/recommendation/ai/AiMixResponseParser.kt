@@ -6,14 +6,16 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 
 /** One line of the model's answer, read as it arrives. */
 sealed interface AiMixLine {
     /**
      * The first line of a set: its [name], a short title the listener sees, and its [theme], the
-     * direction that later prompts avoid. A model may send only one of the two.
+     * direction that later prompts avoid. A model may send only one of the two. [tracks] is the
+     * length the request of a described mix asks for, when it asks for one.
      */
-    data class Header(val name: String?, val theme: String?) : AiMixLine
+    data class Header(val name: String?, val theme: String?, val tracks: Int? = null) : AiMixLine
 
     /**
      * One track of the set, in play order. [altTitle] is the same title in another script or
@@ -53,7 +55,7 @@ private val ECHOED_OWN_MARK = Regex("""\s*\[own]\s*$""", RegexOption.IGNORE_CASE
  * the objects as a JSON array, on one line or spread over several, with code fences or a
  * sentence of prose around them. Every object that is a header, a track or a refusal is
  * returned, in order, and anything else is ignored, so the stream goes on. Only the fields
- * `id`, `artist`, `title`, `alt_title`, `name`, `theme` and `refused` are ever read.
+ * `id`, `artist`, `title`, `alt_title`, `name`, `theme`, `tracks` and `refused` are ever read.
  */
 internal fun parseAiMixLines(line: String, json: Json): List<AiMixLine> {
     val text = line.trim()
@@ -100,7 +102,8 @@ private fun JsonObject.toLine(): AiMixLine? {
     if (artist != null && keys.none { it == "title" || it == "name" || it == "theme" }) return AiMixLine.ArtistOnly(artist)
     val name = text("name")?.let { cutText(it, MAX_MIX_NAME_CHARS) }?.takeIf { it.isNotEmpty() }
     val theme = text("theme")?.let { cutText(it, MAX_MIX_THEME_CHARS) }?.takeIf { it.isNotEmpty() }
-    return if (name == null && theme == null) null else AiMixLine.Header(name, theme)
+    val tracks = (this["tracks"] as? JsonPrimitive)?.doubleOrNull?.toInt()?.takeIf { it > 0 }
+    return if (name == null && theme == null && tracks == null) null else AiMixLine.Header(name, theme, tracks)
 }
 
 private fun JsonObject.text(key: String): String? =

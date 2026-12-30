@@ -48,6 +48,11 @@ internal fun JsonObjectBuilder.text(name: String, description: String) = propert
 internal fun JsonObjectBuilder.genre() =
     text("genre", "Only music by artists of this genre, as one English genre name such as jazz or deep house.")
 
+internal fun JsonObjectBuilder.years() {
+    property("year_from", "integer", "Only music of albums from this year on. A reissue or a compilation carries its own, later year.")
+    property("year_to", "integer", "Only music of albums up to this year.")
+}
+
 internal fun JsonObjectBuilder.flag(name: String, description: String) = property(name, "boolean", description)
 
 internal fun JsonObjectBuilder.limit(max: Int) = property("limit", "integer", "At most $max.")
@@ -60,7 +65,19 @@ internal fun JsonObject.textArgument(key: String): String? =
 
 internal fun JsonObject.flagArgument(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull == true
 
-internal fun JsonObject.limitArgument(default: Int, max: Int): Int =
-    ((this["limit"] as? JsonPrimitive)?.doubleOrNull?.toInt() ?: default).coerceIn(1, max)
+private fun JsonObject.intArgument(key: String): Int? = (this[key] as? JsonPrimitive)?.doubleOrNull?.toInt()
+
+internal fun JsonObject.limitArgument(default: Int, max: Int): Int = (intArgument("limit") ?: default).coerceIn(1, max)
+
+/** The years asked for, open at the end the model left out, or null when it named none. */
+internal fun JsonObject.yearsArgument(): IntRange? {
+    // Zero is what some models write for "not given".
+    val from = intArgument("year_from")?.takeIf { it > 0 }
+    val to = intArgument("year_to")?.takeIf { it > 0 }
+    if (from == null && to == null) return null
+    val years = (from ?: 0)..(to ?: Int.MAX_VALUE)
+    if (years.isEmpty()) throw BadArgument("year_to is before year_from")
+    return years
+}
 
 private const val MAX_ARGUMENT_CHARS = 120

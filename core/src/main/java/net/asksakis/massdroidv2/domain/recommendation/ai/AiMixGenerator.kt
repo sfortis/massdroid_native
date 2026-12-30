@@ -64,6 +64,8 @@ class AiMixRequest(
      * null for no limit. A repair round before the start must end inside it.
      */
     val startWindowMs: Long? = null,
+    /** The track on the listener's player when the mix was asked for. Only a described mix names it to the model. */
+    val nowPlaying: Track? = null,
 )
 
 /** Why no AI mix can be built. The caller runs the classic engine then. */
@@ -154,7 +156,7 @@ class AiMixGenerator @Inject constructor(
         // read a described mix that went wrong. It travels with any debug log that is shared.
         if (described != null) Log.d(TAG, "request: ${described.length} characters: $described")
         val ownCount = seedTrackInjectCount(request.discovery, MIX_LENGTH)
-        val prompt = buildAiMixPrompt(material, request.localNow, REQUESTED_TRACKS, ownCount, described)
+        val prompt = buildAiMixPrompt(material, request.localNow, REQUESTED_TRACKS, ownCount, described, request.nowPlaying)
         val selection = AiMixSelection(material.tracks, ownCount, request.recency, described = described != null)
         val library = if (described == null) null else {
             libraryTools.open(AiMixSelection(emptyList(), ownCount = 0, request.recency, described = true))
@@ -179,7 +181,7 @@ class AiMixGenerator @Inject constructor(
         if (!run.declined && !run.refusedLate) {
             val windowLeftMs = request.startWindowMs?.let { it - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - buildNs) }
             for (track in repairTracks(settings, run, described, windowLeftMs)) {
-                if (run.delivered.size >= MIX_LENGTH) break
+                if (run.delivered.size >= run.length) break
                 if (!run.selection.accept(track, own = false)) continue
                 run.delivered += track
                 if (run.delivered.size >= START_TRACKS) run.started = true
@@ -245,14 +247,14 @@ class AiMixGenerator @Inject constructor(
                         run.complete = false
                     }
                 }
-                !ended && !run.declined && run.delivered.size < MIX_LENGTH
+                !ended && !run.declined && run.delivered.size < run.length
             }.collect { emit(it) }
         } finally {
             val callMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
             run.answerMs = callMs
             Log.d(
                 TAG,
-                "answer: ${run.lines} lines (${run.artistLines} artist-only), ${run.delivered.size} tracks, " +
+                "answer: ${run.lines} lines (${run.artistLines} artist-only), ${run.delivered.size} of ${run.length} tracks, " +
                     "${run.refused} refused by the mix rules (${run.selection.refusalSummary()}), in $callMs ms, complete=${run.complete}",
             )
         }
@@ -270,7 +272,7 @@ class AiMixGenerator @Inject constructor(
     private fun shouldAskAgain(run: MixRun, startWindowMs: Long?, buildNs: Long, searched: Boolean): Boolean {
         if (!run.described || run.declined || run.refusedLate || !run.complete) return false
         if (run.library?.used == true) return false
-        if (run.lines >= MIN_DESCRIBED_LINES || run.delivered.size >= MIX_LENGTH) return false
+        if (run.lines >= minOf(MIN_DESCRIBED_LINES, run.length) || run.delivered.size >= run.length) return false
         if (run.started || startWindowMs == null) return true
         val neededMs = if (searched) MIN_SEARCH_AGAIN_WINDOW_MS else MIN_ASK_AGAIN_WINDOW_MS
         return startWindowMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - buildNs) >= neededMs
@@ -281,7 +283,7 @@ class AiMixGenerator @Inject constructor(
      * waited for, because one slow search must not hold the tracks behind it more than needed.
      * A broken stream arrives as the last step, after the tracks that were already named.
      *
-     * The answer is read up to [MAX_PICKS_READ] picks, so an endpoint that goes on naming tracks
+     * The answer is read up to [MixRun.maxPicks] picks, so an endpoint that goes on naming tracks
      * cannot keep the searches running until the call times out. A refusal line ends the
      * reading too. It counts only for a described mix: a mix without a request has nothing to
      * refuse, and the line is dropped like any unknown one.
@@ -299,9 +301,12 @@ class AiMixGenerator @Inject constructor(
                     var refused = false
                     answerLines(settings, prompt, run).takeWhile { line ->
                         for (parsed in parseAiMixLines(line, json)) {
-                            if (refused || picks >= MAX_PICKS_READ) break
+                            if (refused || picks >= run.maxPicks) break
                             when (parsed) {
-                                is AiMixLine.Header -> emit(CompletableDeferred(Step.Header(parsed.name, parsed.theme)))
+                                is AiMixLine.Header -> {
+                                    parsed.tracks?.let(run::askLength)
+                                    emit(CompletableDeferred(Step.Header(parsed.name, parsed.theme)))
+                                }
                                 is AiMixLine.Pick -> {
                                     picks++
                                     emit(async { candidate(parsed, run, nowMs) })
@@ -324,8 +329,8 @@ class AiMixGenerator @Inject constructor(
                                 }
                             }
                         }
-                        if (picks >= MAX_PICKS_READ) Log.d(TAG, "answer cut at $MAX_PICKS_READ picks")
-                        !refused && picks < MAX_PICKS_READ
+                        if (picks >= run.maxPicks) Log.d(TAG, "answer cut at ${run.maxPicks} picks")
+                        !refused && picks < run.maxPicks
                     }.collect()
                 } catch (e: AiClientException) {
                     emit(CompletableDeferred(Step.Broken(e)))
@@ -452,7 +457,7 @@ class AiMixGenerator @Inject constructor(
      */
     @Suppress("TooGenericExceptionCaught")
     private suspend fun repairTracks(settings: AiMixSettings, run: MixRun, described: String?, windowLeftMs: Long?): List<Track> {
-        val room = MIX_LENGTH - run.delivered.size
+        val room = run.length - run.delivered.size
         if (room <= 0 || (described == null && !run.started)) return emptyList()
         val roundMs = if (run.started || windowLeftMs == null) {
             REPAIR_TIMEOUT_MS
@@ -606,6 +611,27 @@ class AiMixGenerator @Inject constructor(
     ) {
         val delivered = mutableListOf<Track>()
 
+        /**
+         * The mix ends, and the model call is cancelled, at this many tracks. Set while the
+         * answer is read, which runs ahead of the delivery on another thread.
+         */
+        @Volatile var length = MIX_LENGTH
+            private set
+        private var lengthAsked = false
+
+        /**
+         * At most this many picks are read from one answer. A model that follows the prompt,
+         * which asks for a third more tracks than the mix holds, never reaches it.
+         */
+        val maxPicks: Int get() = maxOf(MAX_PICKS_READ, length * 2)
+
+        /** The length the request asks for, as the model read it. Only a described mix has a request, and the first answer counts. */
+        fun askLength(tracks: Int) {
+            if (!described || lengthAsked) return
+            lengthAsked = true
+            length = tracks.coerceIn(START_TRACKS, MAX_MIX_LENGTH)
+        }
+
         /** True once a header line was seen. A later one is ignored. */
         var named = false
         var name: String? = null
@@ -655,14 +681,14 @@ class AiMixGenerator @Inject constructor(
         /** The model is asked for more tracks than the mix holds, because some are not found or not allowed. */
         const val REQUESTED_TRACKS = 20
 
-        /**
-         * At most this many picks are read from one answer, half as many again as were asked
-         * for. A model that follows the prompt never reaches it.
-         */
+        /** [MixRun.maxPicks] of a mix of the usual length, half as many again as were asked for. */
         const val MAX_PICKS_READ = 30
 
-        /** The mix ends, and the model call is cancelled, at this many tracks. */
+        /** The tracks of a mix whose request asks for no length. */
         const val MIX_LENGTH = 15
+
+        /** The most a request can ask for: about three hours. The whole answer has to fit in one model call. */
+        const val MAX_MIX_LENGTH = 50
 
         /** Playback starts with this many tracks, and the rest are appended to the queue. */
         const val START_TRACKS = 3

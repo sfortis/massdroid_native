@@ -31,6 +31,7 @@ import net.asksakis.massdroidv2.data.genre.GenreRepository
 import net.asksakis.massdroidv2.data.websocket.MaApiException
 import net.asksakis.massdroidv2.data.websocket.SessionEventBus
 import net.asksakis.massdroidv2.domain.model.Artist
+import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.model.QueueItem
 import net.asksakis.massdroidv2.data.musicbrainz.MusicBrainzGenreResolver
@@ -607,7 +608,7 @@ class MixPlaybackOrchestrator @Inject constructor(
                 settings.webSearch -> SEARCHED_MIX_START_TIMEOUT_MS
                 else -> DESCRIBED_MIX_START_TIMEOUT_MS
             }
-            val run = aiMixDelivery.launch(scope, queueId, aiMixRequest(described, timeoutMs))
+            val run = aiMixDelivery.launch(scope, queueId, aiMixRequest(queueId, described, timeoutMs))
             val inTime = try {
                 withTimeoutOrNull(timeoutMs) { run.start.await() }
             } catch (e: CancellationException) {
@@ -686,8 +687,9 @@ class MixPlaybackOrchestrator @Inject constructor(
         }
     }
 
-    private fun aiMixRequest(described: String?, startWindowMs: Long) = AiMixRequest(
+    private fun aiMixRequest(queueId: String, described: String?, startWindowMs: Long) = AiMixRequest(
         described = described,
+        nowPlaying = if (described == null) null else playerRepository.currentItemOfPlayer(queueId)?.track?.takeIf { it.mediaType == MediaType.TRACK },
         startWindowMs = startWindowMs,
         discovery = smartMixDiscovery,
         recency = currentRecency(),

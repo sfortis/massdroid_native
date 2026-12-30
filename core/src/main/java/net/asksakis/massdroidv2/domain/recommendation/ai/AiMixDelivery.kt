@@ -110,7 +110,7 @@ internal enum class StartPhase { WAITING, SENDING, ABANDONED }
  * When the first [AiMixGenerator.START_TRACKS] tracks are ready the queue is replaced with them
  * and plays. Every later track is appended, one call per track, in the model's order.
  *
- * The appends end when the model's answer ends (at most [AiMixGenerator.MIX_LENGTH] tracks),
+ * The appends end when the model's answer ends (at most [AiMixGenerator.MAX_MIX_LENGTH] tracks),
  * when the queue no longer plays this mix (see [PlayerRepository.isGeneratedQueue]), after
  * [MAX_FAILED_APPENDS] failed appends in a row (a player that went away, a lost connection), or
  * when the caller cancels [AiMixRun.job], which a new Smart Mix or Genre Radio does before it

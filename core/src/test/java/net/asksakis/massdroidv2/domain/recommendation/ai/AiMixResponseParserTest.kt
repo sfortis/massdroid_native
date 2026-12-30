@@ -156,4 +156,12 @@ class AiMixResponseParserTest {
         assertEquals("an empty title is no artist-only line", null, parseAiMixLine("""{"artist": "Anna Vissi", "title": ""}""", json))
         assertEquals(AiMixLine.Header("Night", null), parseAiMixLine("""{"artist": "X", "name": "Night"}""", json))
     }
+
+    @Test
+    fun `the first line may carry the length the request asks for`() {
+        assertEquals(AiMixLine.Header("Dinner", null, 32), parse("""{"name": "Dinner", "tracks": 32}"""))
+        assertEquals(AiMixLine.Header("Dinner", null, 32), parse("""{"name": "Dinner", "tracks": "32"}"""))
+        assertEquals(AiMixLine.Header("Dinner", null, null), parse("""{"name": "Dinner", "tracks": "two hours"}"""))
+        assertEquals(AiMixLine.Header("Dinner", null, null), parse("""{"name": "Dinner", "tracks": 0}"""))
+    }
 }

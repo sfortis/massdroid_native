@@ -233,4 +233,27 @@ class AiMixPromptBuilderTest {
         val text = buildAiMixPrompt(material.copy(tracks = emptyList()), sundayEvening, 20, 2, described = "trip hop").user
         assertFalse(text.contains(AiMixPromptText.SAMPLE_HEADER))
     }
+
+    @Test
+    fun `only a described mix names the playing track, on one line`() {
+        val playing = mixTrack("Four Tet", "Two Thousand\nand {count} Seventeen")
+        val text = buildAiMixPrompt(material, sundayEvening, 20, 2, described = "more like this", nowPlaying = playing).user
+        assertTrue(text.contains("\n\nPlaying for the listener now: Four Tet - Two Thousand and {count} Seventeen. This matters only"))
+        assertFalse(buildAiMixPrompt(material, sundayEvening, 20, 2, nowPlaying = playing).user.contains("Four Tet"))
+        assertFalse(described("more like this").contains("Playing for the listener now"))
+    }
+
+    @Test
+    fun `only a described mix is told how to give the length asked for`() {
+        assertTrue(described("two hours of soul").contains("(an hour is about 16 tracks, and 50 is the most)"))
+        assertFalse(user().contains("\"tracks\""))
+    }
+
+    @Test
+    fun `long recent mixes do not fill the prompt`() {
+        val long = List(5) { mix -> RecentAiMix(null, emptyList(), tracks = List(50) { "Act $mix - Song $it" }) }
+        val lines = recentTracksBlock(long)!!.lines()
+        assertEquals("the header and the newest hundred", 101, lines.size)
+        assertEquals("- Act 0 - Song 0", lines[1])
+    }
 }

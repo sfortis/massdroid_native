@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.domain.recommendation.ai
 
+import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -33,7 +35,8 @@ private const val DATE_PATTERN = "EEEE yyyy-MM-dd"
  *
  * With [described], the listener's request for this one mix, the request replaces the direction
  * and the selection rules: no own track is marked or asked for, and the recent block lists
- * tracks. Pass the text through [sanitizeMixRequest] first.
+ * tracks. Pass the text through [sanitizeMixRequest] first. [nowPlaying] is named only there,
+ * for a request such as "more like this".
  *
  * Only artist names, track titles, set themes, the request and the day and time go into the text.
  */
@@ -43,12 +46,14 @@ fun buildAiMixPrompt(
     count: Int,
     ownCount: Int,
     described: String? = null,
+    nowPlaying: Track? = null,
 ): AiMixPrompt {
     val own = if (described != null) 0 else ownCount.coerceIn(0, material.tracks.count { it.reusable })
     // The prompt is English whatever the phone's language is, hence the fixed locale.
     val weekdayTime = DateTimeFormatter.ofPattern(WEEKDAY_TIME_PATTERN, Locale.ENGLISH).format(localNow)
     val blocks = buildList {
         add(AiMixPromptText.TIME_LINE.replace("{weekday_time}", weekdayTime))
+        if (described != null && nowPlaying != null) add(nowPlayingLine(nowPlaying))
         // A described mix may be built with no history at all.
         if (material.tracks.isNotEmpty()) add(sampleBlock(material.tracks, markOwn = own > 0))
         dislikeBlock(material.dislikedArtists)?.let(::add)
@@ -66,10 +71,14 @@ fun buildAiMixPrompt(
     return AiMixPrompt(system = AiMixPromptText.SYSTEM, user = blocks.joinToString("\n\n"))
 }
 
+private fun nowPlayingLine(track: Track): String =
+    AiMixPromptText.NOW_PLAYING.replace("{track}", "${promptName(trackFirstArtistName(track))} - ${promptName(track.name)}")
+
 /** The request goes in last, so nothing in it is taken for a placeholder. */
 private fun describedRules(count: Int, request: String): String = AiMixPromptText.DESCRIBED
     .replace("{count}", count.toString())
     .replace("{max_per_artist}", DESCRIBED_MAX_PER_ARTIST.toString())
+    .replace("{max_tracks}", AiMixGenerator.MAX_MIX_LENGTH.toString())
     .replace("{request}", request)
 
 /** What the system prompt says about the lookups in the listener's own music. */
@@ -107,9 +116,13 @@ internal fun recentBlock(mixes: List<RecentAiMix>): String? {
     return lines.joinToString("\n", prefix = AiMixPromptText.RECENT_HEADER + "\n")
 }
 
+/** The most tracks of recent mixes a prompt lists. Five mixes of the usual length stay below it. */
+private const val MAX_RECENT_TRACKS = 100
+
 /** The tracks of the newest [MATERIAL_RECENT_MIXES] recent mixes, each once, for a described mix. */
 internal fun recentTracksBlock(mixes: List<RecentAiMix>): String? {
     val lines = mixes.take(MATERIAL_RECENT_MIXES).flatMap { it.tracks }.map(::promptName).filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        .take(MAX_RECENT_TRACKS)
     if (lines.isEmpty()) return null
     return lines.joinToString("\n", prefix = AiMixPromptText.RECENT_TRACKS_HEADER + "\n") { "- $it" }
 }

@@ -194,4 +194,29 @@ class AiMixLibraryTest {
         assertEquals(30, listed.toSet().size)
         assertTrue("tracks past the first 100 are drawn", listed.any { it >= 100 })
     }
+
+    @Test
+    fun `with years only music of those years is listed, and none of an unknown year`() {
+        val rows = listOf(1989, 1990, 1999, 2000, null).map { mixTrack("A", "Of $it").copy(year = it) }
+        coEvery { music.getTracks(any(), 500, 0, any(), any(), any(), any()) } returns rows
+        fun titles(years: String) = run("library_tracks", """{"order": "random", $years}""").lines().drop(1).map { it.substringAfter("Of ").substringBefore(" ") }
+
+        assertEquals(listOf("1990", "1999"), titles(""""year_from": 1990, "year_to": 1999"""))
+        assertEquals(listOf("2000"), titles(""""year_from": 2000"""))
+        assertEquals(listOf("1989"), titles(""""year_to": 1989, "year_from": 0"""))
+        assertTrue(run("library_tracks", """{"order": "random", "year_from": 2000, "year_to": 1990}""").startsWith("Error: year_to is before"))
+    }
+
+    @Test
+    fun `years and a genre are both applied to albums`() {
+        genres("A" to listOf("jazz"), "B" to listOf("rock"))
+        val album = Album("7", "library", "Right", "library://album/7", artistNames = "A", year = 1995)
+        coEvery { music.getAlbums(any(), any(), any(), any(), any(), any(), any(), any()) } returns
+            listOf(album.copy(itemId = "8", artistNames = "B"), album.copy(itemId = "9", year = 2005), album)
+        coEvery { music.getAlbumTracks(any(), "library") } returns listOf(mixTrack("A", "Song"))
+
+        val lines = run("library_albums", """{"order": "random", "genre": "jazz", "year_from": 1990, "year_to": 1999}""").lines()
+
+        assertEquals(listOf("1 library albums:", "Album: A - Right (1995)"), lines.take(2))
+    }
 }

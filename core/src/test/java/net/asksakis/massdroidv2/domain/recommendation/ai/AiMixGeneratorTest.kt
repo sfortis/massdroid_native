@@ -946,4 +946,47 @@ class AiMixGeneratorTest {
         assertEquals(10, describedEvents().titles().size)
         assertEquals(listOf(0), sent.map { it.tools.size })
     }
+
+    private fun headerAsking(tracks: Int) = """{"name": "Long", "tracks": $tracks}"""
+
+    @Test
+    fun `a described mix is as long as its request asks, up to a limit`() {
+        fun endless(asked: Int) = flow {
+            emit(headerAsking(asked))
+            var sent = 0
+            while (true) emit(pick("Act ${sent++}"))
+        }
+        for ((asked, length) in listOf(32 to 32, 5 to 5, 1 to AiMixGenerator.START_TRACKS, 500 to AiMixGenerator.MAX_MIX_LENGTH)) {
+            answer(endless(asked))
+            assertEquals("asked for $asked", length, describedEvents().titles().size)
+        }
+    }
+
+    @Test
+    fun `a plain mix keeps its length whatever the model writes`() {
+        answer(flow {
+            emit(headerAsking(40))
+            var sent = 0
+            while (true) emit(pick("Act ${sent++}"))
+        })
+        assertEquals(AiMixGenerator.MIX_LENGTH, events().titles().size)
+    }
+
+    @Test
+    fun `a short mix that is complete is not asked for again`() {
+        answer(flowOf(headerAsking(4), pick("A"), pick("B"), pick("C"), pick("D")))
+        assertEquals(4, describedEvents().titles().size)
+        verify(exactly = 1) { client.streamText(any(), any(), any()) }
+    }
+
+    @Test
+    fun `the playing track of the request reaches the prompt`() {
+        val sent = slot<AiTextRequest>()
+        every { client.streamText(any(), capture(sent), any()) } returns flowOf(*tenPicks.toTypedArray())
+        val request = AiMixRequest(
+            0.5, recency(), now, LocalDateTime.of(2026, 12, 6, 21, 30), Random(1), "more like this", nowPlaying = mixTrack("Four Tet", "Parallel"),
+        )
+        runBlocking { withTimeout(10_000) { generator.build(request).toList() } }
+        assertTrue(sent.captured.userPrompt.contains("Playing for the listener now: Four Tet - Parallel."))
+    }
 }

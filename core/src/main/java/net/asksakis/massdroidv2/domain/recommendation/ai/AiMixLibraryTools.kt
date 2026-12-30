@@ -92,6 +92,7 @@ internal class AiMixLibrary(
                 choice("order", LIBRARY_ORDERS.keys)
                 text("search", "Only tracks whose title or artist matches this text.")
                 genre()
+                years()
                 limit(MAX_TRACKS)
             },
         ),
@@ -103,6 +104,7 @@ internal class AiMixLibrary(
                 choice("order", LIBRARY_ORDERS.keys)
                 text("search", "Only albums whose title or artist matches this text.")
                 genre()
+                years()
                 limit(MAX_ALBUMS)
             },
         ),
@@ -172,7 +174,7 @@ internal class AiMixLibrary(
 
     private suspend fun libraryTracks(args: JsonObject): String {
         val genre = genreFilter(args)
-        val tracks = inOrder(args.limitArgument(DEFAULT_TRACKS, MAX_TRACKS), genre, ::trackFirstArtistName) { limit, offset ->
+        val tracks = inOrder(args.limitArgument(DEFAULT_TRACKS, MAX_TRACKS), genre, ::trackFirstArtistName, args.yearsArgument(), { it.year }) { limit, offset ->
             musicRepository.getTracks(
                 search = args.textArgument("search"),
                 limit = limit,
@@ -186,7 +188,7 @@ internal class AiMixLibrary(
 
     private suspend fun libraryAlbums(args: JsonObject): String {
         val genre = genreFilter(args)
-        val albums = inOrder(args.limitArgument(DEFAULT_ALBUMS, MAX_ALBUMS), genre, { it.artistNames.substringBefore(",").trim() }) { limit, offset ->
+        val albums = inOrder(args.limitArgument(DEFAULT_ALBUMS, MAX_ALBUMS), genre, { it.artistNames.substringBefore(",").trim() }, args.yearsArgument(), { it.year }) { limit, offset ->
             musicRepository.getAlbums(
                 search = args.textArgument("search"),
                 limit = limit,
@@ -208,21 +210,25 @@ internal class AiMixLibrary(
     }
 
     /**
-     * The first [limit] items [page] gives, or with a [genre] the first [limit] of that genre. The
-     * server cannot filter by it, so the library is then read in its order until there are enough.
+     * The first [limit] items [page] gives, or the first [limit] of the [genre] and the [years].
+     * The server cannot filter by them, so the library is then read in its order until there are
+     * enough. An item with no known year is left out when years are asked for.
      */
     private suspend fun <T> inOrder(
         limit: Int,
         genre: AiMixGenreFilter?,
         artistOf: (T) -> String,
+        years: IntRange?,
+        yearOf: (T) -> Int?,
         page: suspend (limit: Int, offset: Int) -> List<T>,
     ): List<T> {
-        if (genre == null) return page(limit, 0)
+        if (genre == null && years == null) return page(limit, 0)
         // A set: the random order is drawn again for every page, so an item can come twice.
         val kept = LinkedHashSet<T>()
         for (index in 0 until SCAN_PAGES) {
             val rows = page(SCAN_PAGE, index * SCAN_PAGE)
-            kept += genre.keep(rows, artistOf)
+            val fromYears = if (years == null) rows else rows.filter { row -> yearOf(row)?.let { it in years } == true }
+            kept += genre?.keep(fromYears, artistOf) ?: fromYears
             if (rows.size < SCAN_PAGE || kept.size >= limit) break
         }
         return kept.take(limit)
@@ -320,7 +326,7 @@ internal class AiMixLibrary(
         private const val ARTIST_TRACKS = 30
         private const val PARALLEL_ALBUMS = 4
 
-        /** With a genre the library is read in pages of this size, and at most this many of them. */
+        /** With a genre or years the library is read in pages of this size, and at most this many of them. */
         private const val SCAN_PAGE = 500
         private const val SCAN_PAGES = 4
 

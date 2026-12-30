@@ -49,13 +49,15 @@ import net.asksakis.massdroidv2.ui.components.rememberVoiceInput
 /** The length from which the field counts its characters; before it the limit is far away. */
 private const val COUNTER_FROM_CHARS = MAX_MIX_REQUEST_CHARS - 50
 
-/** One is shown in the empty field each time the sheet opens: a mood, an era, an occasion, an artist. */
+/** One is shown in the empty field each time the sheet opens: a mood, an era, an occasion, an artist, a length. */
 private val EXAMPLES = listOf(
     "calm music for a rainy evening",
     "80s synth pop, but not the big hits",
     "something upbeat for cooking",
     "artists similar to Massive Attack",
-    "instrumental music to focus on work"
+    "instrumental music to focus on work",
+    "two hours of soul for a dinner with friends",
+    "more like the track that is playing"
 )
 
 /** The examples for a provider whose model can look into the listener's own library and listening. */
