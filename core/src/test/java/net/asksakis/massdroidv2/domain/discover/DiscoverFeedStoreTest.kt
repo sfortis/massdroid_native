@@ -165,7 +165,9 @@ class DiscoverFeedStoreTest {
     @Test
     fun `an account switch drops the feed and the mix context`() = runBlocking {
         coEvery { cache.load() } returns null
-        coEvery { orchestrator.buildFeed() } returns feed(liveSection)
+        // Only the first build is the old account's. A later one, started when the connection is
+        // seen after the switch, is the new account's and has nothing to show here.
+        coEvery { orchestrator.buildFeed() } returnsMany listOf(feed(liveSection), feed())
         val store = store()
         val viewer = launch(Dispatchers.Default) { store.state.collect {} }
         store.activate()
