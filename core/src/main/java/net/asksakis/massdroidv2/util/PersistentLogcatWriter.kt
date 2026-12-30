@@ -4,11 +4,15 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -172,7 +176,7 @@ object PersistentLogcatWriter {
                     // may end mid-line.
                     val copied = runCatching {
                         zip.putNextEntry(ZipEntry(file.name))
-                        file.inputStream().use { it.copyTo(zip) }
+                        file.inputStream().use { copyWithoutLogins(it, zip) }
                         zip.closeEntry()
                     }
                     if (copied.isSuccess) {
@@ -204,6 +208,21 @@ object PersistentLogcatWriter {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to build share intent: ${e.message}")
             null
+        }
+    }
+
+    /**
+     * Copies a log for sharing, with every web address in it free of its login and its query. A
+     * radio station added by its address has that address in its uri, and many lines name the uri
+     * of what they play, so it is taken out here for all of them.
+     */
+    @VisibleForTesting
+    internal fun copyWithoutLogins(log: InputStream, shared: OutputStream) {
+        // One byte per character both ways, so a line cut inside a letter by the rotation stays as it is.
+        log.bufferedReader(Charsets.ISO_8859_1).forEachLine { line ->
+            val clean = if ("://" in line) MediaIdentity.withoutAddressLogins(line) else line
+            shared.write(clean.toByteArray(Charsets.ISO_8859_1))
+            shared.write('\n'.code)
         }
     }
 

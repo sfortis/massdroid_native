@@ -270,7 +270,7 @@ object MediaIdentity {
     // The addresses Music Assistant takes as an item id (BUILTIN_URL_SCHEMES in its helpers/uri.py).
     private const val ADDRESS_SCHEME = "(?:https?|rtsp|rtmp)://"
     private val WEB_ADDRESS = Regex("^$ADDRESS_SCHEME", RegexOption.IGNORE_CASE)
-    private val ADDRESS_IN_TEXT = Regex("($ADDRESS_SCHEME)[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+    private val ADDRESS_IN_TEXT = Regex("($ADDRESS_SCHEME)[^\\s\"<>]+", RegexOption.IGNORE_CASE)
     private val WEB_ADDRESS_ITEM = Regex("^[^:/]+://[^/]+/$ADDRESS_SCHEME", RegexOption.IGNORE_CASE)
 
     /**
@@ -282,7 +282,10 @@ object MediaIdentity {
     private fun withoutAddressSecrets(uri: String): String =
         addressWithoutSecrets(uri, scheme = WEB_ADDRESS_ITEM.find(uri)?.value)
 
-    /** [text] for a log or a message: every web address in it loses its login and its query. */
+    /**
+     * [text] for a log or a message: every web address in it loses its login and its query. An
+     * apostrophe belongs to the address, because a password or a query may hold one.
+     */
     fun withoutAddressLogins(text: String): String =
         ADDRESS_IN_TEXT.replace(text) { addressWithoutSecrets(it.value, scheme = it.groupValues[1]) }
 
@@ -293,7 +296,8 @@ object MediaIdentity {
         val location = address.substringBefore('?')
         val query = address.substringAfter('?', "")
         val host = location.substringBefore('/').substringAfterLast('@')
-        val path = location.substring(location.substringBefore('/').length)
+        // A relay takes the address of another stream as its path, with a login of its own.
+        val path = withoutAddressLogins(location.substring(location.substringBefore('/').length))
         val queryMark = if (query.isEmpty()) "" else "#" + Integer.toHexString(query.hashCode())
         return scheme + host + path + queryMark
     }

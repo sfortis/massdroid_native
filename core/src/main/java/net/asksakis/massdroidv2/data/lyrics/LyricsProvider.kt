@@ -18,6 +18,7 @@ import net.asksakis.massdroidv2.data.websocket.MaCommands
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -83,7 +84,7 @@ class LyricsProvider @Inject constructor(
         val texts = answer as? JsonArray ?: return LyricsState.Failed
         val content = normalizeLyricsResult(plain = texts.textAt(0), lrc = texts.textAt(1))
         synchronized(answers) { answers[key] = content }
-        Log.d(TAG, "Lyrics for ${track.uri}: ${content?.let { it::class.simpleName } ?: "none"}")
+        Log.d(TAG, "Lyrics for ${MediaIdentity.withoutAddressLogins(track.uri)}: ${content?.let { it::class.simpleName } ?: "none"}")
         return stateOf(content)
     }
 

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
+import net.asksakis.massdroidv2.util.PersistentLogcatWriter
 import org.junit.Test
 
 /**
@@ -106,5 +107,27 @@ class CommandLogRedactionTest {
         assertThat(rendered).contains("5046ad54")
         assertThat(rendered).contains("40")
         assertThat(rendered).doesNotContain("<redacted>")
+    }
+
+    @Test
+    fun `an apostrophe does not end the address, and an address inside another one loses its login too`() {
+        val login = MediaIdentity.withoutAddressLogins("Playing https://me:it's-secret@host.example/live now")
+        val query = MediaIdentity.withoutAddressLogins("Playing https://host.example/live?token=ab'cd now")
+        val relay = MediaIdentity.withoutAddressLogins("https://relay.example/https://me:s3cret@host.example/live")
+
+        assertThat(login).isEqualTo("Playing https://host.example/live now")
+        assertThat(query).matches("Playing https://host\\.example/live#[0-9a-f]+ now")
+        assertThat(relay).isEqualTo("https://relay.example/https://host.example/live")
+    }
+
+    @Test
+    fun `a shared log holds no login, and every other byte of it stays`() {
+        val log = "12:00 Playing builtin://radio/https://me:s3cret@host.example/live\n12:01 Μουσική library://track/5\n"
+        val shared = java.io.ByteArrayOutputStream()
+
+        PersistentLogcatWriter.copyWithoutLogins(log.toByteArray().inputStream(), shared)
+
+        assertThat(shared.toString("UTF-8"))
+            .isEqualTo("12:00 Playing builtin://radio/https://host.example/live\n12:01 Μουσική library://track/5\n")
     }
 }

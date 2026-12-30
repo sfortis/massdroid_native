@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -101,8 +102,9 @@ class MaWebSocketAuthBindingTest {
 
     private fun refusal(id: String) = """{"message_id":"$id","error_code":20,"details":"Invalid token"}"""
 
+    /** Watching from this call on: a report that comes before a later start would be lost. */
     private fun kotlinx.coroutines.CoroutineScope.watchRejections() =
-        launch { client.rejectedTokens.collect { rejected += it } }
+        launch(start = CoroutineStart.UNDISPATCHED) { client.rejectedTokens.collect { rejected += it } }
 
     @Test
     fun `a refused token is reported with the server that greeted its socket`() = runBlocking {
