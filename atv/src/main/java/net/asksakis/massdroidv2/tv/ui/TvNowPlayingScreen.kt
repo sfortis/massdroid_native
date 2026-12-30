@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.tv.ui
 
+import net.asksakis.massdroidv2.data.lyrics.LyricsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -508,15 +509,15 @@ private const val BAR_FADE_MS = 250
  * controls; the lines follow the playback position by themselves.
  */
 @Composable
-private fun LyricsPanel(lyrics: TvLyrics, elapsed: () -> Double, modifier: Modifier = Modifier) {
+private fun LyricsPanel(lyrics: LyricsState, elapsed: () -> Double, modifier: Modifier = Modifier) {
     val messageStyle = MaterialTheme.typography.bodyLarge
     val messageColor = MaterialTheme.colorScheme.onSurfaceVariant
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         when (lyrics) {
-            TvLyrics.Loading -> Text("Loading lyrics\u2026", style = messageStyle, color = messageColor)
-            TvLyrics.None -> Text("No lyrics available", style = messageStyle, color = messageColor)
-            TvLyrics.Failed -> Text("Couldn't load the lyrics", style = messageStyle, color = messageColor)
-            is TvLyrics.Ready -> when (val content = lyrics.content) {
+            LyricsState.Pending, LyricsState.Loading -> Text("Loading lyrics\u2026", style = messageStyle, color = messageColor)
+            LyricsState.Unavailable -> Text("No lyrics available", style = messageStyle, color = messageColor)
+            LyricsState.Failed -> Text("Couldn't load the lyrics", style = messageStyle, color = messageColor)
+            is LyricsState.Ready -> when (val content = lyrics.content) {
                 is LyricsProvider.LyricsContent.Synced -> {
                     val lines = remember(content) { content.parsedLines.map { SyncedLyricLine(it.timeMs, it.text) } }
                     SyncedLyrics(
@@ -538,8 +539,6 @@ private fun LyricsPanel(lyrics: TvLyrics, elapsed: () -> Double, modifier: Modif
                     style = messageStyle.copy(color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center),
                     visibleLines = PLAIN_LYRICS_LINES
                 )
-                LyricsProvider.LyricsContent.None ->
-                    Text("No lyrics available", style = messageStyle, color = messageColor)
             }
         }
     }

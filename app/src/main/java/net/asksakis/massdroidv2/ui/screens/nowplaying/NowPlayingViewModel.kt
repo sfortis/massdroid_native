@@ -1,5 +1,12 @@
 package net.asksakis.massdroidv2.ui.screens.nowplaying
 
+import net.asksakis.massdroidv2.domain.model.QueueState
+import kotlinx.coroutines.flow.update
+import net.asksakis.massdroidv2.data.lyrics.LyricsState
+import net.asksakis.massdroidv2.presentation.userMessage
+import net.asksakis.massdroidv2.domain.player.QueueModeOutcome
+import net.asksakis.massdroidv2.domain.player.QueueModeActions
+import net.asksakis.massdroidv2.playback.PlayPauseState
 import net.asksakis.massdroidv2.domain.model.indexAt
 import net.asksakis.massdroidv2.domain.player.MediaPlaybackActions
 import net.asksakis.massdroidv2.ui.launchPlayback
@@ -39,10 +46,8 @@ import net.asksakis.massdroidv2.domain.feedback.TrackLiker
 import net.asksakis.massdroidv2.data.sendspin.SendspinState
 import net.asksakis.massdroidv2.playback.SleepTimerBridge
 import net.asksakis.massdroidv2.data.sendspin.SyncState
-import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.domain.model.Chapter
 import net.asksakis.massdroidv2.domain.model.MediaType
-import net.asksakis.massdroidv2.domain.model.QueueSource
 import net.asksakis.massdroidv2.domain.model.Playlist
 import net.asksakis.massdroidv2.domain.model.SmartPlaylistSeed
 import net.asksakis.massdroidv2.domain.model.SmartPlaylistSeedKind
@@ -52,12 +57,10 @@ import net.asksakis.massdroidv2.domain.playlist.SmartPlaylistSeedController
 import net.asksakis.massdroidv2.domain.player.QueueTransfer
 import net.asksakis.massdroidv2.domain.player.QueueTransferOutcome
 import net.asksakis.massdroidv2.domain.player.userMessage
-import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.playback.OfflinePlayPausePolicy
 import net.asksakis.massdroidv2.domain.model.PlayerConfig
 import net.asksakis.massdroidv2.domain.model.QueueItem
 import net.asksakis.massdroidv2.domain.model.SendspinAudioFormat
-import net.asksakis.massdroidv2.domain.model.RepeatMode
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
@@ -81,29 +84,6 @@ data class AutoplayButtonState(
     val enabled: Boolean,
     val dynamicSource: DynamicQueueSource?
 )
-
-/**
- * Why shuffle and repeat do nothing while the queue is dynamic.
- *
- * A queue is dynamic when one of the things it was filled from feeds it on demand, which
- * means a smart playlist or a radio, and the server then refuses both commands because
- * that source is already deciding the order. It is NOT Don't Stop the Music: the two are
- * separate flags and happened to be on together when this was first written, which is how
- * an earlier version of this message came to name the wrong one.
- *
- * It names the action that was refused and the kind of thing that refused it, and stops
- * there. Three earlier attempts added a clause explaining what the source does instead,
- * and none of them read well: the kind of source is the reason, so saying it twice only
- * made the line longer.
- */
-private fun dynamicQueueMessage(action: String, source: QueueSource?): String {
-    val kind = when (source?.mediaType) {
-        MediaType.RADIO -> "a radio"
-        MediaType.PLAYLIST -> "a smart playlist"
-        else -> "this queue"
-    }
-    return "Can't $action $kind"
-}
 
 /**
  * Compact projection of [QueueState] used as a `distinctUntilChanged`
@@ -179,21 +159,6 @@ data class AdjacentArtworkUi(
     val nextImageUrl: String?
 )
 
-enum class LyricsAvailability {
-    UNKNOWN,
-    LOADING,
-    AVAILABLE,
-    UNAVAILABLE
-}
-
-sealed interface LyricsEntry {
-    data object Unresolved : LyricsEntry
-    data object Loading : LyricsEntry
-    data object Unavailable : LyricsEntry
-    data object Failed : LyricsEntry
-    data class Ready(val content: LyricsProvider.LyricsContent) : LyricsEntry
-}
-
 /**
  * Whether this queue item can be a smart playlist seed: a music track, not an audiobook, an
  * episode or a stream. A media type the app does not know also parses to TRACK, so the uri
@@ -214,7 +179,9 @@ class NowPlayingViewModel @Inject constructor(
     aboutTextResolver: AboutTextResolver,
     private val settingsRepository: net.asksakis.massdroidv2.domain.repository.SettingsRepository,
     private val wsClient: MaWebSocketClient,
-    private val lyricsProvider: LyricsProvider,
+    lyricsProvider: LyricsProvider,
+    playPauseState: PlayPauseState,
+    private val queueModes: QueueModeActions,
     private val sendspinManager: net.asksakis.massdroidv2.data.sendspin.SendspinManager,
     private val volumeCoordinator: net.asksakis.massdroidv2.data.sendspin.SendspinVolumeCoordinator,
     val acoustic: net.asksakis.massdroidv2.data.sendspin.AcousticCalibrationCoordinator,
@@ -254,24 +221,9 @@ class NowPlayingViewModel @Inject constructor(
 
     /**
      * The play/pause button. With MA down and this phone selected it follows the phone's
-     * own output, and a pause of that output may go through; see [OfflinePlayPausePolicy].
+     * own output, and a pause of that output may go through; see [PlayPauseState].
      */
-    val playPauseButton: StateFlow<OfflinePlayPausePolicy.Button> = combine(
-        wsClient.connectionState,
-        selectedPlayer,
-        sendspinClientId,
-        sendspinManager.streamActive,
-        sendspinManager.syncState,
-    ) { connection, player, localPlayerId, streamActive, syncState ->
-        OfflinePlayPausePolicy.button(
-            maConnected = connection is ConnectionState.Connected,
-            serverPlaying = player?.state == PlaybackState.PLAYING,
-            localPlayerId = localPlayerId,
-            selectedPlayerId = player?.playerId,
-            streamActive = streamActive,
-            outputIdle = syncState == SyncState.IDLE,
-        )
-    }.distinctUntilChanged().stateIn(
+    val playPauseButton: StateFlow<OfflinePlayPausePolicy.Button> = playPauseState.selected.stateIn(
         viewModelScope,
         // Eagerly, because playPause() reads the value for the direction of the tap.
         SharingStarted.Eagerly,
@@ -321,59 +273,18 @@ class NowPlayingViewModel @Inject constructor(
     val isLoadingSmartPlaylists: StateFlow<Boolean> = smartPlaylistSeeds.isLoading
     val smartPlaylistPendingId: StateFlow<String?> = smartPlaylistSeeds.pendingPlaylistId
 
-    private val _lyricsEntries = MutableStateFlow<Map<String, LyricsEntry>>(emptyMap())
     private val _lyricsTimingOffsetMs = MutableStateFlow(0)
     val lyricsTimingOffsetMs: StateFlow<Int> = _lyricsTimingOffsetMs.asStateFlow()
-    private var lyricsLoadJob: Job? = null
-    private var inFlightLyricsUri: String? = null
+    private val lyricsRetries = MutableStateFlow(0)
 
-    private val currentLyricsTrackFlow: StateFlow<Track?> =
-        // Source the lyrics track from the queue alone. The previous
-        // combine also gated on selectedPlayer.currentMedia.uri to
-        // catch the case where the player is mid-switch and the
-        // queue's "current" track no longer matches what's actually
-        // streaming. In practice the player object emits stale or
-        // briefly null currentMedia values on every server-side seek
-        // (PLAYER_UPDATED -> intermediate state -> PLAYER_UPDATED),
-        // which made the lyrics flow drop to null for ~1s and the
-        // lyrics icon flash UNKNOWN -> AVAILABLE on each scrub. The
-        // queue's currentItem.track is the authoritative identity for
-        // lyrics ownership, so sticking to it keeps the icon stable
-        // while the actual playback path settles.
-        queueState
-            // Audiobooks are not songs: never resolve/show lyrics for them.
-            .map { it?.currentItem?.track?.takeUnless { t -> t.mediaType == MediaType.AUDIOBOOK } }
-            .distinctUntilChanged { old, new -> old?.uri == new?.uri }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    val currentLyricsTrackUri: StateFlow<String?> =
-        currentLyricsTrackFlow
-            .map { it?.uri }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    val currentLyricsEntry: StateFlow<LyricsEntry> =
-        combine(currentLyricsTrackUri, _lyricsEntries) { uri, entries ->
-            uri?.let { entries[it] } ?: LyricsEntry.Unresolved
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, LyricsEntry.Unresolved)
-
-    val lyrics: StateFlow<LyricsProvider.LyricsContent> =
-        currentLyricsEntry
-            .map { entryToContent(it) }
-            .stateIn(
-                viewModelScope,
-                SharingStarted.Eagerly,
-                LyricsProvider.LyricsContent.None
-            )
-
-    val lyricsAvailability: StateFlow<LyricsAvailability> =
-        currentLyricsEntry
-            .map { entryToAvailability(it) }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, LyricsAvailability.UNKNOWN)
-
-    val isLoadingLyrics: StateFlow<Boolean> =
-        currentLyricsEntry
-            .map { it is LyricsEntry.Unresolved || it is LyricsEntry.Loading }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    /**
+     * The playing track's lyrics, loaded while the player is open so the lyrics icon can show
+     * whether there are any. The track comes from the queue alone: a player's current media is
+     * empty for a moment on every seek, which made the icon flash.
+     */
+    val lyrics: StateFlow<LyricsState> = lyricsProvider
+        .follow(queueState.map { it?.currentItem?.track }, lyricsRetries)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, LyricsState.Pending)
 
     private val _error = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val error: SharedFlow<String> = _error.asSharedFlow()
@@ -650,22 +561,8 @@ class NowPlayingViewModel @Inject constructor(
             sendspinAudioFormat.collect { cachedSendspinAudioFormat = it }
         }
         viewModelScope.launch {
-            currentLyricsTrackFlow.collectLatest { track: Track? ->
-                val targetUri = track?.uri ?: return@collectLatest
-                _lyricsTimingOffsetMs.value = 0
-
-                val currentEntry = _lyricsEntries.value[targetUri]
-                if (currentEntry is LyricsEntry.Ready ||
-                    currentEntry is LyricsEntry.Unavailable ||
-                    currentEntry is LyricsEntry.Loading
-                ) {
-                    return@collectLatest
-                }
-
-                delay(300) // debounce quick skips and transient queue/currentMedia mismatch
-                val stableTrack = currentLyricsTrackFlow.value?.takeIf { it.uri == targetUri } ?: return@collectLatest
-                loadLyricsInternal(stableTrack)
-            }
+            // The offset corrects one track's lyrics, so the next track starts without it.
+            queueState.map { it?.currentItem?.track?.uri }.distinctUntilChanged().collect { _lyricsTimingOffsetMs.value = 0 }
         }
         viewModelScope.launch {
             // Adjacent artwork (previous/next) is sourced from the
@@ -1184,20 +1081,13 @@ class NowPlayingViewModel @Inject constructor(
         }
     }
 
-    fun toggleShuffle() {
+    fun toggleShuffle() = changeQueueMode { queueModes.toggleShuffle(it) }
+
+    fun cycleRepeat() = changeQueueMode { queueModes.cycleRepeat(it) }
+
+    private fun changeQueueMode(change: suspend (QueueState) -> QueueModeOutcome) {
         val queue = queueState.value ?: return
-        if (queue.isDynamic) {
-            _error.tryEmit(dynamicQueueMessage("shuffle", queue.source))
-            return
-        }
-        viewModelScope.launch {
-            try {
-                musicRepository.shuffleQueue(queue.queueId, !queue.shuffleEnabled)
-            } catch (e: Exception) {
-                Log.w(TAG, "toggleShuffle failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't change shuffle"))
-            }
-        }
+        viewModelScope.launch { change(queue).userMessage()?.let { _error.tryEmit(it) } }
     }
 
     fun toggleFavorite() {
@@ -1298,137 +1188,9 @@ class NowPlayingViewModel @Inject constructor(
 
     fun createSmartPlaylist(name: String) = smartPlaylistSeeds.create(name)
 
+    /** Asks again after a failure; in every other state the answer is here or on its way. */
     fun loadLyrics() {
-        val track = currentLyricsTrack() ?: return
-        when (_lyricsEntries.value[track.uri]) {
-            is LyricsEntry.Ready,
-            LyricsEntry.Unavailable,
-            LyricsEntry.Loading -> return
-            LyricsEntry.Unresolved,
-            LyricsEntry.Failed,
-            null -> Unit
-        }
-        loadLyricsInternal(track)
-    }
-
-    private fun loadLyricsInternal(track: Track) {
-        val entry = _lyricsEntries.value[track.uri]
-        val sameTrackInFlight = track.uri == inFlightLyricsUri && lyricsLoadJob?.isActive == true
-        if (sameTrackInFlight || entry is LyricsEntry.Loading) return
-        lyricsLoadJob?.cancel()
-        lyricsLoadJob = viewModelScope.launch {
-            fetchAndStoreLyrics(track)
-        }
-    }
-
-    private suspend fun fetchAndStoreLyrics(track: Track) {
-        val expectedTrackUri = track.uri
-        inFlightLyricsUri = expectedTrackUri
-        try {
-            Log.d(TAG, "lyrics load start uri=${track.uri}")
-            val embeddedPlain = track.lyrics?.takeIf { it.isNotBlank() }
-            val embeddedLrc = track.lrcLyrics?.takeIf { it.isNotBlank() }
-            if (embeddedPlain != null || embeddedLrc != null) {
-                val normalized = LyricsProvider.normalizeLyricsResult(
-                    plain = embeddedPlain,
-                    lrc = embeddedLrc
-                )
-                backfillCurrentTrackLyrics(normalized)
-                if (normalized == LyricsProvider.LyricsContent.None) {
-                    putLyricsEntry(expectedTrackUri, LyricsEntry.Unavailable)
-                } else {
-                    putLyricsEntry(expectedTrackUri, LyricsEntry.Ready(normalized))
-                }
-                Log.d(TAG, "lyrics availability=${entryToAvailability(_lyricsEntries.value[expectedTrackUri] ?: LyricsEntry.Unresolved)} uri=${track.uri} ${describeLyricsContent(normalized)} source=embedded")
-                return
-            }
-            putLyricsEntry(expectedTrackUri, LyricsEntry.Loading)
-            when (val result = lyricsProvider.fetchLyrics(track.itemId, track.provider, track.uri)) {
-                is LyricsProvider.FetchResult.Found -> {
-                    backfillCurrentTrackLyrics(result.lyrics)
-                    putLyricsEntry(expectedTrackUri, LyricsEntry.Ready(result.lyrics))
-                    Log.d(TAG, "lyrics availability=AVAILABLE uri=${track.uri} ${describeLyricsContent(result.lyrics)}")
-                }
-                LyricsProvider.FetchResult.NotFound -> {
-                    putLyricsEntry(expectedTrackUri, LyricsEntry.Unavailable)
-                    Log.d(TAG, "lyrics availability=UNAVAILABLE uri=${track.uri}")
-                }
-                LyricsProvider.FetchResult.Failed -> {
-                    putLyricsEntry(expectedTrackUri, LyricsEntry.Failed)
-                    Log.d(TAG, "lyrics availability=UNKNOWN uri=${track.uri} reason=failed")
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "loadLyrics failed: ${e.message}")
-            putLyricsEntry(expectedTrackUri, LyricsEntry.Failed)
-            Log.d(TAG, "lyrics availability=UNKNOWN uri=$expectedTrackUri reason=exception")
-        } finally {
-            if (inFlightLyricsUri == expectedTrackUri) {
-                inFlightLyricsUri = null
-            }
-        }
-    }
-
-    private fun putLyricsEntry(trackUri: String, entry: LyricsEntry) {
-        val updated = LinkedHashMap(_lyricsEntries.value)
-        updated.remove(trackUri)
-        updated[trackUri] = entry
-        while (updated.size > 24) {
-            val iterator = updated.entries.iterator()
-            if (!iterator.hasNext()) break
-            iterator.next()
-            iterator.remove()
-        }
-        _lyricsEntries.value = updated
-    }
-
-    private fun describeLyricsContent(content: LyricsProvider.LyricsContent): String = when (content) {
-        LyricsProvider.LyricsContent.None -> "plain=false synced=false"
-        is LyricsProvider.LyricsContent.Plain -> "plain=true synced=false"
-        is LyricsProvider.LyricsContent.Synced -> "plain=false synced=true"
-    }
-
-    private fun backfillCurrentTrackLyrics(content: LyricsProvider.LyricsContent) {
-        when (content) {
-            LyricsProvider.LyricsContent.None -> {
-                playerRepository.updateCurrentTrackLyrics(
-                    plainLyrics = null,
-                    lrcLyrics = null
-                )
-            }
-            is LyricsProvider.LyricsContent.Plain -> {
-                playerRepository.updateCurrentTrackLyrics(
-                    plainLyrics = content.text,
-                    lrcLyrics = null
-                )
-            }
-            is LyricsProvider.LyricsContent.Synced -> {
-                playerRepository.updateCurrentTrackLyrics(
-                    plainLyrics = null,
-                    lrcLyrics = content.rawLrc
-                )
-            }
-        }
-    }
-
-    private fun currentLyricsTrack(): Track? {
-        return currentLyricsTrackFlow.value
-    }
-
-    private fun entryToAvailability(entry: LyricsEntry): LyricsAvailability = when (entry) {
-        LyricsEntry.Unresolved,
-        LyricsEntry.Failed -> LyricsAvailability.UNKNOWN
-        LyricsEntry.Loading -> LyricsAvailability.LOADING
-        LyricsEntry.Unavailable -> LyricsAvailability.UNAVAILABLE
-        is LyricsEntry.Ready -> LyricsAvailability.AVAILABLE
-    }
-
-    private fun entryToContent(entry: LyricsEntry): LyricsProvider.LyricsContent = when (entry) {
-        is LyricsEntry.Ready -> entry.content
-        LyricsEntry.Unresolved,
-        LyricsEntry.Loading,
-        LyricsEntry.Unavailable,
-        LyricsEntry.Failed -> LyricsProvider.LyricsContent.None
+        if (lyrics.value == LyricsState.Failed) lyricsRetries.update { it + 1 }
     }
 
     fun removeCurrentTrackFromPlaylist(playlist: Playlist, onDone: () -> Unit = {}) {
@@ -1461,27 +1223,6 @@ class NowPlayingViewModel @Inject constructor(
                 val outcome = queueTransfer.moveAndFollow(sourceQueueId, targetPlayerId)
                 if (outcome is QueueTransferOutcome.Failed) Log.w(TAG, "transferQueue failed: ${outcome.cause.message}")
                 _error.tryEmit(outcome.userMessage())
-            }
-        }
-    }
-
-    fun cycleRepeat() {
-        val queue = queueState.value ?: return
-        if (queue.isDynamic) {
-            _error.tryEmit(dynamicQueueMessage("repeat", queue.source))
-            return
-        }
-        val nextMode = when (queue.repeatMode) {
-            RepeatMode.OFF -> RepeatMode.ALL
-            RepeatMode.ALL -> RepeatMode.ONE
-            RepeatMode.ONE -> RepeatMode.OFF
-        }
-        viewModelScope.launch {
-            try {
-                musicRepository.repeatQueue(queue.queueId, nextMode)
-            } catch (e: Exception) {
-                Log.w(TAG, "cycleRepeat failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't change repeat"))
             }
         }
     }

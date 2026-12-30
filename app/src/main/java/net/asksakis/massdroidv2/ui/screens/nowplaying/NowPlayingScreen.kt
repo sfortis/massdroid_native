@@ -27,7 +27,6 @@ import net.asksakis.massdroidv2.ui.components.MdIconButton
 
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
-import android.util.Log
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -167,7 +166,6 @@ fun NowPlayingScreen(
     var showTransferSheet by rememberSaveable { mutableStateOf(false) }
     var showLyricsSheet by rememberSaveable { mutableStateOf(false) }
     val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
-    val isLoadingLyrics by viewModel.isLoadingLyrics.collectAsStateWithLifecycle()
     val about by viewModel.about.collectAsStateWithLifecycle()
     val showAboutText by viewModel.showAboutText.collectAsStateWithLifecycle()
     // The sheet keeps the last text it was opened on, so it does not empty while the next
@@ -408,10 +406,6 @@ fun NowPlayingScreen(
                         viewModel.loadPlaylists(force = true)
                     },
                     onShowLyrics = {
-                        Log.d(
-                            "LyricsDbg",
-                            "request open portrait uri=${currentTrack?.uri} title=${currentTrack?.name} isForeground=$isForeground"
-                        )
                         showLyricsSheet = true
                         viewModel.loadLyrics()
                     },
@@ -445,10 +439,6 @@ fun NowPlayingScreen(
                         viewModel.loadPlaylists(force = true)
                     },
                     onShowLyrics = {
-                        Log.d(
-                            "LyricsDbg",
-                            "request open landscape uri=${currentTrack?.uri} title=${currentTrack?.name} isForeground=$isForeground"
-                        )
                         showLyricsSheet = true
                         viewModel.loadLyrics()
                     },
@@ -627,10 +617,8 @@ fun NowPlayingScreen(
 
     if (showLyricsSheet && isForeground) {
         KeepScreenOn()
-        Log.d("LyricsDbg", "sheet open content=${lyrics::class.simpleName} loading=$isLoadingLyrics")
         LyricsSheet(
             lyrics = lyrics,
-            isLoading = isLoadingLyrics,
             elapsedTime = elapsedTime,
             title = title,
             artist = artist,

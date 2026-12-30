@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.ui.screens.nowplaying.components
 
+import net.asksakis.massdroidv2.data.lyrics.LyricsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,8 +55,7 @@ import net.asksakis.massdroidv2.ui.shared.SyncedLyricsStyle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LyricsSheet(
-    lyrics: LyricsProvider.LyricsContent,
-    isLoading: Boolean,
+    lyrics: LyricsState,
     elapsedTime: () -> Double,
     title: String,
     artist: String,
@@ -111,77 +111,62 @@ internal fun LyricsSheet(
             }
             Spacer(modifier = Modifier.height(18.dp))
 
-            when {
-                isLoading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                }
-                lyrics == LyricsProvider.LyricsContent.None -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "No lyrics available",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+            when (lyrics) {
+                LyricsState.Pending, LyricsState.Loading -> CenteredInSheet { CircularProgressIndicator() }
+                LyricsState.Unavailable -> CenteredInSheet { SheetMessage("No lyrics available") }
+                LyricsState.Failed -> CenteredInSheet { SheetMessage("Couldn't load the lyrics") }
+                is LyricsState.Ready -> when (val content = lyrics.content) {
+                    is LyricsProvider.LyricsContent.Synced -> {
+                        val haptic = LocalHapticFeedback.current
+                        val syncedLines = remember(content.parsedLines) {
+                            content.parsedLines.map { SyncedLyricLine(it.timeMs, it.text) }
+                        }
+                        // The drawing is shared with the TV player (:ui-shared); the phone keeps
+                        // tap to seek, with a tick of haptic feedback.
+                        SyncedLyrics(
+                            parsedLines = syncedLines,
+                            elapsedTimeMs = (elapsedTime() * 1000).toLong(),
+                            timingOffsetMs = lyricsTimingOffsetMs,
+                            style = SyncedLyricsStyle(
+                                currentLine = MaterialTheme.typography.headlineSmall,
+                                otherLine = MaterialTheme.typography.titleMedium,
+                                textColor = MaterialTheme.colorScheme.onSurface,
+                                mutedNoteColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                noteIcon = Icons.Default.MusicNote
+                            ),
+                            onLineClick = { seconds ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onSeekToLyricsPosition(seconds)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 16.dp)
+                        )
+                        LyricsTimingAdjuster(
+                            offsetMs = lyricsTimingOffsetMs,
+                            onOffsetChanged = onLyricsTimingOffsetChanged,
+                            onOffsetDelta = onLyricsTimingOffsetDelta
                         )
                     }
-                }
-                lyrics is LyricsProvider.LyricsContent.Synced -> {
-                    val haptic = LocalHapticFeedback.current
-                    val syncedLines = remember(lyrics.parsedLines) {
-                        lyrics.parsedLines.map { SyncedLyricLine(it.timeMs, it.text) }
-                    }
-                    // The drawing is shared with the TV player (:ui-shared); the phone keeps
-                    // tap to seek, with a tick of haptic feedback.
-                    SyncedLyrics(
-                        parsedLines = syncedLines,
-                        elapsedTimeMs = (elapsedTime() * 1000).toLong(),
-                        timingOffsetMs = lyricsTimingOffsetMs,
-                        style = SyncedLyricsStyle(
-                            currentLine = MaterialTheme.typography.headlineSmall,
-                            otherLine = MaterialTheme.typography.titleMedium,
-                            textColor = MaterialTheme.colorScheme.onSurface,
-                            mutedNoteColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            noteIcon = Icons.Default.MusicNote
-                        ),
-                        onLineClick = { seconds ->
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSeekToLyricsPosition(seconds)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 16.dp)
-                    )
-                    LyricsTimingAdjuster(
-                        offsetMs = lyricsTimingOffsetMs,
-                        onOffsetChanged = onLyricsTimingOffsetChanged,
-                        onOffsetDelta = onLyricsTimingOffsetDelta
-                    )
-                }
-                lyrics is LyricsProvider.LyricsContent.Plain -> {
-                    PlainLyricsContent(text = lyrics.text)
-                }
-                else -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "No lyrics available",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    is LyricsProvider.LyricsContent.Plain -> PlainLyricsContent(text = content.text)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CenteredInSheet(content: @Composable () -> Unit) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
+}
+
+@Composable
+private fun SheetMessage(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 @Composable

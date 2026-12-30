@@ -1,6 +1,5 @@
 package net.asksakis.massdroidv2.ui.screens.nowplaying.components
 
-import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -33,7 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.asksakis.massdroidv2.domain.model.AudioFormatInfo
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.ui.components.MdIconButton
-import net.asksakis.massdroidv2.ui.screens.nowplaying.LyricsAvailability
+import net.asksakis.massdroidv2.data.lyrics.LyricsState
 import net.asksakis.massdroidv2.ui.screens.nowplaying.NowPlayingViewModel
 
 /**
@@ -108,15 +107,14 @@ internal fun QualityActionRow(
                     )
                 }
                 val isAudiobook by viewModel.isAudiobook.collectAsStateWithLifecycle()
-                val lyricsAvailability by viewModel.lyricsAvailability.collectAsStateWithLifecycle()
-                val lyricsTint = when (lyricsAvailability) {
-                    LyricsAvailability.AVAILABLE -> MaterialTheme.colorScheme.primary
-                    LyricsAvailability.UNAVAILABLE -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                    LyricsAvailability.LOADING -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                    LyricsAvailability.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
+                val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+                val lyricsTint = when (lyrics) {
+                    is LyricsState.Ready -> MaterialTheme.colorScheme.primary
+                    LyricsState.Unavailable -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                    LyricsState.Loading -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    LyricsState.Pending, LyricsState.Failed -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
-                val lyricsEnabled = lyricsAvailability != LyricsAvailability.LOADING &&
-                    lyricsAvailability != LyricsAvailability.UNAVAILABLE
+                val lyricsEnabled = lyrics != LyricsState.Loading && lyrics != LyricsState.Unavailable
                 // Lyrics are meaningless for audiobooks: disable the affordance (the ViewModel
                 // also never resolves lyrics for an audiobook, so no API calls). Keep a same-sized
                 // spacer so the row's icon alignment / centred quality badge stays put.
@@ -126,16 +124,7 @@ internal fun QualityActionRow(
                     MdIconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            Log.d(
-                                "LyricsDbg",
-                                "icon tap availability=$lyricsAvailability uri=${currentTrack?.uri} title=${currentTrack?.name} enabled=$lyricsEnabled"
-                            )
-                            when (lyricsAvailability) {
-                                LyricsAvailability.AVAILABLE -> onShowLyrics()
-                                LyricsAvailability.UNKNOWN -> viewModel.loadLyrics()
-                                LyricsAvailability.LOADING,
-                                LyricsAvailability.UNAVAILABLE -> Unit
-                            }
+                            if (lyrics is LyricsState.Ready) onShowLyrics() else viewModel.loadLyrics()
                         },
                         modifier = actionSlot(actionButtonSize),
                         enabled = lyricsEnabled

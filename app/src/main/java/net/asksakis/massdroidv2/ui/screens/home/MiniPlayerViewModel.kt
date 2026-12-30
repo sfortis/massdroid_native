@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.ui.screens.home
 
+import net.asksakis.massdroidv2.playback.PlayPauseState
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,8 +12,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import net.asksakis.massdroidv2.data.sendspin.SendspinManager
-import net.asksakis.massdroidv2.data.sendspin.SyncState
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.domain.model.PlaybackState
@@ -47,7 +46,7 @@ class MiniPlayerViewModel @Inject constructor(
     private val playerRepository: PlayerRepository,
     private val wsClient: MaWebSocketClient,
     private val settingsRepository: SettingsRepository,
-    private val sendspinManager: SendspinManager
+    playPauseState: PlayPauseState
 ) : ViewModel() {
 
     /**
@@ -66,30 +65,15 @@ class MiniPlayerViewModel @Inject constructor(
     /** Queue exhausted (play/next rejected with "no more tracks"); UI shows a notice. */
     val queueEndedEvent: SharedFlow<Unit> = playerRepository.queueEndedEvent
 
-    private val localOutput = combine(
-        settingsRepository.sendspinClientId,
-        sendspinManager.streamActive,
-        sendspinManager.syncState
-    ) { localPlayerId, streamActive, syncState -> Triple(localPlayerId, streamActive, syncState == SyncState.IDLE) }
-
     val miniPlayerUiState: StateFlow<MiniPlayerUiState> = combine(
         wsClient.connectionState,
         playerRepository.selectedPlayer,
         playerRepository.queueState,
-        localOutput
-    ) { connectionState, selectedPlayer, queueState, (localPlayerId, streamActive, outputIdle) ->
+        playPauseState.selected
+    ) { connectionState, selectedPlayer, queueState, button ->
         val currentTrack = queueState?.currentItem?.track
-        val connected = connectionState is ConnectionState.Connected
-        val button = OfflinePlayPausePolicy.button(
-            maConnected = connected,
-            serverPlaying = selectedPlayer?.state == PlaybackState.PLAYING,
-            localPlayerId = localPlayerId,
-            selectedPlayerId = selectedPlayer?.playerId,
-            streamActive = streamActive,
-            outputIdle = outputIdle,
-        )
         MiniPlayerUiState(
-            connected = connected,
+            connected = connectionState is ConnectionState.Connected,
             hasPlayer = selectedPlayer != null,
             title = currentTrack?.name ?: selectedPlayer?.currentMedia?.title
             ?: selectedPlayer?.displayName.orEmpty(),

@@ -1,5 +1,10 @@
 package net.asksakis.massdroidv2.tv.ui
 
+import net.asksakis.massdroidv2.data.lyrics.LyricsState
+import net.asksakis.massdroidv2.presentation.userMessage
+import net.asksakis.massdroidv2.domain.player.QueueModeOutcome
+import net.asksakis.massdroidv2.domain.player.QueueModeActions
+import net.asksakis.massdroidv2.playback.PlayPauseState
 import android.util.Log
 import net.asksakis.massdroidv2.domain.player.VolumeKeyController
 import net.asksakis.massdroidv2.domain.player.VolumeKeyTarget
@@ -20,7 +25,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
@@ -32,18 +36,10 @@ import net.asksakis.massdroidv2.domain.feedback.TrackDisliker
 import net.asksakis.massdroidv2.domain.feedback.TrackLiker
 import net.asksakis.massdroidv2.domain.info.AboutText
 import net.asksakis.massdroidv2.domain.info.AboutTextResolver
-import net.asksakis.massdroidv2.domain.model.MediaType
-import net.asksakis.massdroidv2.data.sendspin.SendspinManager
-import net.asksakis.massdroidv2.data.sendspin.SyncState
-import net.asksakis.massdroidv2.data.websocket.ConnectionState
-import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.model.Player
 import net.asksakis.massdroidv2.playback.OfflinePlayPausePolicy
 import net.asksakis.massdroidv2.domain.model.QueueState
-import net.asksakis.massdroidv2.domain.model.RepeatMode
-import net.asksakis.massdroidv2.domain.model.Track
-import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import javax.inject.Inject
 
@@ -58,16 +54,15 @@ private const val TAG = "TvNowPlayingVM"
 @HiltViewModel
 class TvNowPlayingViewModel @Inject constructor(
     private val playerRepository: PlayerRepository,
-    private val musicRepository: MusicRepository,
+    private val queueModes: QueueModeActions,
     private val aboutTextResolver: AboutTextResolver,
-    private val lyricsProvider: LyricsProvider,
     private val trackDisliker: TrackDisliker,
     private val trackLiker: TrackLiker,
     private val volumeKeyController: VolumeKeyController,
     settingsRepository: SettingsRepository,
     savedStateHandle: SavedStateHandle,
-    wsClient: MaWebSocketClient,
-    sendspinManager: SendspinManager,
+    playPauseState: PlayPauseState,
+    lyricsProvider: LyricsProvider,
 ) : ViewModel() {
 
     private val playerId: String = checkNotNull(savedStateHandle["playerId"])
@@ -84,26 +79,11 @@ class TvNowPlayingViewModel @Inject constructor(
 
     /**
      * The play/pause button. With MA down and this screen showing this TV's own player it
-     * follows the local output: the player list is empty then, and the last state MA
-     * reported does not say whether the TV is still playing its buffered audio; see
-     * [OfflinePlayPausePolicy]. Eagerly, because playPause() reads it for the direction.
+     * follows the local output; see [PlayPauseState]. Eagerly, because playPause() reads it for
+     * the direction.
      */
-    val playPauseButton: StateFlow<OfflinePlayPausePolicy.Button> = combine(
-        wsClient.connectionState,
-        player,
-        settingsRepository.sendspinClientId,
-        sendspinManager.streamActive,
-        sendspinManager.syncState,
-    ) { connection, current, localId, streamActive, syncState ->
-        OfflinePlayPausePolicy.button(
-            maConnected = connection is ConnectionState.Connected,
-            serverPlaying = current?.state == PlaybackState.PLAYING,
-            localPlayerId = localId,
-            selectedPlayerId = playerId,
-            streamActive = streamActive,
-            outputIdle = syncState == SyncState.IDLE,
-        )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, OfflinePlayPausePolicy.Button(false, false))
+    val playPauseButton: StateFlow<OfflinePlayPausePolicy.Button> = playPauseState.of(playerId, player)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, OfflinePlayPausePolicy.Button(false, false))
 
     /**
      * Whether the volume buttons show: only for a Music Assistant player elsewhere, decided as
@@ -187,34 +167,15 @@ class TvNowPlayingViewModel @Inject constructor(
     val lyricsShown: StateFlow<Boolean> = _lyricsShown.asStateFlow()
 
     /**
-     * The playing track's lyrics while they are shown, fetched for each track as it starts.
-     * The track's own lyrics are used when it carries them, as on the phone; otherwise Music
-     * Assistant is asked. Nothing is fetched while the lyrics are hidden.
+     * The playing track's lyrics while they are shown ([LyricsProvider.follow]). Nothing is
+     * fetched while the lyrics are hidden.
      */
-    val lyrics: StateFlow<TvLyrics> = combine(
-        _lyricsShown,
-        playerRepository.queueState.map { it?.currentItem?.track }.distinctUntilChanged { a, b -> a?.uri == b?.uri }
-    ) { shown, track -> if (shown) track else null }
-        .distinctUntilChanged { a, b -> a?.uri == b?.uri }
-        .transformLatest { track ->
-            emit(TvLyrics.Loading)
-            if (track != null) emit(loadLyrics(track))
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TvLyrics.Loading)
+    val lyrics: StateFlow<LyricsState> = lyricsProvider
+        .follow(combine(_lyricsShown, playerRepository.queueState) { shown, queue -> queue?.currentItem?.track?.takeIf { shown } })
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsState.Pending)
 
     fun toggleLyrics() {
         _lyricsShown.value = !_lyricsShown.value
-    }
-
-    private suspend fun loadLyrics(track: Track): TvLyrics {
-        if (track.mediaType == MediaType.AUDIOBOOK) return TvLyrics.None
-        val embedded = LyricsProvider.normalizeLyricsResult(track.lyrics, track.lrcLyrics)
-        if (embedded != LyricsProvider.LyricsContent.None) return TvLyrics.Ready(embedded)
-        return when (val result = lyricsProvider.fetchLyrics(track.itemId, track.provider, track.uri)) {
-            is LyricsProvider.FetchResult.Found -> TvLyrics.Ready(result.lyrics)
-            LyricsProvider.FetchResult.NotFound -> TvLyrics.None
-            LyricsProvider.FetchResult.Failed -> TvLyrics.Failed
-        }
     }
 
     private val _dislikeUndo = MutableSharedFlow<DislikeUndo>(extraBufferCapacity = 1)
@@ -279,24 +240,16 @@ class TvNowPlayingViewModel @Inject constructor(
         }
     }
 
-    fun toggleShuffle() {
+    fun toggleShuffle() = changeQueueMode { queueModes.toggleShuffle(it) }
+
+    fun cycleRepeat() = changeQueueMode { queueModes.cycleRepeat(it) }
+
+    private fun changeQueueMode(change: suspend (QueueState) -> QueueModeOutcome) {
         val queue = queueState.value ?: return
-        viewModelScope.launch {
-            runCatching { musicRepository.shuffleQueue(queue.queueId, !queue.shuffleEnabled) }
-        }
+        viewModelScope.launch { change(queue).userMessage()?.let { _notice.tryEmit(it) } }
     }
 
-    fun cycleRepeat() {
-        val queue = queueState.value ?: return
-        val next = when (queue.repeatMode) {
-            RepeatMode.OFF -> RepeatMode.ALL
-            RepeatMode.ALL -> RepeatMode.ONE
-            RepeatMode.ONE -> RepeatMode.OFF
-        }
-        viewModelScope.launch { runCatching { musicRepository.repeatQueue(queue.queueId, next) } }
-    }
-
-    // runCatching for the same reason repeatQueue above uses it: these reach a
+    // runCatching, because these reach a
     // repository that throws when the socket is down, and viewModelScope has no
     // exception handler, so an uncaught one crashes the app. A failed transport
     // command needs no recovery here; the next server echo restores the real state.
@@ -342,12 +295,3 @@ class TvNowPlayingViewModel @Inject constructor(
     }
 }
 
-
-
-/** The lyrics side of the TV player. */
-sealed interface TvLyrics {
-    data object Loading : TvLyrics
-    data class Ready(val content: LyricsProvider.LyricsContent) : TvLyrics
-    data object None : TvLyrics
-    data object Failed : TvLyrics
-}

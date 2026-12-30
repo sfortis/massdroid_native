@@ -1,19 +1,30 @@
 package net.asksakis.massdroidv2.data.lyrics
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.transformLatest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import net.asksakis.massdroidv2.data.websocket.MaCommands
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
+import net.asksakis.massdroidv2.domain.model.MediaType
+import net.asksakis.massdroidv2.domain.model.Track
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "LyricsProvider"
-private const val DEBUG_TAG = "LyricsDbg"
 private const val LYRICS_REQUEST_TIMEOUT_MS = 6_000L
+private const val SKIP_DEBOUNCE_MS = 300L
+private const val MAX_ANSWERS = 24
 
 @Singleton
 class LyricsProvider @Inject constructor(
@@ -21,74 +32,71 @@ class LyricsProvider @Inject constructor(
 ) {
     data class LrcLine(val timeMs: Long, val text: String)
     sealed interface LyricsContent {
-        data object None : LyricsContent
         data class Plain(val text: String) : LyricsContent
         data class Synced(val rawLrc: String, val parsedLines: List<LrcLine>) : LyricsContent
     }
-    sealed interface FetchResult {
-        data class Found(val lyrics: LyricsContent) : FetchResult
-        data object NotFound : FetchResult
-        data object Failed : FetchResult
+
+    /** Answers of this session by server and track, null for a track without lyrics. */
+    private val answers = object : LinkedHashMap<String, LyricsContent?>(MAX_ANSWERS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsContent?>) = size > MAX_ANSWERS
     }
 
-    private var cachedTrackUri: String? = null
-    private var cachedResult: LyricsContent? = null
-
-    suspend fun getLyrics(itemId: String, provider: String, trackUri: String): LyricsContent {
-        cachedResult?.let { if (trackUri == cachedTrackUri) return it }
-
-        val fallbackResult = fallbackLyricsRequest(
-            itemId = itemId,
-            provider = provider
-        )
-        return (parseLyricsResult(fallbackResult) ?: LyricsContent.None).also { cache(trackUri, it) }
-    }
-
-    suspend fun fetchLyrics(itemId: String, provider: String, trackUri: String): FetchResult {
-        cachedResult?.let {
-            if (trackUri == cachedTrackUri) {
-                Log.d(DEBUG_TAG, "fetch cache uri=$trackUri ${contentDebug(it)}")
-                return if (it != LyricsContent.None) {
-                    FetchResult.Found(it)
-                } else {
-                    FetchResult.NotFound
+    /**
+     * The lyrics of whatever [tracks] is playing, for the phone's and the TV's player. The
+     * track's own lyrics are used when it carries them; otherwise Music Assistant is asked, once
+     * the track has played for [SKIP_DEBOUNCE_MS], so skipping through a queue asks for nothing.
+     * Each new value of [retries] asks again after a failure.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun follow(tracks: Flow<Track?>, retries: Flow<Int> = flowOf(0)): Flow<LyricsState> =
+        combine(tracks.distinctUntilChanged { old, new -> old?.uri == new?.uri }, retries) { track, _ -> track }
+            .transformLatest { track ->
+                val known = track?.let(::withoutRequest)
+                if (track == null || known != null) {
+                    emit(known ?: LyricsState.Pending)
+                    return@transformLatest
                 }
+                emit(LyricsState.Pending)
+                delay(SKIP_DEBOUNCE_MS)
+                emit(LyricsState.Loading)
+                emit(fetch(track))
             }
-        }
 
-        val fallbackResult = try {
-            fallbackLyricsRequest(itemId = itemId, provider = provider)
+    private fun withoutRequest(track: Track): LyricsState? {
+        // An audiobook is not a song, so nothing is asked for it.
+        if (track.mediaType == MediaType.AUDIOBOOK) return LyricsState.Unavailable
+        normalizeLyricsResult(track.lyrics, track.lrcLyrics)?.let { return LyricsState.Ready(it) }
+        val key = answerKey(track)
+        return synchronized(answers) { if (key in answers) stateOf(answers[key]) else null }
+    }
+
+    private suspend fun fetch(track: Track): LyricsState {
+        val key = answerKey(track)
+        val answer = try {
+            requestLyrics(itemId = track.itemId, provider = track.provider)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w(TAG, "fetchLyrics failed: ${e.message}")
-            Log.w(DEBUG_TAG, "fetch failed uri=$trackUri error=${e.message}")
-            return FetchResult.Failed
+            Log.w(TAG, "Lyrics request failed: ${e.message}")
+            return LyricsState.Failed
         }
-
-        val parsed = parseLyricsResult(fallbackResult) ?: return FetchResult.Failed
-        cache(trackUri, parsed)
-        Log.d(DEBUG_TAG, "fetch result uri=$trackUri ${contentDebug(parsed)}")
-        return if (parsed != LyricsContent.None) {
-            FetchResult.Found(parsed)
-        } else {
-            FetchResult.NotFound
-        }
+        val texts = answer as? JsonArray ?: return LyricsState.Failed
+        val content = normalizeLyricsResult(plain = texts.textAt(0), lrc = texts.textAt(1))
+        synchronized(answers) { answers[key] = content }
+        Log.d(TAG, "Lyrics for ${track.uri}: ${content?.let { it::class.simpleName } ?: "none"}")
+        return stateOf(content)
     }
 
-    fun clearCache() {
-        cachedTrackUri = null
-        cachedResult = null
-    }
+    private fun stateOf(content: LyricsContent?): LyricsState =
+        content?.let { LyricsState.Ready(it) } ?: LyricsState.Unavailable
 
-    private fun cache(uri: String, result: LyricsContent) {
-        cachedTrackUri = uri
-        cachedResult = result
-    }
+    /** `library://track/5` is another song on another server. */
+    private fun answerKey(track: Track): String = "${wsClient.serverInfo?.serverId}|${track.uri}"
 
-    private suspend fun fallbackLyricsRequest(
-        itemId: String,
-        provider: String
-    ): JsonElement? {
-        Log.d(DEBUG_TAG, "request track item=$itemId provider=$provider")
+    private fun JsonArray.textAt(index: Int): String? =
+        (getOrNull(index) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private suspend fun requestLyrics(itemId: String, provider: String): JsonElement? {
         val trackJson = wsClient.sendCommand(
             MaCommands.Music.TRACKS_GET,
             buildJsonObject {
@@ -97,38 +105,17 @@ class LyricsProvider @Inject constructor(
             },
             timeoutMs = LYRICS_REQUEST_TIMEOUT_MS
         ) ?: return null
-
-        Log.d(DEBUG_TAG, "request lyrics item=$itemId provider=$provider")
-        return try {
-            wsClient.sendCommand(
-                MaCommands.Metadata.GET_TRACK_LYRICS,
-                buildJsonObject { put("track", trackJson) },
-                timeoutMs = LYRICS_REQUEST_TIMEOUT_MS
-            )
-        } catch (e: Exception) {
-            Log.w(DEBUG_TAG, "request lyrics failed item=$itemId error=${e.message}")
-            null
-        }
-    }
-
-    private fun parseLyricsResult(result: JsonElement?): LyricsContent? {
-        val arr = try {
-            result?.jsonArray
-        } catch (e: Exception) {
-            Log.w(TAG, "Unexpected lyrics response format: ${e.message}")
-            null
-        } ?: return null
-
-        return normalizeLyricsResult(
-            plain = arr.getOrNull(0)?.takeIf { it.jsonPrimitive.isString }?.jsonPrimitive?.content,
-            lrc = arr.getOrNull(1)?.takeIf { it.jsonPrimitive.isString }?.jsonPrimitive?.content
+        return wsClient.sendCommand(
+            MaCommands.Metadata.GET_TRACK_LYRICS,
+            buildJsonObject { put("track", trackJson) },
+            timeoutMs = LYRICS_REQUEST_TIMEOUT_MS
         )
     }
 
     companion object {
         private val LRC_LINE_PATTERN = Regex("""\[\d+:\d+[.:]\d+]""")
 
-        fun normalizeLyricsResult(plain: String?, lrc: String?): LyricsContent {
+        fun normalizeLyricsResult(plain: String?, lrc: String?): LyricsContent? {
             var normalizedPlain = plain?.takeIf { it.isNotBlank() }
             var normalizedLrc = lrc?.takeIf { it.isNotBlank() }
 
@@ -144,10 +131,10 @@ class LyricsProvider @Inject constructor(
                 normalizedLrc != null -> {
                     val parsed = parseLrc(normalizedLrc)
                     if (parsed.isNotEmpty()) LyricsContent.Synced(normalizedLrc, parsed)
-                    else normalizedPlain?.let { LyricsContent.Plain(it) } ?: LyricsContent.None
+                    else normalizedPlain?.let { LyricsContent.Plain(it) }
                 }
                 normalizedPlain != null -> LyricsContent.Plain(normalizedPlain)
-                else -> LyricsContent.None
+                else -> null
             }
         }
 
@@ -166,12 +153,6 @@ class LyricsProvider @Inject constructor(
                     LrcLine((min * 60 + sec) * 1000 + ms, match.groupValues[4].trim())
                 }
             }.sortedBy { it.timeMs }
-        }
-
-        private fun contentDebug(content: LyricsContent): String = when (content) {
-            LyricsContent.None -> "plain=false synced=false"
-            is LyricsContent.Plain -> "plain=true synced=false"
-            is LyricsContent.Synced -> "plain=false synced=true"
         }
     }
 }
