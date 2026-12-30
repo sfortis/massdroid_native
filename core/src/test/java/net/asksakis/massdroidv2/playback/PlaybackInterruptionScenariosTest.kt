@@ -606,7 +606,7 @@ class PlaybackInterruptionScenariosTest {
             noiseConnector = connector,
             isAutomotive = automotive,
             onMetadataChanged = {},
-            onStateChanged = { _, _, _ -> },
+            onStateChanged = {},
             ioDispatcher = dispatcher,
         )
 

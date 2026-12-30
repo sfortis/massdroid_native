@@ -34,8 +34,7 @@ class SendspinManager(
     // a group join and back on leave. The two are fully separate instances so
     // neither carries the other's timeline state across a group boundary
     // (which is already a hard relock).
-    @Volatile private var engine: SendspinAudioEngine = directEngine
-    private val audio: SendspinAudioEngine get() = engine
+    @Volatile private var engine: SendspinPlaybackEngine = directEngine
     private var routingChangedCallback: (() -> Unit)? = null
 
     // Car (AAOS) build: the head unit is the single, sole output - there is no
@@ -190,7 +189,7 @@ class SendspinManager(
     val streamFormat: StateFlow<StreamFormatSnapshot?> = _streamFormat.asStateFlow()
     private val _networkMode = MutableStateFlow("WiFi")
     val networkMode: StateFlow<String> = _networkMode.asStateFlow()
-    private val _syncState = MutableStateFlow(audio.syncState)
+    private val _syncState = MutableStateFlow(engine.syncState)
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
     data class SyncSample(
@@ -286,8 +285,8 @@ class SendspinManager(
     init {
         // Both engines exist for the app's lifetime (swapped on group join/leave);
         // wire the output-active handler on each so locks track playback on either.
-        (directEngine as? SendspinPlaybackEngine)?.onOutputActiveChanged = outputActiveHandler
-        (syncEngine as? SendspinPlaybackEngine)?.onOutputActiveChanged = outputActiveHandler
+        directEngine.onOutputActiveChanged = outputActiveHandler
+        syncEngine.onOutputActiveChanged = outputActiveHandler
         scope.launch {
             sessionEventBus.resets.collect {
                 if (_enabled.value || _connectionState.value != SendspinState.DISCONNECTED) {
@@ -363,11 +362,11 @@ class SendspinManager(
                     is SendspinMessage.Text -> handleIncoming(message.incoming)
                     is SendspinMessage.Audio -> {
                         binaryCount++
-                        val gen = audio.currentConfigureGeneration()
+                        val gen = engine.currentConfigureGeneration()
                         if (binaryCount <= 3 || binaryCount % 1000 == 0) {
                             Log.d(TAG, "Audio message #$binaryCount: ${message.chunk.data.size} bytes")
                         }
-                        audio.onAudioChunk(message.chunk, gen)
+                        engine.onAudioChunk(message.chunk, gen)
                     }
                     // No other binary role is active (no artwork, no visualizer).
                     is SendspinMessage.Binary -> Unit
@@ -521,13 +520,13 @@ class SendspinManager(
                 val collector = currentCoroutineContext().job
                 val myEpoch = synchronized(lifecycleLock) {
                     if (!collector.isActive) return
-                    Log.d(TAG, ">>> stream/end proto_active=$hasActiveProtocolStream buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
+                    Log.d(TAG, ">>> stream/end proto_active=$hasActiveProtocolStream buf=${engine.bufferDurationMs()}ms sync=${engine.syncState}")
                     hasActiveProtocolStream = false
                     _streamActive.value = false
                     lastStreamInfo = null
                     rejoinLog.clear()
                     dropHold.cancel()
-                    audio.onStreamEnd()
+                    engine.onStreamEnd()
                     idleTeardownJob?.cancel()
                     ++streamEpoch
                 }
@@ -553,10 +552,10 @@ class SendspinManager(
             }
 
             is SendspinIncoming.StreamClear -> {
-                Log.d(TAG, ">>> stream/clear buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
+                Log.d(TAG, ">>> stream/clear buf=${engine.bufferDurationMs()}ms sync=${engine.syncState}")
                 // stream/clear: clear buffers but keep stream context active
                 _serverMetadata.value = null
-                audio.clearBuffer()
+                engine.clearBuffer()
             }
 
             is SendspinIncoming.ServerState -> {
@@ -612,7 +611,7 @@ class SendspinManager(
                 _streamActive.value = false
                 lastStreamInfo = null
                 rejoinLog.clear()
-                audio.onStreamEnd()
+                engine.onStreamEnd()
                 engine.release()
                 _audioResourcesActive.value = false
             }
@@ -627,7 +626,7 @@ class SendspinManager(
     private fun holdStreamThroughDrop() {
         val playableMs = synchronized(lifecycleLock) {
             dropEpoch = streamEpoch
-            audio.playableMs()
+            engine.playableMs()
         }
         Log.d(TAG, "Connection dropped mid-stream: the stream stays active while ${playableMs}ms of buffered audio play")
         dropHold.onLoss(playableMs)
@@ -653,17 +652,17 @@ class SendspinManager(
         _streamActive.value = true
         _streamGeneration.value += 1
         val startType = if (hasActiveProtocolStream) ProtocolStartType.CONTINUATION else ProtocolStartType.NEW_STREAM
-        Log.d(TAG, ">>> stream/start $startType ${info.codec} ${info.sampleRate}Hz buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
+        Log.d(TAG, ">>> stream/start $startType ${info.codec} ${info.sampleRate}Hz buf=${engine.bufferDurationMs()}ms sync=${engine.syncState}")
         // Taken at every start, so the log returns to the live connection after a new stream too.
         val rejoinVerified = rejoinVerified() && startType == ProtocolStartType.CONTINUATION
         hasActiveProtocolStream = true
         lastStreamInfo = info
-        audio.configure(info.codec, info.sampleRate, info.channels, info.bitDepth, info.codecHeader, startType, rejoinVerified)
+        engine.configure(info.codec, info.sampleRate, info.channels, info.bitDepth, info.codecHeader, startType, rejoinVerified)
         // Local playback gain is STREAM_MUSIC, written by SendspinVolumeCoordinator, so the
         // engine stays at gain 1.0 and only the mute state propagates. Always: the engine
         // combines it with its own startup mute, and skipping it while that was on (it always
         // is right after configure) left the engine on a stale mute from an earlier session.
-        audio.setMuted(muted)
+        engine.setMuted(muted)
         // A rebuild resets the engine's freeze; a call or a lost route still holds it.
         reapplyFreeze(engine)
         _streamCodec.value = info.codec.uppercase()
@@ -771,7 +770,7 @@ class SendspinManager(
                 _serverMuteEvents.tryEmit(m)
                 // Also tell the engine: it uses this to silence/unsilence the
                 // native output during fade-in and sync-mute transitions.
-                audio.setMuted(m)
+                engine.setMuted(m)
                 Log.d(TAG, "Mute set to $m")
             }
             else -> {
@@ -837,7 +836,7 @@ class SendspinManager(
             clockSynced = true
         }
         clockOffsetPersistCount = 0
-        audio.clockSynchronizer = clockSynchronizer
+        engine.clockSynchronizer = clockSynchronizer
         timeSyncJob = scope.launch {
             while (true) {
                 val clientTimeUs = System.nanoTime() / 1000
@@ -848,11 +847,11 @@ class SendspinManager(
     }
 
     fun pauseAudio() {
-        audio.setPaused(true)
+        engine.setPaused(true)
     }
 
     fun resumeAudio() {
-        audio.setPaused(false)
+        engine.setPaused(false)
     }
 
     /**
@@ -864,26 +863,25 @@ class SendspinManager(
      */
     fun freezeOutput() {
         outputFrozen = true
-        (engine as? SendspinPlaybackEngine)?.freezeOutput()
+        engine.freezeOutput()
     }
 
     fun unfreezeOutput() {
         outputFrozen = false
-        (engine as? SendspinPlaybackEngine)?.unfreezeOutput()
+        engine.unfreezeOutput()
     }
 
-    private fun reapplyFreeze(target: SendspinAudioEngine) {
-        val playback = target as? SendspinPlaybackEngine ?: return
-        if (outputFrozen && !playback.isOutputFrozen) playback.freezeOutput()
+    private fun reapplyFreeze(target: SendspinPlaybackEngine) {
+        if (outputFrozen && !target.isOutputFrozen) target.freezeOutput()
     }
 
     /** Stop/restart the Oboe output for a clean acoustic-calibration chirp path. */
     fun pauseOutputForCalibration() {
-        (engine as? SendspinPlaybackEngine)?.pauseOutputForCalibration()
+        engine.pauseOutputForCalibration()
     }
 
     fun resumeOutputAfterCalibration() {
-        (engine as? SendspinPlaybackEngine)?.resumeOutputAfterCalibration()
+        engine.resumeOutputAfterCalibration()
     }
 
     // Emits when THIS device joins a sync group (DIRECT->SYNC swap). Used to
@@ -932,13 +930,13 @@ class SendspinManager(
         // (applyOutputVolume), and skipping either call left the duck wrong once the mute
         // lifted, quiet for good when a restore was the call skipped.
         ducked = true
-        audio.setVolume(duckedGain())
+        engine.setVolume(duckedGain())
         Log.i(TAG, "Duck -> $DUCK_GAIN gain")
     }
 
     fun restoreVolume() {
         ducked = false
-        audio.setVolume(duckedGain())
+        engine.setVolume(duckedGain())
     }
 
     private fun duckedGain(): Float = if (ducked) DUCK_GAIN else 1f
@@ -948,7 +946,7 @@ class SendspinManager(
 
     fun setMuted(muted: Boolean) {
         this.muted = muted
-        audio.setMuted(muted)
+        engine.setMuted(muted)
     }
 
     fun requestFormat(codec: String, sampleRate: Int = 48000, bitDepth: Int = 16, channels: Int = 2) {
@@ -984,7 +982,7 @@ class SendspinManager(
         val effectiveGrouped = grouped && !forceSolo
         groupedForCodec = effectiveGrouped
         if (updatePreferredCodec() && client.state.value in STATE_REPORTING_STATES) sendCurrentState()
-        val target: SendspinAudioEngine = if (effectiveGrouped) syncEngine else directEngine
+        val target = if (effectiveGrouped) syncEngine else directEngine
         if (!effectiveGrouped && timeSyncJob != null) {
             // DIRECT (solo) is a pure FIFO with no peer to phase-lock to: it never
             // uses the clock (computeLocalPlan anchors locally on serverTs deltas).
@@ -997,7 +995,7 @@ class SendspinManager(
         if (engine === target) {
             // Already on the right engine. Keep the clock wired/running for sync.
             if (effectiveGrouped) {
-                audio.clockSynchronizer = clockSynchronizer
+                engine.clockSynchronizer = clockSynchronizer
                 if (timeSyncJob?.isActive != true && client.state.value != SendspinState.DISCONNECTED) {
                     startTimeSync()
                 }
@@ -1035,8 +1033,8 @@ class SendspinManager(
         target.syncDelayMs = carrySyncDelay
         target.routeAcousticExtraUs = carryAcoustic
         target.setVolume(duckedGain())
-        (target as? SendspinPlaybackEngine)?.outputAllowed = carryOutputAllowed
-        (target as? SendspinPlaybackEngine)?.onRoutingChanged = routingChangedCallback
+        target.outputAllowed = carryOutputAllowed
+        target.onRoutingChanged = routingChangedCallback
         setupSyncStateCallback()
         _syncState.value = target.syncState
         if (grouped && timeSyncJob?.isActive != true && client.state.value != SendspinState.DISCONNECTED) {
@@ -1068,7 +1066,7 @@ class SendspinManager(
     }
 
     /** Get the actual routed device type of the native output, or null if unavailable. */
-    fun getRoutedDeviceType(): Int? = audio.getRoutedDeviceType()
+    fun getRoutedDeviceType(): Int? = engine.getRoutedDeviceType()
 
     /**
      * Why the sync probe cannot run now, or null when it can. It needs the phone
@@ -1096,12 +1094,12 @@ class SendspinManager(
 
     fun setOnRoutingChangedCallback(callback: () -> Unit) {
         routingChangedCallback = callback
-        (engine as? SendspinPlaybackEngine)?.onRoutingChanged = callback
+        engine.onRoutingChanged = callback
     }
 
     fun onOutputRouteChanged(reason: String) {
         Log.d(TAG, "Output route changed: $reason")
-        audio.onOutputRouteChanged(reason)
+        engine.onOutputRouteChanged(reason)
     }
 
     fun setSyncDelayMs(delayMs: Int) {
@@ -1110,10 +1108,10 @@ class SendspinManager(
         // the Sendspin spec static_delay_ms — that is derived from the
         // acoustic calibration when reporting client/state to the server.
         val clamped = delayMs.coerceIn(-1000, 1000)
-        val oldDelay = audio.syncDelayMs
+        val oldDelay = engine.syncDelayMs
         if (clamped == oldDelay) return
-        audio.syncDelayMs = clamped
-        audio.shiftAnchorForSyncDelayChange(clamped - oldDelay)
+        engine.syncDelayMs = clamped
+        engine.onSyncDelayChanged()
         // Value changes immediately (affects targetLocalPlayUs, late-frame
         // detection). Full alignment effect at next startup (seek/track
         // change). No flush: flushing causes buffer storm and desync.
@@ -1129,7 +1127,6 @@ class SendspinManager(
         val changed = cellular != isCellularTransport
         isCellularTransport = cellular
         _networkMode.value = if (cellular) "Mobile" else "WiFi"
-        engine.setCellularTransport(cellular)
         val formatChanged = updatePreferredCodec()
         // min_buffer_ms follows the network, so the server hears of the change
         // now rather than at the next heartbeat. Only once the hello exchange is
@@ -1192,11 +1189,11 @@ class SendspinManager(
         // player's config, where it outlived the route it was measured on
         // (a Bluetooth speaker's 401 ms stayed there, 2026-10-03). The local UX
         // nudge (syncDelayMs) never propagates to the server.
-        val onBuiltInSpeaker = audio.getRoutedDeviceType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        val onBuiltInSpeaker = engine.getRoutedDeviceType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         val specStaticDelayMs = if (onBuiltInSpeaker) {
             0
         } else {
-            ((audio.routeAcousticExtraUs ?: 0L) / 1000L).coerceIn(0L, 5000L).toInt()
+            ((engine.routeAcousticExtraUs ?: 0L) / 1000L).coerceIn(0L, 5000L).toInt()
         }
         // On Noise the player object goes out only while the server has the player role active.
         val reportPlayer = !noiseMode || noiseFlow.playerRoleActive
@@ -1236,14 +1233,14 @@ class SendspinManager(
     }
 
     fun expectDiscontinuity(reason: String) {
-        Log.d(TAG, "expectDiscontinuity($reason) buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
-        audio.expectDiscontinuity(reason)
-        Log.d(TAG, "expectDiscontinuity($reason) DONE buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
+        Log.d(TAG, "expectDiscontinuity($reason) buf=${engine.bufferDurationMs()}ms sync=${engine.syncState}")
+        engine.expectDiscontinuity(reason)
+        Log.d(TAG, "expectDiscontinuity($reason) DONE buf=${engine.bufferDurationMs()}ms sync=${engine.syncState}")
     }
 
     fun onTransportFailure() {
-        audio.onTransportFailure()
-        _syncState.value = audio.syncState
+        engine.onTransportFailure()
+        _syncState.value = engine.syncState
     }
 
     // Asked on every new stream: may the output make a sound? Held here so an
@@ -1260,66 +1257,66 @@ class SendspinManager(
      */
     fun setOutputAllowed(allowed: () -> Boolean) {
         outputAllowed = allowed
-        (engine as? SendspinPlaybackEngine)?.outputAllowed = allowed
+        engine.outputAllowed = allowed
     }
 
     /** The current route's calibrated output latency, or null when it has none. */
     fun setRouteAcousticExtraUs(valueUs: Long?) {
-        audio.routeAcousticExtraUs = valueUs
+        engine.routeAcousticExtraUs = valueUs
         Log.d(TAG, "Acoustic extra: ${valueUs?.div(1000)?.let { "${it}ms" } ?: "not calibrated"}")
     }
 
-    fun getRoutedDeviceProductName(): String? = audio.getRoutedDeviceProductName()
+    fun getRoutedDeviceProductName(): String? = engine.getRoutedDeviceProductName()
 
     /** The id of the device the output is bound to, for telling apart two sinks with one name. */
-    fun getRoutedDeviceId(): Int? = audio.getRoutedDeviceId()
+    fun getRoutedDeviceId(): Int? = engine.getRoutedDeviceId()
 
-    fun acousticExtraMs(): Long = (audio.routeAcousticExtraUs ?: 0L) / 1000
+    fun acousticExtraMs(): Long = (engine.routeAcousticExtraUs ?: 0L) / 1000
 
     /** The sync delay the engine plays with now, fine-tune included (positive = later). */
-    fun syncDelayMs(): Int = audio.syncDelayMs
+    fun syncDelayMs(): Int = engine.syncDelayMs
 
-    fun bufferedAudioMs(): Long = audio.bufferDurationMs()
-    fun outputLatencyMs(): Long = audio.measuredOutputLatencyUs / 1000
+    fun bufferedAudioMs(): Long = engine.bufferDurationMs()
+    fun outputLatencyMs(): Long = engine.measuredOutputLatencyUs / 1000
     fun absoluteSyncMs(): Float {
-        val e = engine as? SendspinPlaybackEngine ?: return 0f
+        val e = engine
         // Live drift = intended timeline minus DAC presentation, smoothed in the
         // native callback (the value the resampler/snap drives toward 0). Only
         // meaningful for grouped/SYNC while SYNCHRONIZED; DIRECT is a pure FIFO
         // with no peer, so it reads ~0.
         return e.dacGroundTruthErrorMs() ?: (e.startupOffsetMs + e.smoothedSyncErrorMs).toFloat()
     }
-    fun isSyncMuted(): Boolean = (engine as? SendspinPlaybackEngine)?.syncMuted ?: false
+    fun isSyncMuted(): Boolean = engine.syncMuted
     val isSyncEngineActive: Boolean get() = engine === syncEngine
     fun clockSampleCount(): Int = clockSynchronizer.currentSampleCount()
     fun clockErrorUs(): Long = clockSynchronizer.errorUs()
     fun clockRttUs(): Long = clockSynchronizer.lastRttUs()
     fun clockDriftPpm(): Double = clockSynchronizer.driftPpm()
-    fun resyncCount(): Int = (engine as? SendspinPlaybackEngine)?.resyncCount ?: 0
+    fun resyncCount(): Int = engine.resyncCount
     fun correctionModeName(): String = engine.correctionMode.name
 
-    fun bufferedAudioBytes(): Long = audio.bufferedBytes()
+    fun bufferedAudioBytes(): Long = engine.bufferedBytes()
 
     /** Native output health for the quality readout. */
-    fun ringBufferedMs(): Long = (engine as? SendspinPlaybackEngine)?.ringBufferedMs() ?: 0L
-    fun underrunFrames(): Long = (engine as? SendspinPlaybackEngine)?.underrunFrames() ?: 0L
-    fun resampleRate(): Double = (engine as? SendspinPlaybackEngine)?.resampleRate() ?: 1.0
+    fun ringBufferedMs(): Long = engine.ringBufferedMs()
+    fun underrunFrames(): Long = engine.underrunFrames()
+    fun resampleRate(): Double = engine.resampleRate()
 
     fun setupSyncStateCallback() {
-        audio.onSyncSample = { errorMs, outLatMs, filterErrMs, dacAbsoluteMs ->
+        engine.onSyncSample = { errorMs, outLatMs, filterErrMs, dacAbsoluteMs ->
             val sample = SyncSample(errorMs, outLatMs, filterErrMs, dacAbsoluteMs)
             val history = _syncHistory.value.toMutableList()
             history.add(sample)
             if (history.size > 60) history.removeAt(0)
             _syncHistory.value = history
         }
-        audio.onSyncStateChanged = { state ->
+        engine.onSyncStateChanged = { state ->
             _syncState.value = state
             val available = availabilityFor(state)
             if (available != lastSentAvailable) {
                 lastSentAvailable = available
                 lastCallbackSentAtMs = System.currentTimeMillis()
-                Log.d(TAG, ">>> client/state: available=$available (from $state) buf=${audio.bufferDurationMs()}ms")
+                Log.d(TAG, ">>> client/state: available=$available (from $state) buf=${engine.bufferDurationMs()}ms")
                 sendCurrentState()
             }
         }
@@ -1388,10 +1385,10 @@ class SendspinManager(
         binaryJob = null
         stateJob = null
         client.disconnect()
-        audio.onSyncStateChanged = null
-        audio.onSyncSample = null
+        engine.onSyncStateChanged = null
+        engine.onSyncSample = null
         _syncHistory.value = emptyList()
-        val finalSyncState = audio.syncState
+        val finalSyncState = engine.syncState
         engine.release()
         _connectionState.value = SendspinState.DISCONNECTED
         _linkSecurity.value = null

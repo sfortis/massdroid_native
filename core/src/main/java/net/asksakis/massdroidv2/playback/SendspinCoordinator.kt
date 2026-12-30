@@ -181,7 +181,7 @@ class SendspinCoordinator(
             clientName = if (isAutomotive) "$clientName AAOS" else clientName,
             isAutomotive = isAutomotive,
             onMetadataChanged = { onMetadata(it) },
-            onStateChanged = { _, _, playing ->
+            onStateChanged = { playing ->
                 onConnectionStateChanged()
                 onPlayingChanged(playing)
             }

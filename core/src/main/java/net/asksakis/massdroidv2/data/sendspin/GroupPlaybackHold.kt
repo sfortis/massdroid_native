@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import net.asksakis.massdroidv2.domain.model.PlaybackState
-import net.asksakis.massdroidv2.domain.model.Player
+import net.asksakis.massdroidv2.domain.player.GroupMembership
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import javax.inject.Inject
@@ -64,9 +64,8 @@ class GroupPlaybackHold @Inject constructor(
     private suspend fun playingGroupLeaderId(): String? {
         val phoneId = settingsRepository.sendspinClientId.first() ?: return null
         val players = playerRepository.players.value
-        val leader: Player = players.firstOrNull { it.playerId != phoneId && phoneId in it.groupChilds }
-            ?: players.firstOrNull { it.playerId == phoneId && it.groupChilds.any { child -> child != phoneId } }
-            ?: return null
-        return leader.playerId.takeIf { leader.state == PlaybackState.PLAYING }
+        val membership = GroupMembership.of(phoneId, players)
+        val leaderId = membership.leaderId ?: phoneId.takeIf { membership.leads } ?: return null
+        return leaderId.takeIf { players.any { it.playerId == leaderId && it.state == PlaybackState.PLAYING } }
     }
 }

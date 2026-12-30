@@ -59,7 +59,7 @@ enum class SyncState {
  * The manager runs exactly one engine at a time and swaps instances at a group
  * join/leave boundary (already a hard relock), so each role stays isolated.
  */
-abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
+abstract class SendspinPlaybackEngine(context: Context) {
     companion object {
         private const val TAG = "AudioStream"
         // Hard memory ceiling for the encoded frame queue. The server streams
@@ -173,6 +173,7 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
     // ---- Role hooks --------------------------------------------------------
 
     /** Minimum buffered audio before playback may start. */
+    abstract val correctionMode: CorrectionMode
     protected abstract val startBufferMs: Long
 
     /** Whether this engine runs the grouped sync machinery (start-trim, sync-error, mute, clock gate). */
@@ -329,13 +330,25 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
     @Volatile private var playbackThread: Thread? = null
     @Volatile private var deviceCallbackRegistered = false
 
-    override var onSyncStateChanged: ((SyncState) -> Unit)? = null
-    override var onSyncSample: ((errorMs: Float, outputLatencyMs: Float, filterErrorMs: Float, dacAbsoluteMs: Float?) -> Unit)? = null
-    override var clockSynchronizer: ClockSynchronizer? = null
-    override var syncDelayMs: Int = 0
-    override var routeAcousticExtraUs: Long? = null
-    override val measuredOutputLatencyUs: Long get() = nativeOutput.outputLatencyUs()
-    final override var syncState: SyncState = SyncState.IDLE
+    var onSyncStateChanged: ((SyncState) -> Unit)? = null
+    var onSyncSample: ((errorMs: Float, outputLatencyMs: Float, filterErrorMs: Float, dacAbsoluteMs: Float?) -> Unit)? = null
+    var clockSynchronizer: ClockSynchronizer? = null
+
+    /**
+     * Moves this phone in time, -1000..+1000 ms: positive plays later, the sign of Music
+     * Assistant's own "Sendspin sync delay" slider. It is not the `static_delay_ms` of the spec,
+     * which comes from the output calibration and is reported to the server.
+     */
+    var syncDelayMs: Int = 0
+
+    /**
+     * What the output calibration measured on the current route beyond what getTimestamp covers,
+     * or null when the route is not calibrated.
+     */
+    var routeAcousticExtraUs: Long? = null
+
+    val measuredOutputLatencyUs: Long get() = nativeOutput.outputLatencyUs()
+    var syncState: SyncState = SyncState.IDLE
         private set
 
     // Set by the sync probe while it measures, null otherwise, so the playback
@@ -405,27 +418,20 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         }
     }
 
-    // Mode is fixed per subclass; the manager swaps instances rather than
-    // flipping a live mode, so this is a no-op kept for the interface.
-    override fun setCorrectionMode(mode: CorrectionMode) {
-        if (mode != correctionMode) {
-            Log.w(TAG, "setCorrectionMode($mode) ignored on ${this::class.simpleName} (mode is fixed; manager swaps engines)")
-        }
-    }
-
-    override fun setCellularTransport(cellular: Boolean) {
-        // The timeline engine is codec/clock driven. Transport affects server
-        // format policy, not local playout scheduling.
-    }
-
-    override fun configure(
-        codecName: String,
-        sampleRate: Int,
-        channels: Int,
-        bitDepth: Int,
-        codecHeader: String?,
-        startType: ProtocolStartType,
-        rejoinVerified: Boolean,
+    /**
+     * Sets the decoder and the output up for a stream.
+     *
+     * @param rejoinVerified a continuation after a dropped connection whose server state still
+     *   matches the buffered audio, see RejoinSplicePolicy. The engine decides whether it may splice.
+     */
+    fun configure(
+        codecName: String = "opus",
+        sampleRate: Int = 48000,
+        channels: Int = 2,
+        bitDepth: Int = 16,
+        codecHeader: String? = null,
+        startType: ProtocolStartType = ProtocolStartType.NEW_STREAM,
+        rejoinVerified: Boolean = false,
     ) {
         // With a change pending, the stream is already in the newest announced format.
         val latestChange = formatChanges.lastOrNull()
@@ -537,7 +543,7 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         ensurePlaybackThread()
     }
 
-    override fun currentConfigureGeneration(): Long = configureGeneration
+    fun currentConfigureGeneration(): Long = configureGeneration
 
     /**
      * Keeps the encoded queue and the native ring across a verified rejoin, so the audio that
@@ -628,7 +634,7 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         return true
     }
 
-    override fun onAudioChunk(chunk: SendspinAudioChunk, generation: Long) {
+    fun onAudioChunk(chunk: SendspinAudioChunk, generation: Long) {
         if (!configured || paused || generation != configureGeneration) return
         if (awaitingFreshStream && !freshStreamGateExpired()) return
         // Fresh frames on a still-active stream after a power-save idle stop must
@@ -670,7 +676,7 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         }
     }
 
-    override fun setPaused(paused: Boolean) {
+    fun setPaused(paused: Boolean) {
         this.paused = paused
         if (paused) {
             Log.d(TAG, "Pause boundary: flushing native output/decoder buf=${bufferDurationMs()}ms state=$syncState")
@@ -689,12 +695,12 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         }
     }
 
-    override fun setVolume(volume: Float) {
+    fun setVolume(volume: Float) {
         currentVolume = volume.coerceIn(0f, 1f)
         applyOutputVolume()
     }
 
-    override fun setMuted(muted: Boolean) {
+    fun setMuted(muted: Boolean) {
         this.muted = muted
         applyOutputVolume()
     }
@@ -735,7 +741,7 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         applyOutputVolume()
     }
 
-    override fun onStreamEnd() {
+    fun onStreamEnd() {
         Log.d(TAG, "stream/end clear buf=${bufferDurationMs()}ms")
         configureGeneration++
         flushQueuesAndDecoder()
@@ -750,7 +756,7 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         transitionSyncState(SyncState.IDLE)
     }
 
-    override fun clearBuffer() {
+    fun clearBuffer() {
         Log.d(TAG, "stream/clear hard boundary buf=${bufferDurationMs()}ms")
         configureGeneration++
         // A server-initiated stream/clear continues the same stream, so accept
@@ -769,7 +775,7 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         transitionSyncState(SyncState.SYNC_ERROR_REBUFFERING)
     }
 
-    override fun expectDiscontinuity(reason: String) {
+    fun expectDiscontinuity(reason: String) {
         Log.d(TAG, "Discontinuity: $reason")
         clearBuffer()
         // Every local discontinuity (next/previous AND seek) makes MA open a
@@ -781,12 +787,12 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         Log.d(TAG, "Awaiting fresh stream after '$reason' — dropping in-flight frames")
     }
 
-    override fun onTransportFailure() {
+    fun onTransportFailure() {
         val bufMs = bufferDurationMs()
         transitionSyncState(if (bufMs > startBufferMs) SyncState.HOLDOVER_PLAYING_FROM_BUFFER else SyncState.SYNC_ERROR_REBUFFERING)
     }
 
-    override fun onOutputRouteChanged(reason: String) {
+    fun onOutputRouteChanged(reason: String) {
         Log.d(TAG, "Output route changed: $reason acoustic=${routeAcousticExtraUs?.div(1000)}ms")
         onRouteChangeBoundary()
     }
@@ -816,22 +822,24 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         }
     }
 
-    override fun getRoutedDeviceType(): Int? = routedDeviceType.takeIf { it >= 0 }
+    fun getRoutedDeviceType(): Int? = routedDeviceType.takeIf { it >= 0 }
 
-    override fun getRoutedDeviceProductName(): String? = routedProductName
+    fun getRoutedDeviceProductName(): String? = routedProductName
 
-    override fun getRoutedDeviceId(): Int? = routedDeviceId.takeIf { it > 0 }
+    /** The [AudioDeviceInfo.getId] of the device the output is bound to, or null. */
+    fun getRoutedDeviceId(): Int? = routedDeviceId.takeIf { it > 0 }
 
-    override fun bufferDurationMs(): Long {
+    fun bufferDurationMs(): Long {
         val head = frameQueue.peek()?.serverTimestampUs ?: return 0L
         val tail = lastEnqueuedTimestampUs
         if (tail <= 0L || tail < head) return 0L
         return ((tail - head + estimatedFrameDurationUs) / 1000L).coerceAtLeast(0L)
     }
 
-    override fun bufferedBytes(): Long = frameQueueBytes.get()
+    fun bufferedBytes(): Long = frameQueueBytes.get()
 
-    override fun playableMs(): Long = bufferDurationMs() + ringBufferedMs()
+    /** The audio still to be heard: the encoded queue plus what is already decoded for output. */
+    fun playableMs(): Long = bufferDurationMs() + ringBufferedMs()
 
     /** Decoded PCM cushion currently in the native ring (ms); the real underrun margin. */
     fun ringBufferedMs(): Long =
@@ -843,14 +851,15 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
     /** Last applied resampler rate (1.0 locked; off-1.0 = actively correcting, SYNC only). */
     fun resampleRate(): Double = nativeOutput.resampleRate()
 
-    override fun shiftAnchorForSyncDelayChange(deltaMs: Int) {
+    /** Call after a change of [syncDelayMs], so that the sync readings start over. */
+    fun onSyncDelayChanged() {
         resetSyncMetrics()
     }
 
     fun dacGroundTruthErrorMs(): Float? =
         if (isSync && syncState == SyncState.SYNCHRONIZED) smoothedSyncErrorMs.toFloat() else null
 
-    override fun release() {
+    fun release() {
         releaseInternal()
     }
 

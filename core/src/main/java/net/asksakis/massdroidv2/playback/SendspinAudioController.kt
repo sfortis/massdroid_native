@@ -51,6 +51,7 @@ import net.asksakis.massdroidv2.data.websocket.AuthenticatedSession
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.domain.model.PlaybackState
+import net.asksakis.massdroidv2.domain.player.GroupMembership
 import net.asksakis.massdroidv2.domain.repository.LocalPlaybackGate
 import net.asksakis.massdroidv2.domain.repository.PlaybackIntentCause
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
@@ -82,7 +83,7 @@ class SendspinAudioController(
     // True in the Android Automotive build, see PlaybackInterruptions.
     isAutomotive: Boolean = false,
     private val onMetadataChanged: (SendspinMetadata) -> Unit,
-    private val onStateChanged: (ready: Boolean, streaming: Boolean, playing: Boolean) -> Unit,
+    private val onStateChanged: (playing: Boolean) -> Unit,
     // A test passes its own dispatcher, so that every timer runs on virtual time.
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -740,14 +741,12 @@ class SendspinAudioController(
                     playerRepository.players.first { it.isNotEmpty() }
                 } ?: emptyList()
             }
-            val self = allPlayers.find { it.playerId == ssId }
-            val selfInGroup = self?.groupChilds?.any { it != ssId } == true
-            val childOfOther = allPlayers.any { it.playerId != ssId && ssId in it.groupChilds }
-            if (selfInGroup || childOfOther) {
+            val membership = GroupMembership.of(ssId, allPlayers)
+            if (membership.inGroup) {
                 lastObservedInGroup = true
                 sendspinManager.setInSyncGroup(true)
                 Log.d(TAG, "Eager group check: inGroup=true before connect")
-            } else if (self != null) {
+            } else if (membership.self != null) {
                 // Our own player IS in the list -> player data is loaded and
                 // reliable, and no group references it: genuinely solo. Commit
                 // DIRECT now so playback does not start with a few seconds of
@@ -920,26 +919,14 @@ class SendspinAudioController(
             // seen the MA version, often after the list arrived, and the list may not change again
             // for minutes. Until this runs the clock sync keeps going, which a sleeping phone corrupts.
             combine(playerRepository.players, plannedPlayerId) { list, ssId -> list to ssId }
-                .map { (list, ssId) ->
-                    if (ssId == null) return@map Triple<net.asksakis.massdroidv2.domain.model.Player?, Boolean, Boolean>(null, false, false)
-                    val self = list.find { it.playerId == ssId }
-                    // Match the eager pre-connect check exactly. MA's group_childs
-                    // includes the parent ITSELF, and activeGroup is unreliable (can be
-                    // null when grouped, or transiently set for a solo player on the
-                    // Sendspin connect handshake). Using isNotEmpty()/activeGroup here
-                    // gave a FALSE-POSITIVE "grouped" verdict for a genuinely solo player
-                    // (server group_childs=[]), wrongly swapping the engine into SYNC.
-                    // The true test is "are there OTHER members besides me".
-                    val selfInGroup = self?.groupChilds?.any { it != ssId } == true
-                    val childOfOther = list.any { it.playerId != ssId && ssId in it.groupChilds }
-                    // The third value says this phone leads the group: its own queue plays on
-                    // when the members leave, which a member's queue does not.
-                    Triple(self, selfInGroup || childOfOther, selfInGroup)
-                }
+                .mapNotNull { (list, ssId) -> ssId?.let { GroupMembership.of(it, list) } }
                 .distinctUntilChanged()
-                .collect { (player, inGroup, leadsGroup) ->
+                .collect { membership ->
                     // Don't decide group state until player data is available
-                    if (player == null) return@collect
+                    val player = membership.self ?: return@collect
+                    val inGroup = membership.inGroup
+                    // A leader's own queue plays on when the members leave, a member's does not.
+                    val leadsGroup = membership.leads
                     Log.d(TAG, "Group check: inGroup=$inGroup player=${player.displayName}")
                     val previousGroupState = lastObservedInGroup
                     val deferInitialSoloVerdict = previousGroupState == null &&
@@ -1575,6 +1562,11 @@ class SendspinAudioController(
         val id = sendspinPlayerId ?: return
 
         playerRepository.selectPlayer(id)
+        startLocalPlay(id, "play")
+    }
+
+    /** A play pressed on this phone or on a control of it: the sound returns at once, the server hears it when it can. */
+    private fun startLocalPlay(id: String, reason: String) {
         _userIntent.value = true
         resumeTicket = null
         interruptions.forgetOwedResume()
@@ -1585,7 +1577,7 @@ class SendspinAudioController(
                 abandonPlaybackIntent()
                 return@launch
             }
-            sendLocalPlay(id, "play")
+            sendLocalPlay(id, reason)
         }
     }
 
@@ -1701,31 +1693,18 @@ class SendspinAudioController(
         // Toggle off actual playback state, not intent: external controllers
         // (car HMI, watch) show MediaSession's currentIsPlaying, so a click
         // means "do what the icon implies".
-        val wantPlay = !currentIsPlaying
-        if (wantPlay) {
-            _userIntent.value = true
-            resumeTicket = null
-            interruptions.forgetOwedResume()
-            if (!interruptions.mayPlay()) return
-            if (isReady) sendspinManager.resumeAudio()
-        } else {
+        if (currentIsPlaying) {
             abandonPlaybackIntent()
             sendspinManager.pauseAudio()
             // An explicit pause rather than the server's play_pause toggle: the icon
             // showed playing, so pause is what the click meant, and a toggle sent to
             // a server whose state differs from the icon would start playback.
             pauseOnServer(id, PlaybackIntentCause.LISTENER)
-            return
-        }
-        scope.launch {
-            if (!isReady && !ensureSendspinConnected()) {
-                abandonPlaybackIntent()
-                return@launch
-            }
+        } else {
             // An explicit play, as handlePlay sends: the icon showed paused. The toggle
             // reads the server's state, which a pause made during a dropped connection
             // left at PLAYING, so it turned this play into a second pause.
-            sendLocalPlay(id, "play from an external control")
+            startLocalPlay(id, "play from an external control")
         }
     }
 
@@ -2058,7 +2037,7 @@ class SendspinAudioController(
     }
 
     private fun notifyStateChanged() {
-        onStateChanged(isReady, isStreaming, currentIsPlaying)
+        onStateChanged(currentIsPlaying)
     }
 
     /**
