@@ -389,7 +389,6 @@ class GenreMixBuilder @Inject constructor(
             artistBaseScore = { trackArtistBaseScore(it, artistScoreMap, bllForMix, recentArtistScoreMap, daypartAffinity) },
             target = target,
             randomSeed = mixSeed + 17L,
-            adjacentGenres = adjacentGenres,
             variety = inputs.smartMixVariety
         )
     }

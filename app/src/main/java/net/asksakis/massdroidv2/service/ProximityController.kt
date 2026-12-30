@@ -214,15 +214,6 @@ class ProximityController(
         return motionActive || currentRoomId == null || winnerRoomId != currentRoomId
     }
 
-    private fun hasBleScanPermission(): Boolean {
-        val granted = { perm: String -> checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED }
-        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            granted(android.Manifest.permission.BLUETOOTH_SCAN) && granted(android.Manifest.permission.ACCESS_FINE_LOCATION)
-        } else {
-            granted(android.Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-    }
-
     /** The list the settings screen asks for, so the service never scans with less than the user was asked. */
     private fun hasFollowMePermissions(): Boolean =
         AppPermissions.missing(service, AppPermissions.followMeRequired()).isEmpty()

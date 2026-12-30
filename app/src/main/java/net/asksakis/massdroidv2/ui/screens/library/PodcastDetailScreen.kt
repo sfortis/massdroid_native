@@ -136,7 +136,6 @@ fun PodcastDetailScreen(
             subtitle = target.podcastName ?: podcastName,
             imageUrl = target.imageUrl ?: podcast?.imageUrl,
             players = players,
-            selectedPlayerId = players.firstOrNull()?.playerId,
             favorite = target.favorite,
             onToggleFavorite = {
                 viewModel.toggleEpisodeFavorite(target.uri, target.itemId, target.favorite)

@@ -108,4 +108,6 @@ kapt {
 
 detekt {
     config.setFrom("$rootDir/detekt.yml")
+    buildUponDefaultConfig = true
+    baseline = file("detekt-baseline.xml")
 }

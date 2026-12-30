@@ -1,3 +1,7 @@
+# These settings change the default rules of detekt, which every module builds upon
+# (buildUponDefaultConfig). What the code already violated when the default rules were
+# turned on is listed in the detekt-baseline.xml of each module, so only new code fails.
+# Remove an entry there when you fix its code; do not add new ones.
 build:
   maxIssues: 0
 
@@ -13,12 +17,19 @@ style:
     active: false
   MaxLineLength:
     maxLineLength: 140
+  ReturnCount:
+    # A function that leaves early when it has nothing to do reads better than one
+    # that nests the rest of its body.
+    excludeGuardClauses: true
 
 complexity:
   LongMethod:
     threshold: 80
-  ComplexMethod:
+  CyclomaticComplexMethod:
     threshold: 20
+  LongParameterList:
+    # A composable takes its state and its callbacks as parameters.
+    ignoreAnnotated: ['Composable']
   TooManyFunctions:
     active: false
   LargeClass:

@@ -34,4 +34,5 @@ dependencies {
 
 detekt {
     config.setFrom("$rootDir/detekt.yml")
+    buildUponDefaultConfig = true
 }

@@ -640,7 +640,6 @@ private fun MassDroidApp(
             miniPlayerViewModel = miniPlayerViewModel,
             navController = navController,
             showMiniPlayer = showMiniPlayer,
-            showNav = showNav,
             bottomBarHeight = if (showNav) bottomBarHeight else 0.dp,
             leadingInset = if (showNav && isLandscape) railWidth else 0.dp
         )

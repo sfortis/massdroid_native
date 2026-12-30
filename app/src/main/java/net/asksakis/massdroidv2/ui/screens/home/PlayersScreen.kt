@@ -63,14 +63,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import android.content.res.Configuration
-import androidx.compose.ui.platform.LocalConfiguration
 import coil.compose.SubcomposeAsyncImage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayersScreen(
-    onNavigateToNowPlaying: () -> Unit,
     onNavigateToSettings: () -> Unit,
     onNavigateToRoomSetup: (roomId: String) -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
@@ -149,7 +146,6 @@ fun PlayersScreen(
     val assignedRoomCount = remember(playerCards, playerRoomMap) {
         playerCards.flatMap { playerRoomMap[it.playerId].orEmpty() }.distinct().size
     }
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -310,7 +306,6 @@ fun PlayersScreen(
                             player = player,
                             allPlayers = players.filter { it.available },
                             sendspinClientId = sendspinClientId,
-                            playerRoomMap = playerRoomMap,
                             onPlayerSettings = {
                                 settingsPlayerId = player.playerId
                                 queueMenuPlayerId = null
@@ -878,7 +873,6 @@ private fun PlayerQueueSheet(
     player: Player,
     allPlayers: List<Player>,
     sendspinClientId: String?,
-    playerRoomMap: Map<String, List<String>> = emptyMap(),
     onPlayerSettings: () -> Unit,
     onConfigureRoom: (() -> Unit)? = null,
     onGroupWith: () -> Unit,

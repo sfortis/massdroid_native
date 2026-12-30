@@ -86,9 +86,6 @@ class AiMixDeliveryTest {
         }
     }
 
-    private fun replaced(uris: List<String>) =
-        coVerify(exactly = 1) { music.playMedia("queue", uris, "replace", any(), true, any()) }
-
     private fun appended(uri: String, times: Int = 1) =
         coVerify(exactly = times) { music.playMedia("queue", listOf(uri), "add", any(), true, any()) }
 

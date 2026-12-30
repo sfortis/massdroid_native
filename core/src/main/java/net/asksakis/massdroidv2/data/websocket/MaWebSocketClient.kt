@@ -1242,7 +1242,7 @@ class MaWebSocketClient(
         timeoutMs: Long = 30_000,
         retryAfterTimeout: Boolean = true,
     ): JsonElement? {
-        waitUntilReadyForCommand(command = command, awaitResponse = awaitResponse, timeoutMs = timeoutMs)
+        waitUntilReadyForCommand(awaitResponse = awaitResponse, timeoutMs = timeoutMs)
         // Not connected after the wait above gave the reconnect its chance. This
         // throws rather than returning `null` for the same reason [failAllPending]
         // does: `null` is the server saying "nothing", and a command that was never
@@ -1288,7 +1288,7 @@ class MaWebSocketClient(
                 if (attempt < maxAttempts) {
                     Log.w(TAG, "sendCommand('$command') send failed on attempt $attempt, retrying")
                     delay(COMMAND_RETRY_DELAY_MS)
-                    waitUntilReadyForCommand(command = command, awaitResponse = awaitResponse, timeoutMs = timeoutMs)
+                    waitUntilReadyForCommand(awaitResponse = awaitResponse, timeoutMs = timeoutMs)
                     attempt++
                     continue
                 }
@@ -1302,7 +1302,7 @@ class MaWebSocketClient(
                 if (attempt < maxAttempts && mayRetryAfterTimeout) {
                     Log.w(TAG, "sendCommand('$command') timed out on attempt $attempt, retrying")
                     delay(COMMAND_RETRY_DELAY_MS)
-                    waitUntilReadyForCommand(command = command, awaitResponse = awaitResponse, timeoutMs = timeoutMs)
+                    waitUntilReadyForCommand(awaitResponse = awaitResponse, timeoutMs = timeoutMs)
                     attempt++
                     continue
                 }
@@ -1319,7 +1319,6 @@ class MaWebSocketClient(
     }
 
     private suspend fun waitUntilReadyForCommand(
-        command: String,
         awaitResponse: Boolean,
         timeoutMs: Long
     ) {

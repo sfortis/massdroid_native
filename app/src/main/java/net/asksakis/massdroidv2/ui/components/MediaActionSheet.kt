@@ -47,7 +47,6 @@ fun MediaActionSheet(
     subtitle: String = "",
     imageUrl: String?,
     players: List<Player>,
-    selectedPlayerId: String?,
     favorite: Boolean = false,
     artistBlocked: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,

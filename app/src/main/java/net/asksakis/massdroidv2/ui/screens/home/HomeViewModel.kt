@@ -52,7 +52,6 @@ class HomeViewModel @Inject constructor(
     private val wsClient: MaWebSocketClient,
     private val proximityConfigStore: net.asksakis.massdroidv2.data.proximity.ProximityConfigStore,
     private val roomDetector: RoomDetector,
-    private val sendspinManager: net.asksakis.massdroidv2.data.sendspin.SendspinManager,
     private val sleepTimerBridge: SleepTimerBridge,
     private val acoustic: net.asksakis.massdroidv2.data.sendspin.AcousticCalibrationCoordinator,
     private val groupAutoSync: net.asksakis.massdroidv2.data.sendspin.GroupAutoSync,

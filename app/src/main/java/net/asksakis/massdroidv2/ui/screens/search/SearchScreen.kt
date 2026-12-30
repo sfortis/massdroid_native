@@ -42,7 +42,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -183,10 +182,6 @@ fun SearchScreen(
     val sortedProviders = remember(providerCounts) {
         providerCounts.entries.sortedBy { it.key }.map { it.key to it.value }
     }
-
-    // Color mapping
-    val providerColors = providerBadgeColors(sortedProviders.map { it.first })
-    val showBadges = providerCounts.size > 1
 
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         if (isLandscape) {
@@ -453,7 +448,7 @@ fun SearchScreen(
                     onClearAll = { viewModel.clearRecentSearches() }
                 )
                 gridMode -> SearchResultsGrid(
-                    typed, providerCache, onArtistClick, onAlbumClick,
+                    typed, onArtistClick, onAlbumClick,
                     onPlaylistClick, { viewModel.playTrack(it) }, { viewModel.playRadio(it) },
                     onAudiobookClick = { viewModel.playUri(it.uri) },
                     onPodcastClick = onPodcastClick,
@@ -487,7 +482,6 @@ fun SearchScreen(
             subtitle = target.subtitle,
             imageUrl = target.imageUrl,
             players = players,
-            selectedPlayerId = players.firstOrNull()?.playerId,
             favorite = target.favorite,
             onToggleFavorite = if (isGenre) null else {
                 { viewModel.toggleFavorite(target.uri, target.mediaType, target.itemId, target.favorite) }
@@ -711,7 +705,6 @@ private fun SearchResultsList(
 @Composable
 private fun SearchResultsGrid(
     filtered: SearchResult,
-    providerCache: net.asksakis.massdroidv2.data.provider.ProviderManifestCache,
     onArtistClick: (Artist) -> Unit,
     onAlbumClick: (Album) -> Unit,
     onPlaylistClick: (Playlist) -> Unit,
@@ -747,7 +740,6 @@ private fun SearchResultsGrid(
                     title = artist.name, subtitle = "", imageUrl = artist.imageUrl,
                     onClick = { onArtistClick(artist) },
                     onLongClick = { onLongPress(artist.toActionSheetItem()) },
-                    providerDomains = artist.providerDomains, providerCache = providerCache,
                     fallbackIcon = Icons.Default.Person
                 )
             }
@@ -760,7 +752,6 @@ private fun SearchResultsGrid(
                     subtitle = albumSearchSubtitle(album),
                     imageUrl = album.imageUrl, onClick = { onAlbumClick(album) },
                     onLongClick = { onLongPress(album.toActionSheetItem()) },
-                    providerDomains = album.providerDomains, providerCache = providerCache,
                     fallbackIcon = Icons.Default.Album
                 )
             }
@@ -772,7 +763,6 @@ private fun SearchResultsGrid(
                     title = track.name, subtitle = track.artistNames, imageUrl = track.imageUrl,
                     onClick = { onTrackClick(track) },
                     onLongClick = { onLongPress(track.toActionSheetItem()) },
-                    providerDomains = track.providerDomains, providerCache = providerCache,
                     fallbackIcon = Icons.Default.MusicNote
                 )
             }
@@ -784,7 +774,6 @@ private fun SearchResultsGrid(
                 MediaItemGrid(
                     title = playlist.name, subtitle = "", imageUrl = playlist.imageUrl,
                     onClick = { onPlaylistClick(playlist) },
-                    providerDomains = playlist.providerDomains, providerCache = providerCache,
                     fallbackIcon = Icons.Default.QueueMusic
                 )
             }
@@ -795,7 +784,6 @@ private fun SearchResultsGrid(
                 MediaItemGrid(
                     title = radio.name, subtitle = "", imageUrl = radio.imageUrl,
                     onClick = { onRadioClick(radio) },
-                    providerDomains = radio.providerDomains, providerCache = providerCache,
                     fallbackIcon = Icons.Default.Radio
                 )
             }
@@ -807,7 +795,6 @@ private fun SearchResultsGrid(
                     title = book.name, subtitle = book.authors.joinToString(", "),
                     imageUrl = book.imageUrl,
                     onClick = { onAudiobookClick(book) },
-                    providerDomains = book.providerDomains, providerCache = providerCache,
                     fallbackIcon = Icons.AutoMirrored.Filled.MenuBook
                 )
             }
@@ -819,7 +806,6 @@ private fun SearchResultsGrid(
                     title = podcast.name, subtitle = podcast.publisher ?: "",
                     imageUrl = podcast.imageUrl,
                     onClick = { onPodcastClick(podcast) },
-                    providerDomains = podcast.providerDomains, providerCache = providerCache,
                     fallbackIcon = Icons.Default.Podcasts
                 )
             }
@@ -1028,15 +1014,4 @@ private fun filterByProviders(results: SearchResult, selected: Set<String>): Sea
         audiobooks = filter(results.audiobooks) { it.providerDomains },
         podcasts = filter(results.podcasts) { it.providerDomains }
     )
-}
-
-@Composable
-private fun providerBadgeColors(providers: List<String>): Map<String, Pair<Color, Color>> {
-    val palette = listOf(
-        MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer,
-        MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer,
-        MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer,
-        MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    return providers.mapIndexed { i, p -> p to palette[i % palette.size] }.toMap()
 }

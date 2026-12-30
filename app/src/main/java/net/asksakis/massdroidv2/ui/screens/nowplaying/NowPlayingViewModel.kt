@@ -19,7 +19,6 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -161,7 +160,6 @@ class NowPlayingViewModel @Inject constructor(
     private val trackLiker: TrackLiker,
     aboutTextResolver: AboutTextResolver,
     private val settingsRepository: net.asksakis.massdroidv2.domain.repository.SettingsRepository,
-    private val wsClient: MaWebSocketClient,
     lyricsProvider: LyricsProvider,
     playPauseState: PlayPauseState,
     private val queueModes: QueueModeActions,

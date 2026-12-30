@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 import net.asksakis.massdroidv2.util.LogRedaction
+import java.util.Locale
 
 private const val TAG = "RoomDetector"
 /** A Wi-Fi association is a hard match; reported as such where a confidence is expected. */
@@ -233,8 +234,8 @@ class RoomDetector @Inject constructor() {
 
         Log.d(
             TAG,
-            "Fit: winner=${winnerRoom.name}, conf=${String.format("%.2f", confidence)}, " +
-                "margin=${String.format("%.1f", margin)}, matched=${winner.matchedAnchors}/${winner.expectedAnchors}, " +
+            "Fit: winner=${winnerRoom.name}, conf=${String.format(Locale.US, "%.2f", confidence)}, " +
+                "margin=${String.format(Locale.US, "%.1f", margin)}, matched=${winner.matchedAnchors}/${winner.expectedAnchors}, " +
                 "avgDelta=${formatAvgDelta(winner.avgDelta)}, primaryLocal=${winner.matchedPrimaryLocalAnchors}/${winner.expectedPrimaryLocalAnchors}, devices=${scanResults.size}, " +
                 "policy=${winnerRoom.detectionPolicy}, top$TOP_SCORE_ROOMS=$topRoomFits"
         )
@@ -444,7 +445,8 @@ class RoomDetector @Inject constructor() {
 
     private fun formatRoomFitSummary(config: ProximityConfig, fit: RoomFit): String {
         val roomName = config.rooms.first { it.id == fit.roomId }.name
-        return "$roomName(m=${fit.matchedAnchors}/${fit.expectedAnchors},d=${formatAvgDelta(fit.avgDelta)},s=${String.format("%.2f", fit.score)})"
+        val score = String.format(Locale.US, "%.2f", fit.score)
+        return "$roomName(m=${fit.matchedAnchors}/${fit.expectedAnchors},d=${formatAvgDelta(fit.avgDelta)},s=$score)"
     }
 
     private fun formatStrongFitSummary(fit: RoomFit): String =
@@ -453,7 +455,7 @@ class RoomDetector @Inject constructor() {
             "avgDelta=${formatAvgDelta(fit.avgDelta)}"
 
     private fun formatAvgDelta(value: Double): String =
-        if (value.isFinite()) String.format("%.1f", value) else "n/a"
+        if (value.isFinite()) String.format(Locale.US, "%.1f", value) else "n/a"
 
     private fun resetConfidence() {
         consecutiveWinnerId = null

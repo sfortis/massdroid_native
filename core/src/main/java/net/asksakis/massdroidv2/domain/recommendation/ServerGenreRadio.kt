@@ -17,6 +17,7 @@ import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.util.tryOrElse
+import java.util.Locale
 
 private const val TAG = "MixOrchestrator"
 
@@ -149,7 +150,7 @@ class ServerGenreRadio @Inject constructor(
         allSeeds.forEachIndexed { i, uri ->
             val key = MediaIdentity.artistKeyFromUri(uri)
             val name = inputs.artistByUri[key]?.name ?: inputs.artistByUri[uri]?.name ?: uri
-            val bll = inputs.bllArtistScoreMap[key ?: uri]?.let { String.format("%.2f", it) } ?: "-"
+            val bll = inputs.bllArtistScoreMap[key ?: uri]?.let { String.format(Locale.US, "%.2f", it) } ?: "-"
             val decade = inputs.artistDominantDecades[key ?: uri]?.toString() ?: "-"
             val tag = if (uri in discoveryUris) " [DISCOVERY]" else ""
             Log.d(TAG, "  seed #${i + 1}: $name (bll=$bll, decade=$decade)$tag $uri")

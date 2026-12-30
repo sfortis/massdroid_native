@@ -137,7 +137,6 @@ fun LibraryScreen(
     val isBrowseTab = selectedTabKey == LibraryTabKey.BROWSE
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var showControlsSheet by rememberSaveable { mutableStateOf(false) }
-    var landscapeSearchExpanded by remember { mutableStateOf(false) }
 
     // Single pager state shared by the tab chips and the content, so the chip highlight tracks the
     // swipe live (no jump-after-settle) and the chip row scrolls the active tab into view.
@@ -232,16 +231,10 @@ fun LibraryScreen(
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         if (isLandscape) {
             LibraryCompactHeader(
-                searchExpanded = landscapeSearchExpanded,
                 searchQuery = searchQuery,
                 searchPlaceholder = searchPlaceholder(selectedTabKey),
                 onSearchChange = { viewModel.updateSearch(it) },
-                onClearSearch = {
-                    viewModel.updateSearch("")
-                    landscapeSearchExpanded = false
-                },
                 onSearchIme = { focusManager.clearFocus() },
-                onToggleSearch = { landscapeSearchExpanded = !landscapeSearchExpanded },
                 onOpenControls = { showControlsSheet = true }
             )
         } else {
@@ -587,7 +580,6 @@ fun LibraryScreen(
             subtitle = target.subtitle,
             imageUrl = target.imageUrl,
             players = players,
-            selectedPlayerId = players.firstOrNull()?.playerId,
             favorite = target.favorite,
             artistBlocked = blockedArtistUris.blocksArtist(target.primaryArtistUri),
             onToggleFavorite = {
@@ -849,13 +841,10 @@ fun LibraryScreen(
 
 @Composable
 private fun LibraryCompactHeader(
-    searchExpanded: Boolean,
     searchQuery: String,
     searchPlaceholder: String,
     onSearchChange: (String) -> Unit,
-    onClearSearch: () -> Unit,
     onSearchIme: () -> Unit,
-    onToggleSearch: () -> Unit,
     onOpenControls: () -> Unit
 ) {
     Row(
@@ -1115,7 +1104,6 @@ private fun ProviderFilterDropdown(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val hasFilter = selectedIds.isNotEmpty()
-    val dark = androidx.compose.foundation.isSystemInDarkTheme()
 
     Box {
         FilterChip(
@@ -1287,8 +1275,6 @@ private fun <T> MediaList(
                         onClick = { onClick(item) },
                         onLongClick = { onLongClick(item) },
                         isBlocked = isBlocked(item),
-                        providerDomains = providerDomains(item),
-                        providerCache = providerCache,
                         typeIcon = typeIcon(item),
                         typeIconDescription = typeIconDescription,
                         compact = isLandscape

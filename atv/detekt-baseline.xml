@@ -1,0 +1,39 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues></ManuallySuppressedIssues>
+  <CurrentIssues>
+    <ID>CyclomaticComplexMethod:TvHomeScreen.kt$@Composable fun TvHomeScreen( onOpenSettings: () -&gt; Unit, onOpenPage: (page: TvPage, itemId: String, provider: String) -&gt; Unit, onOpenBrowse: () -&gt; Unit, onOpenSearch: () -&gt; Unit, viewModel: TvHomeViewModel = hiltViewModel() )</ID>
+    <ID>CyclomaticComplexMethod:TvMiniPlayer.kt$@Composable fun TvMiniPlayer( onOpenPlayer: (String) -&gt; Unit, modifier: Modifier = Modifier, entrySignal: kotlinx.coroutines.flow.SharedFlow&lt;Unit&gt;? = null, entryFocus: FocusRequester? = null, onExitToContent: (() -&gt; Unit)? = null, onActiveChange: ((Boolean) -&gt; Unit)? = null, viewModel: TvMiniPlayerViewModel = hiltViewModel() )</ID>
+    <ID>CyclomaticComplexMethod:TvNowPlayingScreen.kt$@Composable fun TvNowPlayingScreen( onOpenQueue: () -&gt; Unit = {}, onOpenPage: (TvPage, String, String) -&gt; Unit = { _, _, _ -&gt; }, viewModel: TvNowPlayingViewModel = hiltViewModel(), settingsViewModel: TvSettingsViewModel = hiltViewModel() )</ID>
+    <ID>CyclomaticComplexMethod:TvOnboardingScreen.kt$@Composable private fun ColumnScope.TvSignIn( viewModel: TvOnboardingViewModel, server: ChosenServer, typed: TypedSignIn, onUsername: (String) -&gt; Unit, onPassword: (String) -&gt; Unit, focusHomeAssistant: Boolean, onFocused: () -&gt; Unit, onSent: () -&gt; Unit, onChangeServer: () -&gt; Unit )</ID>
+    <ID>CyclomaticComplexMethod:TvRoot.kt$@Composable fun TvRoot( miniPlayerShortcut: kotlinx.coroutines.flow.SharedFlow&lt;Unit&gt;? = null, voiceSearchShortcut: kotlinx.coroutines.flow.SharedFlow&lt;Unit&gt;? = null, voiceSearchOnLaunch: MutableStateFlow&lt;Boolean&gt;? = null, viewModel: TvRootViewModel = hiltViewModel() )</ID>
+    <ID>ExplicitItLambdaParameter:TvQueueScreen.kt${ _, it -&gt; it.queueItemId }</ID>
+    <ID>InstanceOfCheckForException:TvPlaybackStarter.kt$TvPlaybackStarter$e is MaApiException</ID>
+    <ID>LongMethod:TvBrowseScreen.kt$@Composable fun TvBrowseScreen( onOpenPage: (page: TvPage, itemId: String, provider: String) -&gt; Unit, onOpenFolders: () -&gt; Unit, onOpenSearch: () -&gt; Unit, viewModel: TvBrowseViewModel = hiltViewModel() )</ID>
+    <ID>LongMethod:TvHomeScreen.kt$@Composable fun TvHomeScreen( onOpenSettings: () -&gt; Unit, onOpenPage: (page: TvPage, itemId: String, provider: String) -&gt; Unit, onOpenBrowse: () -&gt; Unit, onOpenSearch: () -&gt; Unit, viewModel: TvHomeViewModel = hiltViewModel() )</ID>
+    <ID>LongMethod:TvMiniPlayer.kt$@Composable fun TvMiniPlayer( onOpenPlayer: (String) -&gt; Unit, modifier: Modifier = Modifier, entrySignal: kotlinx.coroutines.flow.SharedFlow&lt;Unit&gt;? = null, entryFocus: FocusRequester? = null, onExitToContent: (() -&gt; Unit)? = null, onActiveChange: ((Boolean) -&gt; Unit)? = null, viewModel: TvMiniPlayerViewModel = hiltViewModel() )</ID>
+    <ID>LongMethod:TvMiniPlayer.kt$@Composable private fun MiniPlayerBar( player: Player?, playing: Boolean, mediaFocus: FocusRequester, canFocus: Boolean, buttonFocus: List&lt;FocusRequester&gt;, onElementFocused: (Int) -&gt; Unit, onOpen: () -&gt; Unit, onPlayPause: () -&gt; Unit, onNext: () -&gt; Unit, canNext: Boolean, volumeShown: Boolean, onVolumeDown: () -&gt; Unit, onVolumeUp: () -&gt; Unit, onSwitchPlayer: () -&gt; Unit )</ID>
+    <ID>LongMethod:TvNowPlayingScreen.kt$@Composable fun TvNowPlayingScreen( onOpenQueue: () -&gt; Unit = {}, onOpenPage: (TvPage, String, String) -&gt; Unit = { _, _, _ -&gt; }, viewModel: TvNowPlayingViewModel = hiltViewModel(), settingsViewModel: TvSettingsViewModel = hiltViewModel() )</ID>
+    <ID>LongMethod:TvOnboardingScreen.kt$@Composable fun TvOnboardingScreen(onSignedIn: () -&gt; Unit, viewModel: TvOnboardingViewModel = hiltViewModel())</ID>
+    <ID>LongMethod:TvOnboardingScreen.kt$@Composable private fun ColumnScope.TvSignIn( viewModel: TvOnboardingViewModel, server: ChosenServer, typed: TypedSignIn, onUsername: (String) -&gt; Unit, onPassword: (String) -&gt; Unit, focusHomeAssistant: Boolean, onFocused: () -&gt; Unit, onSent: () -&gt; Unit, onChangeServer: () -&gt; Unit )</ID>
+    <ID>LongMethod:TvQueueScreen.kt$@Composable fun TvQueueScreen(viewModel: TvQueueViewModel = hiltViewModel())</ID>
+    <ID>LongMethod:TvRoot.kt$@Composable fun TvRoot( miniPlayerShortcut: kotlinx.coroutines.flow.SharedFlow&lt;Unit&gt;? = null, voiceSearchShortcut: kotlinx.coroutines.flow.SharedFlow&lt;Unit&gt;? = null, voiceSearchOnLaunch: MutableStateFlow&lt;Boolean&gt;? = null, viewModel: TvRootViewModel = hiltViewModel() )</ID>
+    <ID>LongMethod:TvSearchScreen.kt$@Composable fun TvSearchScreen( onOpenPage: (page: TvPage, itemId: String, provider: String) -&gt; Unit, voiceRequested: Boolean = false, onVoiceHandled: () -&gt; Unit = {}, viewModel: TvSearchViewModel = hiltViewModel() )</ID>
+    <ID>LongMethod:TvTextField.kt$@Composable internal fun TvTextField( label: String, value: String, keyboardType: KeyboardType, imeAction: ImeAction, onImeAction: () -&gt; Unit, masked: Boolean = false, focusRequester: FocusRequester? = null, leading: (@Composable RowScope.() -&gt; Unit)? = null, onValueChange: (String) -&gt; Unit )</ID>
+    <ID>LongParameterList:TvNowPlayingViewModel.kt$TvNowPlayingViewModel$( private val playerRepository: PlayerRepository, private val queueModes: QueueModeActions, private val aboutTextResolver: AboutTextResolver, private val trackDisliker: TrackDisliker, private val trackLiker: TrackLiker, private val volumeKeyController: VolumeKeyController, settingsRepository: SettingsRepository, savedStateHandle: SavedStateHandle, playPauseState: PlayPauseState, lyricsProvider: LyricsProvider, )</ID>
+    <ID>MatchingDeclarationName:TvLoadStates.kt$TvLoad</ID>
+    <ID>MaxLineLength:TvBrowseViewModel.kt$TvBrowseViewModel$list.map { BrowseItem(it.uri, it.imageUrl, it.name, null, circular = true, opens = TvPage.ARTIST, itemId = it.itemId, provider = it.provider) }</ID>
+    <ID>MaxLineLength:TvNowPlayingScreen.kt$Text(formatPlaybackTime(duration), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)</ID>
+    <ID>MaxLineLength:TvNowPlayingScreen.kt$Text(formatPlaybackTime(position), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)</ID>
+    <ID>ReturnCount:TvMainActivity.kt$TvMainActivity$private fun handleMediaKey(event: KeyEvent): Boolean</ID>
+    <ID>ReturnCount:TvMainActivity.kt$TvMainActivity$private fun handleVolumeKey(event: KeyEvent): Boolean</ID>
+    <ID>SwallowedException:TvNowPlayingViewModel.kt$TvNowPlayingViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TvApp.kt$TvApp$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TvMiniPlayerViewModel.kt$TvMiniPlayerViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TvNowPlayingViewModel.kt$TvNowPlayingViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TvPlaybackStarter.kt$TvPlaybackStarter$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TvSettingsViewModel.kt$TvSettingsViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TvTransport.kt$TvTransport$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:TvUpdateViewModel.kt$TvUpdateViewModel$e: Exception</ID>
+  </CurrentIssues>
+</SmellBaseline>

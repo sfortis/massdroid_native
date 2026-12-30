@@ -195,13 +195,12 @@ fun ArtistDetailScreen(
                         .weight(0.6f)
                         .fillMaxHeight()
                 ) {
-                    ArtistContentItems(
+                    artistContentItems(
                         similarArtists = similarArtists,
                         albums = albums,
                         discographyAlbums = discographyAlbums,
                         tracks = tracks,
                         artist = artist,
-                        artistName = artistName,
                         onArtistClick = onArtistClick,
                         onAlbumClick = onAlbumClick,
                         viewModel = viewModel,
@@ -232,13 +231,12 @@ fun ArtistDetailScreen(
                         )
                     }
                 }
-                ArtistContentItems(
+                artistContentItems(
                     similarArtists = similarArtists,
                     albums = albums,
                     discographyAlbums = discographyAlbums,
                     tracks = tracks,
                     artist = artist,
-                    artistName = artistName,
                     onArtistClick = onArtistClick,
                     onAlbumClick = onAlbumClick,
                     viewModel = viewModel,
@@ -261,7 +259,6 @@ fun ArtistDetailScreen(
             subtitle = target.subtitle,
             imageUrl = target.imageUrl,
             players = players,
-            selectedPlayerId = players.firstOrNull()?.playerId,
             favorite = target.favorite,
             artistBlocked = blockedArtistUris.blocksArtist(target.primaryArtistUri),
             onToggleFavorite = {
@@ -398,13 +395,12 @@ private fun ArtistHeader(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-private fun LazyListScope.ArtistContentItems(
+private fun LazyListScope.artistContentItems(
     similarArtists: List<Artist>,
     albums: List<Album>,
     discographyAlbums: List<Album>,
     tracks: List<Track>,
     artist: Artist?,
-    artistName: String,
     onArtistClick: (Artist) -> Unit,
     onAlbumClick: (Album) -> Unit,
     viewModel: ArtistDetailViewModel,
@@ -459,8 +455,8 @@ private fun LazyListScope.ArtistContentItems(
     // web UI): in-library albums first, then the full provider discography. For a provider artist
     // discographyAlbums is empty and `albums` is already the catalogue, so it shows as one list.
     val libraryAlbumsTitle = if (discographyAlbums.isNotEmpty() && albums.isNotEmpty()) "In Library" else "Albums"
-    artistAlbumSection(libraryAlbumsTitle, albums, artist, artistName, onAlbumClick, viewModel, onAction)
-    artistAlbumSection("Discography", discographyAlbums, artist, artistName, onAlbumClick, viewModel, onAction)
+    artistAlbumSection(libraryAlbumsTitle, albums, artist, onAlbumClick, viewModel, onAction)
+    artistAlbumSection("Discography", discographyAlbums, artist, onAlbumClick, viewModel, onAction)
 
     if (tracks.isNotEmpty()) {
         item {
@@ -492,7 +488,6 @@ private fun LazyListScope.artistAlbumSection(
     title: String,
     albums: List<Album>,
     artist: Artist?,
-    artistName: String,
     onAlbumClick: (Album) -> Unit,
     viewModel: ArtistDetailViewModel,
     onAction: (ActionSheetItem) -> Unit

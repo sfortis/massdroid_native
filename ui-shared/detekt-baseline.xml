@@ -1,0 +1,10 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues></ManuallySuppressedIssues>
+  <CurrentIssues>
+    <ID>CyclomaticComplexMethod:SyncedLyrics.kt$@Composable fun SyncedLyrics( parsedLines: List&lt;SyncedLyricLine&gt;, elapsedTimeMs: Long, timingOffsetMs: Int, style: SyncedLyricsStyle, modifier: Modifier = Modifier, onLineClick: ((Double) -&gt; Unit)? = null, )</ID>
+    <ID>LongMethod:SyncedLyrics.kt$@Composable fun SyncedLyrics( parsedLines: List&lt;SyncedLyricLine&gt;, elapsedTimeMs: Long, timingOffsetMs: Int, style: SyncedLyricsStyle, modifier: Modifier = Modifier, onLineClick: ((Double) -&gt; Unit)? = null, )</ID>
+    <ID>LongParameterList:AlbumArtBackdrop.kt$(pixels: IntArray, width: Int, left: Int, top: Int, right: Int, bottom: Int)</ID>
+    <ID>TooGenericExceptionCaught:HomeAssistantSignInPage.kt$e: RuntimeException</ID>
+  </CurrentIssues>
+</SmellBaseline>

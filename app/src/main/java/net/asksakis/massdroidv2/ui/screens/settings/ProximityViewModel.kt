@@ -35,6 +35,7 @@ import net.asksakis.massdroidv2.domain.model.Playlist
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import java.util.UUID
+import java.util.Locale
 import javax.inject.Inject
 import kotlin.math.sqrt
 import net.asksakis.massdroidv2.util.LogRedaction
@@ -616,10 +617,10 @@ class ProximityViewModel @Inject constructor(
 
                         Log.d(TAG, "Tuned ${room.name}: ${fingerprints.size} fp, ${profiles.size} profiles, quality=$quality")
                         profiles.sortedByDescending { it.weight }.take(6).forEach { p ->
-                            Log.d(TAG, "  ${p.name}: mean=${p.meanRssi}, var=${String.format("%.1f", p.variance)}, " +
-                                "vis=${String.format("%.0f%%", p.visibilityRate * 100)}, " +
-                                "disc=${String.format("%.1f", p.discriminationScore)}, " +
-                                "w=${String.format("%.2f", p.weight)}")
+                            Log.d(TAG, "  ${p.name}: mean=${p.meanRssi}, var=${String.format(Locale.US, "%.1f", p.variance)}, " +
+                                "vis=${String.format(Locale.US, "%.0f%%", p.visibilityRate * 100)}, " +
+                                "disc=${String.format(Locale.US, "%.1f", p.discriminationScore)}, " +
+                                "w=${String.format(Locale.US, "%.2f", p.weight)}")
                         }
 
                         room.id to room.copy(
@@ -687,8 +688,8 @@ class ProximityViewModel @Inject constructor(
             val confuser = c.topConfuserId?.let { id -> rooms.find { it.id == id }?.name ?: id }
             Log.d(
                 TAG,
-                "Separability: $name self=${String.format("%.0f%%", c.selfRecognition * 100)}, " +
-                    "confuser=${confuser ?: "none"} (${String.format("%.0f%%", c.topConfuserRate * 100)}) -> ${c.quality}"
+                "Separability: $name self=${String.format(Locale.US, "%.0f%%", c.selfRecognition * 100)}, " +
+                    "confuser=${confuser ?: "none"} (${String.format(Locale.US, "%.0f%%", c.topConfuserRate * 100)}) -> ${c.quality}"
             )
         }
     }
@@ -738,7 +739,7 @@ class ProximityViewModel @Inject constructor(
             isGood = false
         }
         if (avgVisibility < MIN_AVG_VISIBILITY) {
-            warnings.add("$roomName: low beacon visibility (${String.format("%.0f%%", avgVisibility * 100)})")
+            warnings.add("$roomName: low beacon visibility (${String.format(Locale.US, "%.0f%%", avgVisibility * 100)})")
             if (!hasStructuredFingerprint) {
                 isGood = false
             }
@@ -749,7 +750,7 @@ class ProximityViewModel @Inject constructor(
             } else if (hasDominantAnchorSupport && dominantAnchor != null) {
                 warnings.add(
                     "$roomName: relying on dominant local anchor ${dominantAnchor.name} " +
-                        "(score=${String.format("%.2f", dominantAnchorScore)}) with support anchors"
+                        "(score=${String.format(Locale.US, "%.2f", dominantAnchorScore)}) with support anchors"
                 )
             } else {
                 warnings.add("$roomName: no strongly discriminative beacons")

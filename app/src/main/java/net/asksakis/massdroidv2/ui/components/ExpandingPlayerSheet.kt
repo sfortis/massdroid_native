@@ -68,7 +68,6 @@ fun ExpandingPlayerSheet(
     miniPlayerViewModel: MiniPlayerViewModel,
     navController: NavHostController,
     showMiniPlayer: Boolean,
-    showNav: Boolean = true,
     bottomBarHeight: Dp = 0.dp,
     /** Width of the side rail in landscape, so the collapsed player centres beside it. */
     leadingInset: Dp = 0.dp

@@ -27,7 +27,6 @@ import net.asksakis.massdroidv2.domain.recommendation.MixPlaybackOrchestrator.Mi
 import net.asksakis.massdroidv2.domain.recommendation.ai.sanitizeMixRequest
 import net.asksakis.massdroidv2.presentation.discover.userMessage
 import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
-import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.shortcut.ShortcutAction
 import net.asksakis.massdroidv2.domain.shortcut.ShortcutActionDispatcher
@@ -61,7 +60,6 @@ data class ConnectionProbeState(
 @HiltViewModel
 class DiscoverViewModel @Inject constructor(
     private val savedCredentialsConnector: net.asksakis.massdroidv2.data.websocket.SavedCredentialsConnector,
-    private val musicRepository: MusicRepository,
     private val playback: MediaPlaybackActions,
     private val playerRepository: PlayerRepository,
     private val wsClient: MaWebSocketClient,

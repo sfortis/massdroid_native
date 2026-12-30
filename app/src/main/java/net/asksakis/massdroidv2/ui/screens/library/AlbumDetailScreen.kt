@@ -288,7 +288,6 @@ fun AlbumDetailScreen(
             subtitle = target.subtitle,
             imageUrl = target.imageUrl,
             players = players,
-            selectedPlayerId = players.firstOrNull()?.playerId,
             favorite = target.favorite,
             artistBlocked = blockedArtistUris.blocksArtist(target.primaryArtistUri),
             onToggleFavorite = {

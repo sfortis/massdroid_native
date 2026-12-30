@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Speaker
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -490,7 +491,7 @@ private fun BleInspectionItem.detailLabels(): List<String> = buildList {
         ProximityScanner.DeviceCategory.UNKNOWN -> Unit
     }
     profileWeight?.let { add("Weight ${formatWeight(it)}") }
-    profileDiscrimination?.let { add("Discrimination ${String.format("%.1f", it)}") }
+    profileDiscrimination?.let { add("Discrimination ${String.format(Locale.US, "%.1f", it)}") }
     profileMeanRssi?.let { add("Mean RSSI $it") }
 }
 
@@ -502,7 +503,7 @@ internal fun countLabel(count: Int, singular: String, plural: String = "${singul
     "$count ${if (count == 1) singular else plural}"
 
 /** A beacon's weight in the room's fingerprint, as shown in the inspection and the top anchors. */
-private fun formatWeight(weight: Double): String = String.format("%.2f", weight)
+private fun formatWeight(weight: Double): String = String.format(Locale.US, "%.2f", weight)
 
 /** The value of the Wi-Fi override choice that turns the override off. */
 private const val WIFI_OVERRIDE_OFF = "off"

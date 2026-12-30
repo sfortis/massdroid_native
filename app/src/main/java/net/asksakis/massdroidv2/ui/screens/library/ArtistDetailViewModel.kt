@@ -12,7 +12,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import net.asksakis.massdroidv2.data.database.PlayHistoryDao
 import net.asksakis.massdroidv2.domain.model.*
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
@@ -36,8 +35,7 @@ class ArtistDetailViewModel @Inject constructor(
     private val playerRepository: PlayerRepository,
     private val smartListeningRepository: SmartListeningRepository,
     private val musicBrainzGenreResolver: net.asksakis.massdroidv2.data.musicbrainz.MusicBrainzGenreResolver,
-    private val artistBioResolver: net.asksakis.massdroidv2.data.musicbrainz.ArtistBioResolver,
-    private val dao: PlayHistoryDao
+    private val artistBioResolver: net.asksakis.massdroidv2.data.musicbrainz.ArtistBioResolver
 ) : ViewModel() {
 
     val itemId: String = savedStateHandle["itemId"] ?: ""

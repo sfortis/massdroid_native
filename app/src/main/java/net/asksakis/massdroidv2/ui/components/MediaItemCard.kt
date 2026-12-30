@@ -241,8 +241,6 @@ fun MediaItemGrid(
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     isBlocked: Boolean = false,
-    providerDomains: List<String> = emptyList(),
-    providerCache: ProviderManifestCache? = null,
     fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     /** Same mark as in [MediaItemRow], on the same line, so one rule covers both surfaces. */
     typeIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,

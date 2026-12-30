@@ -9,6 +9,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.ceil
 import kotlin.random.Random
+import java.util.Locale
 
 private const val TAG = "MixEngine"
 
@@ -222,7 +223,7 @@ class MixEngine @Inject constructor() {
                 mode.recentArtistScoreMap, favoriteArtistUris, mode.daypartAffinityByArtist
             )
             val isFav = if (uri in favoriteArtistUris) " [FAV]" else ""
-            Log.d(TAG, "  artist #${i + 1}: $uri score=${String.format("%.2f", score)}$isFav")
+            Log.d(TAG, "  artist #${i + 1}: $uri score=${String.format(Locale.US, "%.2f", score)}$isFav")
         }
         return sorted
     }
@@ -244,7 +245,6 @@ class MixEngine @Inject constructor() {
         artistBaseScore: (String) -> Double,
         target: Int,
         randomSeed: Long = System.currentTimeMillis(),
-        adjacentGenres: Set<String> = emptySet(),
         // User "variety" knob in [0,1]. It widens BOTH the per-artist candidate
         // pool (how many of an artist's tracks are eligible to rotate in) and the
         // track-rank jitter. Low = tight, the strongest few tracks every time;

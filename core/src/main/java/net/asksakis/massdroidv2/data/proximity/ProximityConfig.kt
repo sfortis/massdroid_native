@@ -1,6 +1,7 @@
 package net.asksakis.massdroidv2.data.proximity
 
 import kotlinx.serialization.Serializable
+import java.util.Locale
 
 @Serializable
 enum class CalibrationQuality { UNCALIBRATED, WEAK, GOOD }
@@ -97,7 +98,7 @@ fun formatMinuteOfDay(minuteOfDay: Int): String {
     val normalized = minuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
     val hour = normalized / 60
     val minute = normalized % 60
-    return String.format("%02d:%02d", hour, minute)
+    return String.format(Locale.US, "%02d:%02d", hour, minute)
 }
 
 @Serializable
