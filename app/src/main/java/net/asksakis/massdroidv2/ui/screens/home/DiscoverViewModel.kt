@@ -95,8 +95,8 @@ class DiscoverViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     val isAiBuildingSmartMix: StateFlow<Boolean> = mixLauncher.aiBuilding
     /**
-     * True while the AI engine is on, which is when a long press on the Smart Mix button opens
-     * the dialog for a described mix. A settings read that fails reads as off.
+     * True while the AI engine is on, which is when the Describe button stands beside
+     * Smart Mix. A settings read that fails reads as off.
      */
     val canDescribeMix: StateFlow<Boolean> = aiMixSettingsStore.settings
         .map { it.enabled }

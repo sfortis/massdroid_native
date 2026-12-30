@@ -67,12 +67,15 @@ private val EXAMPLES_WITH_LIBRARY = EXAMPLES + listOf(
 /**
  * Asks what the listener wants to hear, for a described AI mix. The last requests that built a
  * mix are offered below the field; a tap puts one into it, ready to be changed.
+ * [startWithVoice] opens the voice input at once instead of the keyboard. The spoken words still wait
+ * in the field for Create mix, because a misheard request would cost a paid answer.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DescribeMixSheet(
     recentRequests: List<String>,
     looksUpLibrary: Boolean,
+    startWithVoice: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
@@ -86,13 +89,23 @@ internal fun DescribeMixSheet(
         field = TextFieldValue(text, TextRange(text.length))
     }
 
+    // Saved, so that a rotation does not start listening again.
+    var voiceOwed by rememberSaveable { mutableStateOf(startWithVoice) }
+
     ModalBottomSheet(
         sheetMaxWidth = SheetDefaults.maxWidth(),
         onDismissRequest = onDismiss,
         sheetState = SheetDefaults.sheetState(),
         containerColor = SheetDefaults.containerColor()
     ) {
-        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        LaunchedEffect(Unit) {
+            if (!startWithVoice || startVoice == null) {
+                focusRequester.requestFocus()
+            } else if (voiceOwed) {
+                voiceOwed = false
+                startVoice()
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()

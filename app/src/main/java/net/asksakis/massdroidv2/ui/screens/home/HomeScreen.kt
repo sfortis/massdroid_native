@@ -115,16 +115,9 @@ import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
 import net.asksakis.massdroidv2.ui.components.formatAlbumTypeYear
 import net.asksakis.massdroidv2.ui.components.EqualizerBars
 import net.asksakis.massdroidv2.ui.components.MediaArtwork
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalViewConfiguration
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.domain.model.BrowseItem
 import net.asksakis.massdroidv2.domain.model.HomeItemTap
 import net.asksakis.massdroidv2.domain.model.MediaType
@@ -295,11 +288,18 @@ fun HomeScreen(
     val mixLooksUpLibrary by viewModel.mixLooksUpLibrary.collectAsStateWithLifecycle()
     val startedMixName by viewModel.startedMixName.collectAsStateWithLifecycle()
     var showDescribeMix by rememberSaveable { mutableStateOf(false) }
+    var describeByVoice by rememberSaveable { mutableStateOf(false) }
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val connectionProbe by viewModel.connectionProbe.collectAsStateWithLifecycle()
     val pullToRefreshState = rememberPullToRefreshState()
     var showConnectionDialog by rememberSaveable { mutableStateOf(false) }
     val guard = rememberConnectionGuard()
+    val openDescribeMix = { byVoice: Boolean ->
+        guard {
+            describeByVoice = byVoice
+            showDescribeMix = true
+        }
+    }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val cardMetrics = rememberDiscoverCardMetrics(isLandscape)
     val rowHeights = rememberDiscoverRowHeights(cardMetrics)
@@ -315,7 +315,8 @@ fun HomeScreen(
                     onMessageShown = { viewModel.clearSmartMixMessage() },
                     onClick = { guard { viewModel.makePlaylistForMe() } },
                     // Only with the AI engine on: the classic engine cannot follow a description.
-                    onDescribe = if (canDescribeMix) ({ guard { showDescribeMix = true } }) else null,
+                    onDescribe = if (canDescribeMix) ({ openDescribeMix(false) }) else null,
+                    onDescribeByVoice = { openDescribeMix(true) },
                     // Beside the centred player in landscape there is room for the icon
                     // only: the label, the margin and the camera cutout together need more
                     // than the space the player leaves, so the two used to touch.
@@ -478,6 +479,7 @@ fun HomeScreen(
         DescribeMixSheet(
             recentRequests = recentMixRequests,
             looksUpLibrary = mixLooksUpLibrary,
+            startWithVoice = describeByVoice,
             onDismiss = { showDescribeMix = false },
             onConfirm = { request ->
                 showDescribeMix = false
@@ -539,53 +541,13 @@ private fun SmartMixFab(
     onMessageShown: () -> Unit,
     onClick: () -> Unit,
     onDescribe: (() -> Unit)?,
+    onDescribeByVoice: () -> Unit,
     compact: Boolean,
     atTop: Boolean,
     modifier: Modifier = Modifier
 ) {
     val sparkleScale = remember { Animatable(1f) }
     val idle = !isBusy && message.isNullOrBlank()
-
-    // The Material button takes a click only, so the long press is read from its interactions.
-    // A press held for the platform's long press time opens the description sheet and marks the press, and
-    // the click that follows when the finger lifts is then dropped. A press that ends or is
-    // cancelled earlier (the finger left the button, a scroll took over) stops the wait, so it
-    // opens nothing. The mark is cleared by the click it drops, by a cancel (the sheet took
-    // over the press, so no click follows), or by the next press, not by the release, because
-    // the click of a press may arrive after its release. An accessibility click comes with no
-    // press, so it finds the mark cleared.
-    val interactions = remember { MutableInteractionSource() }
-    val longPressed = remember { mutableStateOf(false) }
-    val longPressMs = LocalViewConfiguration.current.longPressTimeoutMillis
-    val haptics = LocalHapticFeedback.current
-    val currentOnDescribe by rememberUpdatedState(onDescribe)
-    val currentIdle by rememberUpdatedState(idle)
-    LaunchedEffect(interactions) {
-        var waiting: Job? = null
-        interactions.interactions.collect { interaction ->
-            when (interaction) {
-                is PressInteraction.Press -> {
-                    longPressed.value = false
-                    waiting?.cancel()
-                    waiting = launch {
-                        delay(longPressMs)
-                        val open = currentOnDescribe
-                        if (open != null && currentIdle) {
-                            longPressed.value = true
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            open()
-                        }
-                    }
-                }
-                is PressInteraction.Release -> waiting?.cancel()
-                // A press the sheet took over ends with a cancel and no click, so its mark goes here.
-                is PressInteraction.Cancel -> {
-                    waiting?.cancel()
-                    longPressed.value = false
-                }
-            }
-        }
-    }
 
     // Keep the message visible in the FAB for a bit, then collapse back to "Smart Mix"
     // by asking the ViewModel to clear it. Calling onMessageShown BEFORE the delay would
@@ -625,24 +587,21 @@ private fun SmartMixFab(
     // the result of a build reaches the screen.
     val expanded = labelled || displayMessage != null
 
-    // The labelled button makes the description findable; the long press on Smart Mix opens it
-    // too. It leaves while a mix is built or a message shows, because Smart Mix needs the width
-    // then.
+    // It leaves while a mix is built or a message shows, because Smart Mix needs the width then.
     val describe: @Composable () -> Unit = {
         if (onDescribe != null && idle) {
-            DescribeMixButton(expanded = labelled && bothLabelsFit(), onClick = onDescribe)
+            DescribeMixButton(
+                expanded = labelled && bothLabelsFit(),
+                onClick = onDescribe,
+                onLongPress = onDescribeByVoice
+            )
         }
     }
     val smartMix: @Composable () -> Unit = {
         ExtendedFloatingActionButton(
             onClick = {
-                if (longPressed.value) {
-                    longPressed.value = false
-                } else if (!isBusy && displayMessage == null) {
-                    onClick()
-                }
+                if (!isBusy && displayMessage == null) onClick()
             },
-            interactionSource = interactions,
             // No animateContentSize here: it clips to the rectangular layout bounds,
             // which cuts the FAB's real elevation shadow at the rounded corners (ugly
             // in light mode). The label's AnimatedContent already animates the width
@@ -727,11 +686,16 @@ private fun SmartMixFab(
     }
 }
 
-/** Opens the description of an AI mix. It looks like the Smart Mix button it stands beside. */
+/**
+ * Opens the description of an AI mix; held, it starts listening at once. It looks like the Smart
+ * Mix button it stands beside.
+ */
 @Composable
-private fun DescribeMixButton(expanded: Boolean, onClick: () -> Unit) {
+private fun DescribeMixButton(expanded: Boolean, onClick: () -> Unit, onLongPress: () -> Unit) {
+    val longPress = rememberFabLongPress(onLongPress)
     ExtendedFloatingActionButton(
-        onClick = onClick,
+        onClick = { if (!longPress.dropsClick()) onClick() },
+        interactionSource = longPress.interactions,
         modifier = Modifier
             .dropShadow(shape = CircleShape, color = FAB_SHADOW_COLOR, blurRadius = FAB_SHADOW_BLUR),
         expanded = expanded,

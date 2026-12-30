@@ -55,7 +55,7 @@ MassDroid is a full-featured Music Assistant companion app built around music ex
 
 ### Added
 - AI Smart Mix (optional): a language model builds your mix, through your own OpenAI, OpenRouter or compatible account. Turn it on in Settings.
-- Describe your mix: type or say what you want to hear, and save the result as a playlist.
+- Describe your mix: type or say what you want to hear, and save the result as a playlist. Hold the button to speak right away.
 - Describe your mix can use your own music, such as a playlist, your recently added tracks or what you played yesterday, and can search the web for new releases when you allow it.
 - Search by voice, with the microphone in the search field.
 - Android TV: search across your library and your music providers, by keyboard or by voice. (#97)
