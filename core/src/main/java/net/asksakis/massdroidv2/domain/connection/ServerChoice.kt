@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.domain.connection
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 /** What the sign-in screens know about a server address after asking it who it is. */
 sealed interface ServerCheck {
     /** Nothing has been asked yet, or the address is still being typed. */
@@ -65,11 +67,17 @@ fun sameServer(a: String, b: String): Boolean =
 
 private val DEFAULT_PORT = Regex("""^(https?)://([^/:]+):(\d+)(.*)$""", RegexOption.IGNORE_CASE)
 
-/** The address of [url] without its scheme, login, query and fragment, which is how the sign-in screens and the log show it. */
+/**
+ * The address of [url] without its scheme, login, query and fragment, which is how the sign-in
+ * screens and the log show it. An address that is not valid and holds an "@" is not shown: where
+ * its login ends cannot be told.
+ */
 fun displayAddressOf(url: String): String {
-    val address = url.substringAfter("://").trimEnd('/')
-    val host = address.substringBefore('/')
-    return (host.substringAfterLast('@') + address.substring(host.length)).substringBefore('?').substringBefore('#')
+    val address = url.substringAfter("://")
+    if ('@' in address && "http://$address".toHttpUrlOrNull() == null) return "invalid address"
+    val host = address.takeWhile { it !in "/?#" }
+    val path = address.substring(host.length).takeWhile { it !in "?#" }
+    return host.substringAfterLast('@') + path.trimEnd('/')
 }
 
 /**

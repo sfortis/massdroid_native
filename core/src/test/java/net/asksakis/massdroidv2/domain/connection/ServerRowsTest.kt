@@ -93,7 +93,10 @@ class ServerRowsTest {
     fun `a shown address holds no login`() {
         assertThat(displayAddressOf("https://me:s3cret@ma.example.com:8095/music/")).isEqualTo("ma.example.com:8095/music")
         assertThat(displayAddressOf("http://192.168.1.5:8095")).isEqualTo("192.168.1.5:8095")
-        assertThat(displayAddressOf("https://me:pa?ss@ma.example.com/music?key=s3cret#top")).isEqualTo("ma.example.com/music")
+        assertThat(displayAddressOf("https://me:s3cret@ma.example.com/music?key=ab@cd#top")).isEqualTo("ma.example.com/music")
+        assertThat(displayAddressOf("wss://ma.example.com?key=ab@cd")).isEqualTo("ma.example.com")
+        assertThat(displayAddressOf("https://me:pa/ss@ma.example.com")).isEqualTo("invalid address")
+        assertThat(displayAddressOf("https://me:pa?ss@ma.example.com")).isEqualTo("invalid address")
         assertThat(displayAddressOf("http://ma.local/@home")).isEqualTo("ma.local/@home")
     }
 }
