@@ -1,8 +1,6 @@
 package net.asksakis.massdroidv2.domain.car
 
 import com.google.common.truth.Truth.assertThat
-import net.asksakis.massdroidv2.domain.car.CarNowPlayingLinks.Kind
-import net.asksakis.massdroidv2.domain.car.CarNowPlayingLinks.Target
 import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.Track
 import org.junit.Test
@@ -77,21 +75,5 @@ class CarNowPlayingLinksTest {
     fun `a line with no name gets no link`() {
         val links = CarNowPlayingLinks.forTrack(track(artistNames = " ", albumName = ""))
         assertThat(links).isEqualTo(CarNowPlayingLinks.Links.None)
-    }
-
-    @Test
-    fun `parse reads back the artist and album ids`() {
-        assertThat(CarNowPlayingLinks.parse("artist|deezer|1201")).isEqualTo(Target(Kind.ARTIST, "deezer", "1201"))
-        assertThat(CarNowPlayingLinks.parse(CarNowPlayingLinks.albumMediaId("library", "77")))
-            .isEqualTo(Target(Kind.ALBUM, "library", "77"))
-    }
-
-    @Test
-    fun `parse rejects other ids`() {
-        assertThat(CarNowPlayingLinks.parse("playlist|library|3")).isNull()
-        assertThat(CarNowPlayingLinks.parse("track|library|5")).isNull()
-        assertThat(CarNowPlayingLinks.parse("artist|deezer")).isNull()
-        assertThat(CarNowPlayingLinks.parse("album||77")).isNull()
-        assertThat(CarNowPlayingLinks.parse("root")).isNull()
     }
 }

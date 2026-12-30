@@ -4,11 +4,9 @@ import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.Track
 
 /**
- * The car's browse ids of an artist and an album, and the links from the playing track to them
- * (#86): a tap on the album or the artist line of the car's playing screen opens that item.
- *
- * A browse id reads "artist|<provider>|<itemId>" or "album|<provider>|<itemId>", the same ids the
- * car's lists use, so a link opens the page a list row would open.
+ * The links from the playing track to its artist and its album (#86): a tap on the album or the
+ * artist line of the car's playing screen opens that item. They are the ids the car's lists use
+ * ([CarMediaId.Item]), so a link opens the page a list row would open.
  */
 object CarNowPlayingLinks {
 
@@ -19,16 +17,7 @@ object CarNowPlayingLinks {
         }
     }
 
-    /** A browse id this object builds, read back. */
-    data class Target(val kind: Kind, val provider: String, val itemId: String)
-
-    enum class Kind(val prefix: String) { ARTIST("artist"), ALBUM("album") }
-
     private const val LIBRARY_ARTIST_PREFIX = "library://artist/"
-
-    fun artistMediaId(provider: String, itemId: String): String = "${Kind.ARTIST.prefix}|$provider|$itemId"
-
-    fun albumMediaId(provider: String, itemId: String): String = "${Kind.ALBUM.prefix}|$provider|$itemId"
 
     /**
      * The links of the playing [track]. Only a music track has them: a radio station, a podcast
@@ -44,15 +33,15 @@ object CarNowPlayingLinks {
                 ?.removePrefix(LIBRARY_ARTIST_PREFIX)
                 ?.takeIf { id -> id.isNotBlank() }
             when {
-                libraryId != null -> artistMediaId("library", libraryId)
+                libraryId != null -> linkTo(CarMediaId.Kind.ARTIST, "library", libraryId)
                 !track.artistProvider.isNullOrBlank() && !track.artistItemId.isNullOrBlank() ->
-                    artistMediaId(track.artistProvider, track.artistItemId)
+                    linkTo(CarMediaId.Kind.ARTIST, track.artistProvider, track.artistItemId)
                 else -> null
             }
         }
         val album = track.albumName.takeIf { it.isNotBlank() }?.let {
             if (!track.albumProvider.isNullOrBlank() && !track.albumItemId.isNullOrBlank()) {
-                albumMediaId(track.albumProvider, track.albumItemId)
+                linkTo(CarMediaId.Kind.ALBUM, track.albumProvider, track.albumItemId)
             } else {
                 null
             }
@@ -60,13 +49,6 @@ object CarNowPlayingLinks {
         return Links(artistMediaId = artist, albumMediaId = album)
     }
 
-    /** Reads an artist or album browse id; null for any other id. */
-    fun parse(mediaId: String): Target? {
-        val parts = mediaId.split("|", limit = 3)
-        if (parts.size != 3) return null
-        val (prefix, provider, itemId) = parts
-        val kind = Kind.entries.firstOrNull { it.prefix == prefix } ?: return null
-        if (provider.isBlank() || itemId.isBlank()) return null
-        return Target(kind, provider, itemId)
-    }
+    private fun linkTo(kind: CarMediaId.Kind, provider: String, itemId: String): String =
+        CarMediaId.Item(kind, provider, itemId).text
 }

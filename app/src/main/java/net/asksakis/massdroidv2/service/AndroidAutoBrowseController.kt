@@ -31,7 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import net.asksakis.massdroidv2.auto.AutoBrowseExtras
 import net.asksakis.massdroidv2.auto.PackageValidator
 import net.asksakis.massdroidv2.domain.car.CarArtistPage
-import net.asksakis.massdroidv2.domain.car.CarNowPlayingLinks
+import net.asksakis.massdroidv2.domain.car.CarMediaId
 import net.asksakis.massdroidv2.domain.model.Album
 import net.asksakis.massdroidv2.domain.model.Artist
 import net.asksakis.massdroidv2.domain.model.BrowseItem
@@ -39,6 +39,7 @@ import net.asksakis.massdroidv2.domain.model.Playlist
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.DiscoverSection
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
+import net.asksakis.massdroidv2.util.tryOrElse
 import net.asksakis.massdroidv2.domain.repository.PlaybackIntentCause
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SearchResult
@@ -229,7 +230,7 @@ class AndroidAutoBrowseController(
                 // resumption asks for the recent root only and needs no connection.
                 if (params?.isRecent != true) connectIfNeeded()
                 val root = MediaItem.Builder()
-                    .setMediaId(ROOT)
+                    .setMediaId(CarMediaId.Folder.ROOT.text)
                     .setMediaMetadata(
                         MediaMetadata.Builder()
                             .setIsBrowsable(true)
@@ -254,16 +255,16 @@ class AndroidAutoBrowseController(
                 browser: MediaSession.ControllerInfo,
                 mediaId: String
             ): ListenableFuture<LibraryResult<MediaItem>> {
-                val target = CarNowPlayingLinks.parse(mediaId)
+                val target = (CarMediaId.parse(mediaId) as? CarMediaId.Item)
+                    ?.takeIf { it.kind == CarMediaId.Kind.ARTIST || it.kind == CarMediaId.Kind.ALBUM }
                     ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED))
                 return scope.future(Dispatchers.IO) {
                     try {
                         val item = withTimeoutOrNull(GET_ITEM_TIMEOUT_MS) {
-                            when (target.kind) {
-                                CarNowPlayingLinks.Kind.ARTIST ->
-                                    musicRepository.getArtist(target.itemId, target.provider)?.toBrowsableMediaItem()
-                                CarNowPlayingLinks.Kind.ALBUM ->
-                                    musicRepository.getAlbum(target.itemId, target.provider)?.toBrowsableMediaItem()
+                            if (target.kind == CarMediaId.Kind.ARTIST) {
+                                musicRepository.getArtist(target.itemId, target.provider)?.toBrowsableMediaItem()
+                            } else {
+                                musicRepository.getAlbum(target.itemId, target.provider)?.toBrowsableMediaItem()
                             }
                         }
                         Log.i(TAG, "onGetItem($mediaId): ${if (item != null) "found" else "not found"}")
@@ -293,7 +294,7 @@ class AndroidAutoBrowseController(
                 // stores, which a sign out clears a moment after the browse tree is invalidated.
                 // The root keeps its static tabs: an error there poisons the media center's
                 // browse cache until its data is cleared.
-                if (parentId != ROOT && isSignedOut()) {
+                if (parentId != CarMediaId.Folder.ROOT.text && isSignedOut()) {
                     Log.d(TAG, "onGetChildren($parentId): signed out, no items")
                     return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
                 }
@@ -403,80 +404,63 @@ class AndroidAutoBrowseController(
             }
         }
 
-    private suspend fun children(parentId: String, page: Int, pageSize: Int): List<MediaItem> {
-        return when (parentId) {
-            ROOT -> buildRootCategories()
-            "discover" -> buildDiscoverItems()
-            "library" -> buildLibraryCategories()
-            "smart_mixes" -> buildSmartMixesItems()
-            "recently_played" -> loadAlbums(page, pageSize, "last_played")
-            "artists" -> loadArtists(page, pageSize)
-            "albums" -> loadAlbums(page, pageSize)
-            "playlists" -> loadPlaylists(page, pageSize)
-            "tracks" -> loadTracks(page, pageSize)
-            "audiobooks" -> loadAudiobooks(page, pageSize)
-            "genres" -> buildGenreList()
-            "browse" -> loadServerBrowse(null)
-            else -> when {
-                parentId.startsWith("browse|") -> {
-                    val encoded = parentId.removePrefix("browse|")
-                    val decoded = java.net.URLDecoder.decode(encoded, "UTF-8")
-                    loadServerBrowse(decoded)
+    private suspend fun children(parentId: String, page: Int, pageSize: Int): List<MediaItem> =
+        when (val id = CarMediaId.parse(parentId)) {
+            is CarMediaId.Folder -> folderChildren(id, page, pageSize)
+            is CarMediaId.ServerFolder -> loadServerBrowse(id.path)
+            is CarMediaId.Genre -> loadGenreArtists(id.name)
+            is CarMediaId.Item -> loadSubItems(id, page, pageSize)
+            else -> emptyList()
+        }
+
+    private suspend fun folderChildren(folder: CarMediaId.Folder, page: Int, pageSize: Int): List<MediaItem> =
+        when (folder) {
+            CarMediaId.Folder.ROOT -> buildRootCategories()
+            CarMediaId.Folder.DISCOVER -> buildDiscoverItems()
+            CarMediaId.Folder.LIBRARY -> buildLibraryCategories()
+            CarMediaId.Folder.MIXES -> buildSmartMixesItems()
+            CarMediaId.Folder.ARTISTS -> loadArtists(page, pageSize)
+            CarMediaId.Folder.ALBUMS -> loadAlbums(page, pageSize)
+            CarMediaId.Folder.PLAYLISTS -> loadPlaylists(page, pageSize)
+            CarMediaId.Folder.TRACKS -> loadTracks(page, pageSize)
+            CarMediaId.Folder.AUDIOBOOKS -> loadAudiobooks(page, pageSize)
+            CarMediaId.Folder.GENRES -> buildGenreList()
+            CarMediaId.Folder.SERVER_BROWSE -> loadServerBrowse(null)
+        }
+
+    private suspend fun handleAddMediaItem(queueId: String, item: MediaItem) {
+        val searchQuery = item.requestMetadata.searchQuery?.trim()
+        if (searchQuery != null && item.mediaId.isEmpty()) {
+            if (searchQuery.isBlank()) startMix(queueId, ShortcutAction.SmartMix) else handleVoiceSearch(queueId, searchQuery)
+            return
+        }
+        when (val id = CarMediaId.parse(item.mediaId)) {
+            CarMediaId.SmartMix -> startMix(queueId, ShortcutAction.SmartMix)
+            is CarMediaId.GenreRadio -> startMix(queueId, ShortcutAction.GenreRadio(id.genre))
+            // Checked before the request URI, which on these rows is the bare track's.
+            is CarMediaId.FeedTrack -> playFromCar(queueId, id.text) {
+                musicRepository.playTrackThenFeed(queueId, id.trackUri, id.feedUri)
+            }
+            is CarMediaId.ContainerTrack -> playFromCar(queueId, id.text) {
+                musicRepository.playContainerFrom(queueId, id.containerUri, id.trackUri)
+            }
+            else -> {
+                val uri = item.requestMetadata.mediaUri?.toString()
+                    ?: (id as? CarMediaId.Direct)?.uri
+                    ?: (id as? CarMediaId.Item)?.uri
+                if (uri == null) {
+                    Log.w(TAG, "onAddMediaItems: could not resolve mediaId=${item.mediaId}")
+                    return
                 }
-                parentId.startsWith("genre|") -> loadGenreArtists(parentId.removePrefix("genre|"))
-                else -> loadSubItems(parentId, page, pageSize)
+                playFromCar(queueId, uri) { musicRepository.playMedia(queueId, uri, option = "replace") }
             }
         }
     }
 
-    private suspend fun handleAddMediaItem(queueId: String, item: MediaItem) {
-        val mediaId = item.mediaId
-        val searchQuery = item.requestMetadata.searchQuery?.trim()
-        when {
-            !searchQuery.isNullOrBlank() && mediaId.isEmpty() -> handleVoiceSearch(queueId, searchQuery)
-            searchQuery != null && mediaId.isEmpty() -> startMix(queueId, ShortcutAction.SmartMix)
-            mediaId == "smart_mix" -> startMix(queueId, ShortcutAction.SmartMix)
-            mediaId.startsWith("genre_radio|") -> {
-                startMix(queueId, ShortcutAction.GenreRadio(mediaId.removePrefix("genre_radio|")))
-            }
-            // Checked before the request URI, which on these rows is the bare track's.
-            mediaId.startsWith(DYNAMIC_TRACK_PREFIX) -> {
-                val (feedUri, trackUri) = mediaId.removePrefix(DYNAMIC_TRACK_PREFIX).split("|", limit = 2)
-                    .takeIf { it.size == 2 } ?: return
-                try {
-                    playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
-                    musicRepository.playTrackThenFeed(queueId, trackUri, feedUri)
-                } catch (e: Exception) {
-                    Log.e(TAG, "playTrackThenFeed failed for $trackUri in $feedUri", e)
-                }
-            }
-            mediaId.startsWith(CONTAINER_TRACK_PREFIX) -> {
-                val (containerUri, trackUri) = mediaId.removePrefix(CONTAINER_TRACK_PREFIX).split("|", limit = 2)
-                    .takeIf { it.size == 2 } ?: return
-                try {
-                    playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
-                    musicRepository.playContainerFrom(queueId, containerUri, trackUri)
-                } catch (e: Exception) {
-                    Log.e(TAG, "playContainerFrom failed for $trackUri in $containerUri", e)
-                }
-            }
-            else -> {
-                val uri = item.requestMetadata.mediaUri?.toString()
-                    // A full uri; a structured "type|provider|id" whose id is a file path also
-                    // contains a slash, so the scheme separator is what tells them apart.
-                    ?: item.mediaId.takeIf { it.contains("://") }
-                    ?: resolveMediaIdToUri(mediaId)
-                if (uri == null) {
-                    Log.w(TAG, "onAddMediaItems: could not resolve mediaId=$mediaId")
-                    return
-                }
-                try {
-                    playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
-                    musicRepository.playMedia(queueId, uri, option = "replace")
-                } catch (e: Exception) {
-                    Log.e(TAG, "playMedia failed for $uri", e)
-                }
-            }
+    private suspend fun playFromCar(queueId: String, what: String, play: suspend () -> Unit) {
+        tryOrElse({ Log.e(TAG, "Playing $what failed", it) }) {
+            playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
+            play()
         }
     }
 
@@ -500,15 +484,6 @@ class AndroidAutoBrowseController(
         }
     }
 
-    private fun resolveMediaIdToUri(mediaId: String): String? {
-        // The id comes last and keeps any "|" of its own, such as one in a file path.
-        val parts = mediaId.split("|", limit = 3)
-        if (parts.size != 3) return null
-        val (type, provider, itemId) = parts
-        val uriType = if (type == DYNAMIC_PLAYLIST_TYPE) "playlist" else type
-        return "$provider://$uriType/$itemId"
-    }
-
     // The AAOS media center renders root browsable children as TOP TABS and hard-caps
     // them at ~4 (no scroll, no "More" overflow - extra roots just vanish). Android Auto
     // gets four: Discover (the engine-driven landing feed, like the phone app), Library
@@ -521,14 +496,14 @@ class AndroidAutoBrowseController(
         // feed section becomes a horizontally-scrollable row of tiles grouped under
         // its title - the phone-app carousel look (the host lays the grid out).
         browseFolder(
-            "discover",
+            CarMediaId.Folder.DISCOVER,
             "Discover",
             MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
             net.asksakis.massdroidv2.auto.R.drawable.ic_tab_discover,
             gridChildren = true
         ),
         browseFolder(
-            "library",
+            CarMediaId.Folder.LIBRARY,
             "Library",
             MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
             net.asksakis.massdroidv2.auto.R.drawable.ic_tab_library,
@@ -536,7 +511,7 @@ class AndroidAutoBrowseController(
         ),
         browseRootFolder().takeUnless { net.asksakis.massdroidv2.BuildConfig.IS_AUTOMOTIVE },
         browseFolder(
-            "smart_mixes",
+            CarMediaId.Folder.MIXES,
             "Mixes",
             MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
             net.asksakis.massdroidv2.auto.R.drawable.ic_tab_smart_mix,
@@ -550,7 +525,7 @@ class AndroidAutoBrowseController(
     private suspend fun buildSmartMixesItems(): List<MediaItem> = buildList {
         add(
             playableItem(
-                "smart_mix",
+                CarMediaId.SmartMix,
                 "Play Smart Mix",
                 MediaMetadata.MEDIA_TYPE_PLAYLIST,
                 net.asksakis.massdroidv2.auto.R.drawable.ic_tab_smart_mix,
@@ -599,7 +574,7 @@ class AndroidAutoBrowseController(
 
     // The server's Browse tree: a root tab in Android Auto, the last Library row in the car.
     private fun browseRootFolder(): MediaItem = browseFolder(
-        "browse",
+        CarMediaId.Folder.SERVER_BROWSE,
         "Browse",
         MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
         net.asksakis.massdroidv2.auto.R.drawable.ic_tab_browse,
@@ -610,42 +585,42 @@ class AndroidAutoBrowseController(
     // Artists keep their grid for their own children via gridChildren).
     private fun buildLibraryCategories(): List<MediaItem> = listOfNotNull(
         browseFolder(
-            "playlists",
+            CarMediaId.Folder.PLAYLISTS,
             "Playlists",
             MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
             net.asksakis.massdroidv2.auto.R.drawable.ic_tab_playlists,
             listItem = true
         ),
         browseFolder(
-            "albums",
+            CarMediaId.Folder.ALBUMS,
             "Albums",
             MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS,
             net.asksakis.massdroidv2.auto.R.drawable.ic_tab_albums,
             gridChildren = true
         ),
         browseFolder(
-            "artists",
+            CarMediaId.Folder.ARTISTS,
             "Artists",
             MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS,
             net.asksakis.massdroidv2.auto.R.drawable.ic_tab_artists,
             gridChildren = true
         ),
         browseFolder(
-            "tracks",
+            CarMediaId.Folder.TRACKS,
             "Tracks",
             MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
             net.asksakis.massdroidv2.auto.R.drawable.ic_tab_tracks,
             listItem = true
         ),
         browseFolder(
-            "genres",
+            CarMediaId.Folder.GENRES,
             "Genres",
             MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
             net.asksakis.massdroidv2.auto.R.drawable.ic_tab_genres,
             listItem = true
         ),
         browseFolder(
-            "audiobooks",
+            CarMediaId.Folder.AUDIOBOOKS,
             "Audiobooks",
             MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
             net.asksakis.massdroidv2.auto.R.drawable.ic_tab_audiobooks,
@@ -666,12 +641,6 @@ class AndroidAutoBrowseController(
         extras: Bundle = AutoBrowseExtras.listItemExtras(),
         subtitle: String? = null
     ): MediaItem {
-        val mediaIdValue = if (isFolder) {
-            val pathToken = path ?: uri
-            "browse|${java.net.URLEncoder.encode(pathToken, "UTF-8")}"
-        } else {
-            uri
-        }
         val resolvedMediaType = when {
             isFolder -> MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
             mediaType.equals("track", ignoreCase = true) -> MediaMetadata.MEDIA_TYPE_MUSIC
@@ -684,34 +653,22 @@ class AndroidAutoBrowseController(
             mediaType.equals("podcast_episode", ignoreCase = true) -> MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
             else -> MediaMetadata.MEDIA_TYPE_MIXED
         }
-        return MediaItem.Builder()
-            .setMediaId(mediaIdValue)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(name)
-                    .setSubtitle(subtitle)
-                    .setArtworkUri(
-                        imageUrl?.let { carArtworkUri(context, it) }
-                            ?: AutoBrowseExtras.placeholderArtworkUri(context, name)
-                    )
-                    .setIsBrowsable(isFolder)
-                    .setIsPlayable(!isFolder)
-                    .setMediaType(resolvedMediaType)
-                    .setExtras(extras)
-                    .build()
-            )
-            .setRequestMetadata(
-                MediaItem.RequestMetadata.Builder()
-                    .setMediaUri(android.net.Uri.parse(uri))
-                    .build()
-            )
-            .build()
+        return carItem(
+            id = if (isFolder) CarMediaId.ServerFolder(path ?: uri) else CarMediaId.Direct(uri),
+            title = name,
+            mediaType = resolvedMediaType,
+            artworkUri = coverOf(imageUrl, name),
+            browsable = isFolder,
+            playable = !isFolder,
+            extras = extras,
+            uri = uri,
+        ) { setSubtitle(subtitle) }
     }
 
     private suspend fun buildGenreList(): List<MediaItem> {
         return genreRepository.libraryGenres().map { genre ->
             browseFolder(
-                "genre|$genre",
+                CarMediaId.Genre(genre),
                 genre.replaceFirstChar { it.uppercase() },
                 MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS,
                 listItem = true
@@ -722,7 +679,7 @@ class AndroidAutoBrowseController(
     private suspend fun loadGenreArtists(genre: String): List<MediaItem> {
         return genreRepository.libraryArtistsForGenre(genre).map { artist ->
             browseFolder(
-                CarNowPlayingLinks.artistMediaId(artist.provider, artist.itemId),
+                CarMediaId.Item(CarMediaId.Kind.ARTIST, artist.provider, artist.itemId),
                 artist.name,
                 MediaMetadata.MEDIA_TYPE_ARTIST,
                 listItem = true
@@ -737,7 +694,7 @@ class AndroidAutoBrowseController(
         discoverFeedStore.awaitFeed(maxAgeMs = DISCOVER_FEED_TTL_MS)
         return discoverFeedStore.radioGenres().sortedBy { it.name.lowercase() }.map { genre ->
             playableItem(
-                "genre_radio|${genre.name}",
+                CarMediaId.GenreRadio(genre.name),
                 genre.name.replaceFirstChar { it.uppercase() },
                 MediaMetadata.MEDIA_TYPE_PLAYLIST,
                 listItem = true
@@ -746,54 +703,75 @@ class AndroidAutoBrowseController(
     }
 
     private fun playableItem(
-        mediaId: String,
+        id: CarMediaId,
         title: String,
         mediaType: Int,
         iconResId: Int? = null,
         listItem: Boolean = false
-    ): MediaItem {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(title)
-            .setIsBrowsable(false)
-            .setIsPlayable(true)
-            .setMediaType(mediaType)
-        if (iconResId != null) metadata.setArtworkUri(iconArtworkUri(iconResId))
-        if (listItem) metadata.setExtras(AutoBrowseExtras.listItemExtras())
-        return MediaItem.Builder()
-            .setMediaId(mediaId)
-            .setMediaMetadata(metadata.build())
-            .build()
-    }
+    ): MediaItem = carItem(
+        id = id,
+        title = title,
+        mediaType = mediaType,
+        artworkUri = iconResId?.let { iconArtworkUri(it) },
+        playable = true,
+        extras = if (listItem) AutoBrowseExtras.listItemExtras() else null,
+    )
 
     private fun browseFolder(
-        mediaId: String,
+        id: CarMediaId,
         title: String,
         mediaType: Int,
         iconResId: Int? = null,
-        groupTitle: String? = null,
         listItem: Boolean = false,
         gridChildren: Boolean = false
+    ): MediaItem = carItem(
+        id = id,
+        title = title,
+        mediaType = mediaType,
+        artworkUri = iconResId?.let { iconArtworkUri(it) },
+        browsable = true,
+        extras = when {
+            // gridChildren wins over listItem: the visual categories (Albums, Artists,
+            // Browse) render their children as a cover/circle grid; everything else lists.
+            gridChildren -> AutoBrowseExtras.gridItemExtras()
+            listItem -> AutoBrowseExtras.listItemExtras()
+            else -> null
+        },
+    )
+
+    /** Every row of the tree is built here. [uri] is what plays when the host sends the request metadata back. */
+    private fun carItem(
+        id: CarMediaId,
+        title: String,
+        mediaType: Int,
+        artworkUri: android.net.Uri?,
+        browsable: Boolean = false,
+        playable: Boolean = false,
+        extras: Bundle? = null,
+        uri: String? = null,
+        details: MediaMetadata.Builder.() -> Unit = {}
     ): MediaItem {
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
-            .setIsBrowsable(true)
-            .setIsPlayable(false)
+            .setIsBrowsable(browsable)
+            .setIsPlayable(playable)
             .setMediaType(mediaType)
-        if (iconResId != null) {
-            metadata.setArtworkUri(iconArtworkUri(iconResId))
-        }
-        when {
-            groupTitle != null -> metadata.setExtras(AutoBrowseExtras.rootTileExtras(groupTitle))
-            // gridChildren wins over listItem: the visual categories (Albums, Artists,
-            // Browse) render their children as a cover/circle grid; everything else lists.
-            gridChildren -> metadata.setExtras(AutoBrowseExtras.gridItemExtras())
-            listItem -> metadata.setExtras(AutoBrowseExtras.listItemExtras())
-        }
+            .setArtworkUri(artworkUri)
+            .setExtras(extras)
+            .apply(details)
+            .build()
+        val request = uri?.let { MediaItem.RequestMetadata.Builder().setMediaUri(android.net.Uri.parse(it)).build() }
         return MediaItem.Builder()
-            .setMediaId(mediaId)
-            .setMediaMetadata(metadata.build())
+            .setMediaId(id.text)
+            .setMediaMetadata(metadata)
+            .apply { if (request != null) setRequestMetadata(request) }
             .build()
     }
+
+    private fun coverOf(imageUrl: String?, name: String): android.net.Uri =
+        imageUrl?.let { carArtworkUri(context, it) } ?: AutoBrowseExtras.placeholderArtworkUri(context, name)
+
+    private fun groupExtras(groupTitle: String?): Bundle? = groupTitle?.let { AutoBrowseExtras.groupTitleExtras(it) }
 
     // Category icons: content:// PNG render on the car (the AAOS media center can't
     // decode a cross-package vector android.resource://), raw android.resource on phone/TV.
@@ -827,135 +805,91 @@ class AndroidAutoBrowseController(
             .map { it.toAudiobookMediaItem() }
     }
 
-    // The AA host (gearhead) frequently re-sends only the mediaId on
-    // onAddMediaItems, stripping requestMetadata.mediaUri. The generic
-    // "track|provider|itemId" id used for music then resolves to
-    // "provider://track/itemId" — WRONG for an audiobook (type is "track", not
-    // "audiobook"), so MA plays a different item. Encode the real URI as the
-    // mediaId (it contains "/", so handleAddMediaItem uses it verbatim) so the
-    // book resolves correctly even when the host drops the request metadata.
-    private fun Track.toAudiobookMediaItem(): MediaItem = MediaItem.Builder()
-        .setMediaId(uri)
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(name)
-                .setArtist(artistNames.ifEmpty { null })
-                .setArtworkUri(imageUrl?.let { carArtworkUri(context, it) } ?: AutoBrowseExtras.placeholderArtworkUri(context, name))
-                .setIsBrowsable(false)
-                .setIsPlayable(true)
-                .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK)
-                .setExtras(AutoBrowseExtras.listItemExtras())
-                .build()
-        )
-        .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(android.net.Uri.parse(uri)).build())
-        .build()
+    // The host often sends back only the id, so an audiobook's id is its full address: the parts
+    // of a "track" id would address a different item.
+    private fun Track.toAudiobookMediaItem(): MediaItem = carItem(
+        id = CarMediaId.Direct(uri),
+        title = name,
+        mediaType = MediaMetadata.MEDIA_TYPE_AUDIO_BOOK,
+        artworkUri = coverOf(imageUrl, name),
+        playable = true,
+        extras = AutoBrowseExtras.listItemExtras(),
+        uri = uri,
+    ) { setArtist(artistNames.ifEmpty { null }) }
 
-    private suspend fun loadSubItems(parentId: String, page: Int, pageSize: Int): List<MediaItem> {
-        val parts = parentId.split("|", limit = 3)
-        if (parts.size != 3) return emptyList()
-        val (type, provider, itemId) = parts
-        val items = when (type) {
+    private suspend fun loadSubItems(parent: CarMediaId.Item, page: Int, pageSize: Int): List<MediaItem> {
+        val (kind, provider, itemId) = parent
+        val items = when (kind) {
             // The phone's artist page: library albums, then the provider discography beyond
             // them, and the artist's tracks when there is no album (#86).
-            "artist" -> when (val artistPage = CarArtistPage.load(musicRepository, itemId, provider)) {
+            CarMediaId.Kind.ARTIST -> when (val artistPage = CarArtistPage.load(musicRepository, itemId, provider)) {
                 is CarArtistPage.Albums -> artistPage.albums.map { it.toBrowsableMediaItem() }
                 is CarArtistPage.Tracks -> artistPage.tracks.map { it.toPlayableMediaItem() }
             }
-            "album" -> {
-                val albumUri = "$provider://album/$itemId"
-                musicRepository.getAlbumTracks(itemId, provider).map { it.toContainerTrackMediaItem(albumUri) }
-            }
-            "playlist" -> {
-                val playlistUri = "$provider://playlist/$itemId"
-                musicRepository.getPlaylistTracks(itemId, provider).map { it.toContainerTrackMediaItem(playlistUri) }
-            }
-            // A dynamic playlist lists a sample of its feed. A tapped track starts and the
-            // feed carries on after it, so the row carries the playlist as well: the host
-            // drops the request metadata, and the mediaId is all that comes back.
-            DYNAMIC_PLAYLIST_TYPE -> {
-                val feedUri = "$provider://playlist/$itemId"
-                musicRepository.getPlaylistTracks(itemId, provider).map { track ->
-                    track.toPlayableMediaItem().buildUpon()
-                        .setMediaId("$DYNAMIC_TRACK_PREFIX$feedUri|${track.uri}")
-                        .build()
-                }
-            }
-            else -> emptyList()
+            // A tapped track of an album or a regular playlist starts the container there, and the
+            // rest follows. A dynamic playlist lists a sample of its feed: the tapped track starts
+            // and the feed carries on after it. Either way the row's id names both.
+            CarMediaId.Kind.ALBUM -> musicRepository.getAlbumTracks(itemId, provider)
+                .map { it.toPlayableMediaItem(id = CarMediaId.ContainerTrack(parent.uri, it.uri)) }
+            CarMediaId.Kind.PLAYLIST -> musicRepository.getPlaylistTracks(itemId, provider)
+                .map { it.toPlayableMediaItem(id = CarMediaId.ContainerTrack(parent.uri, it.uri)) }
+            CarMediaId.Kind.DYNAMIC_PLAYLIST -> musicRepository.getPlaylistTracks(itemId, provider)
+                .map { it.toPlayableMediaItem(id = CarMediaId.FeedTrack(parent.uri, it.uri)) }
+            CarMediaId.Kind.TRACK -> emptyList()
         }
         // The server returns the whole list, so the page the host asked for is cut here. Without
         // it a host that pages got the full list again on every page.
         return items.drop(page * pageSize).take(pageSize)
     }
 
-    // A tapped track of an album or a regular playlist starts the container there, and the rest
-    // follows. The row carries the container as well, because the host drops the request
-    // metadata and the mediaId is all that comes back.
-    private fun Track.toContainerTrackMediaItem(containerUri: String): MediaItem =
-        toPlayableMediaItem().buildUpon()
-            .setMediaId("$CONTAINER_TRACK_PREFIX$containerUri|$uri")
-            .build()
+    private fun Artist.toBrowsableMediaItem(groupTitle: String? = null): MediaItem = carItem(
+        id = CarMediaId.Item(CarMediaId.Kind.ARTIST, provider, itemId),
+        title = name,
+        mediaType = MediaMetadata.MEDIA_TYPE_ARTIST,
+        artworkUri = coverOf(imageUrl, name),
+        browsable = true,
+        extras = groupExtras(groupTitle),
+    )
 
-    private fun Artist.toBrowsableMediaItem(groupTitle: String? = null): MediaItem = MediaItem.Builder()
-        .setMediaId(CarNowPlayingLinks.artistMediaId(provider, itemId))
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(name)
-                .setArtworkUri(imageUrl?.let { carArtworkUri(context, it) } ?: AutoBrowseExtras.placeholderArtworkUri(context, name))
-                .setIsBrowsable(true)
-                .setIsPlayable(false)
-                .setMediaType(MediaMetadata.MEDIA_TYPE_ARTIST)
-                .also { if (groupTitle != null) it.setExtras(AutoBrowseExtras.groupTitleExtras(groupTitle)) }
-                .build()
-        )
-        .build()
+    private fun Album.toBrowsableMediaItem(groupTitle: String? = null): MediaItem = carItem(
+        id = CarMediaId.Item(CarMediaId.Kind.ALBUM, provider, itemId),
+        title = name,
+        mediaType = MediaMetadata.MEDIA_TYPE_ALBUM,
+        artworkUri = coverOf(imageUrl, name),
+        browsable = true,
+        playable = true,
+        extras = groupExtras(groupTitle),
+        uri = uri,
+    ) { setArtist(artistNames.ifEmpty { null }) }
 
-    private fun Album.toBrowsableMediaItem(groupTitle: String? = null): MediaItem = MediaItem.Builder()
-        .setMediaId(CarNowPlayingLinks.albumMediaId(provider, itemId))
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(name)
-                .setArtist(artistNames.ifEmpty { null })
-                .setArtworkUri(imageUrl?.let { carArtworkUri(context, it) } ?: AutoBrowseExtras.placeholderArtworkUri(context, name))
-                .setIsBrowsable(true)
-                .setIsPlayable(true)
-                .setMediaType(MediaMetadata.MEDIA_TYPE_ALBUM)
-                .also { if (groupTitle != null) it.setExtras(AutoBrowseExtras.groupTitleExtras(groupTitle)) }
-                .build()
-        )
-        .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(android.net.Uri.parse(uri)).build())
-        .build()
+    private fun Track.toPlayableMediaItem(
+        groupTitle: String? = null,
+        id: CarMediaId = CarMediaId.Item(CarMediaId.Kind.TRACK, provider, itemId)
+    ): MediaItem = carItem(
+        id = id,
+        title = name,
+        mediaType = MediaMetadata.MEDIA_TYPE_MUSIC,
+        artworkUri = coverOf(imageUrl, name),
+        playable = true,
+        extras = groupExtras(groupTitle),
+        uri = uri,
+    ) {
+        setArtist(artistNames.ifEmpty { null })
+        setAlbumTitle(albumName.ifEmpty { null })
+    }
 
-    private fun Track.toPlayableMediaItem(groupTitle: String? = null): MediaItem = MediaItem.Builder()
-        .setMediaId("track|$provider|$itemId")
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(name)
-                .setArtist(artistNames.ifEmpty { null })
-                .setAlbumTitle(albumName.ifEmpty { null })
-                .setArtworkUri(imageUrl?.let { carArtworkUri(context, it) } ?: AutoBrowseExtras.placeholderArtworkUri(context, name))
-                .setIsBrowsable(false)
-                .setIsPlayable(true)
-                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                .also { if (groupTitle != null) it.setExtras(AutoBrowseExtras.groupTitleExtras(groupTitle)) }
-                .build()
-        )
-        .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(android.net.Uri.parse(uri)).build())
-        .build()
-
-    private fun Playlist.toBrowsableMediaItem(groupTitle: String? = null): MediaItem = MediaItem.Builder()
-        .setMediaId("${if (isDynamic) DYNAMIC_PLAYLIST_TYPE else "playlist"}|$provider|$itemId")
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(name)
-                .setArtworkUri(imageUrl?.let { carArtworkUri(context, it) } ?: AutoBrowseExtras.placeholderArtworkUri(context, name))
-                .setIsBrowsable(true)
-                .setIsPlayable(true)
-                .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
-                .also { if (groupTitle != null) it.setExtras(AutoBrowseExtras.groupTitleExtras(groupTitle)) }
-                .build()
-        )
-        .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(android.net.Uri.parse(uri)).build())
-        .build()
+    private fun Playlist.toBrowsableMediaItem(groupTitle: String? = null): MediaItem = carItem(
+        id = CarMediaId.Item(
+            if (isDynamic) CarMediaId.Kind.DYNAMIC_PLAYLIST else CarMediaId.Kind.PLAYLIST, provider, itemId
+        ),
+        title = name,
+        mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+        artworkUri = coverOf(imageUrl, name),
+        browsable = true,
+        playable = true,
+        extras = groupExtras(groupTitle),
+        uri = uri,
+    )
 
     private fun MediaKeyRoutePolicy.Route.logLabel(): String = when (this) {
         MediaKeyRoutePolicy.Route.SENDSPIN -> "to Sendspin"
@@ -967,20 +901,10 @@ class AndroidAutoBrowseController(
         private const val TAG = "AndroidAutoBrowse"
         /** The wait for the item behind a playing-screen link, so a slow server cannot hold the car. */
         private const val GET_ITEM_TIMEOUT_MS = 10_000L
-        private const val ROOT = "root"
         private const val PAGE_SIZE_DEFAULT = 50
         /** The most items one browse page asks MA for; the library screens page by 500 too. */
         private const val PAGE_SIZE_MAX = 500
         private const val DISCOVER_FEED_TTL_MS = 10 * 60 * 1000L
-
-        /** mediaId type of a dynamic playlist, whose track rows continue with its feed. */
-        private const val DYNAMIC_PLAYLIST_TYPE = "dynplaylist"
-
-        /** mediaId prefix of a track row in a dynamic playlist: `dyntrack|<feed uri>|<track uri>`. */
-        private const val DYNAMIC_TRACK_PREFIX = "dyntrack|"
-
-        /** mediaId prefix of a track row in an album or a regular playlist: `ctrack|<container uri>|<track uri>`. */
-        private const val CONTAINER_TRACK_PREFIX = "ctrack|"
 
         /**
          * What an unknown caller may do: play, pause, skip and seek, and read what is
