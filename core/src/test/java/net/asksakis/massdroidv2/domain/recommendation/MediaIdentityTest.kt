@@ -30,8 +30,21 @@ class MediaIdentityTest {
         val second = MediaIdentity.canonicalMediaKey(uri = "filesystem_smb://track/Album #1/02.flac")
         assertThat(first).isEqualTo("filesystem_smb://track/Album #1/01.flac")
         assertThat(first).isNotEqualTo(second)
-        assertThat(MediaIdentity.canonicalMediaKey(uri = "builtin://radio/http://host/stream?id=7"))
-            .isEqualTo("builtin://radio/http://host/stream?id=7")
+        assertThat(MediaIdentity.canonicalMediaKey(uri = "builtin://radio/http://host:8000/stream"))
+            .isEqualTo("builtin://radio/http://host:8000/stream")
+    }
+
+    @Test
+    fun `the key of a stream address holds no login and no query`() {
+        val seven = MediaIdentity.canonicalMediaKey(uri = "builtin://radio/https://me:pass@host/live/a@b?token=7")!!
+        val eight = MediaIdentity.canonicalMediaKey(uri = "builtin://radio/https://me:pass@host/live/a@b?token=8")!!
+
+        assertThat(seven).startsWith("builtin://radio/https://host/live/a@b#")
+        assertThat(seven).doesNotContain("token")
+        assertThat(seven).doesNotContain("pass")
+        assertThat(seven).isNotEqualTo(eight)
+        // A stored key is made a key again when it is compared.
+        assertThat(MediaIdentity.canonicalMediaKey(uri = seven)).isEqualTo(seven)
     }
 
     @Test

@@ -5,19 +5,14 @@ import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
-import net.asksakis.massdroidv2.data.database.AlbumEntity
 import net.asksakis.massdroidv2.data.database.TransactionRunner
 import net.asksakis.massdroidv2.data.database.ArtistFeedbackSignalRow
-import net.asksakis.massdroidv2.data.database.ArtistEntity
 import net.asksakis.massdroidv2.data.database.BlockedArtistEntity
 import net.asksakis.massdroidv2.data.database.PlayHistoryDao
 import net.asksakis.massdroidv2.data.database.SmartFeedbackEntity
 import net.asksakis.massdroidv2.data.database.SUPPRESSED_ARTIST_SEPARATOR
 import net.asksakis.massdroidv2.data.database.PlayOrigin
-import net.asksakis.massdroidv2.data.database.TrackArtistEntity
-import net.asksakis.massdroidv2.data.database.TrackEntity
 import net.asksakis.massdroidv2.domain.model.Track
-import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.ArtistLearningMetrics
 import net.asksakis.massdroidv2.domain.repository.ArtistAliasLookup
 import net.asksakis.massdroidv2.domain.repository.ArtistAliasResolver
@@ -192,9 +187,8 @@ class SmartListeningRepositoryImpl @Inject constructor(
         artists: List<Pair<String, String>>
     ): DislikeReceipt? {
         if (!settingsRepository.smartListeningEnabled.first()) return null
-        val trackKey = MediaIdentity.canonicalTrackKey(track.itemId, track.uri) ?: return null
-        val normalized = normalizeArtists(track, artists)
-        if (normalized.isEmpty()) return null
+        val keys = trackRowKeys(track, artists)?.takeIf { it.artists.isNotEmpty() } ?: return null
+        val trackKey = keys.track
 
         val now = System.currentTimeMillis()
         // The artist is only brushed, using the same dampening a skip gets: one
@@ -230,7 +224,7 @@ class SmartListeningRepositoryImpl @Inject constructor(
             trackKey = trackKey,
             previousScore = previousScore,
             artistSignal = artistSignal,
-            artistUris = normalized.map { it.first },
+            artistUris = keys.artists.map { it.first },
             createdAt = now,
         )
     }
@@ -470,12 +464,10 @@ class SmartListeningRepositoryImpl @Inject constructor(
         // find again, which is how a dislike is undone.
         now: Long = System.currentTimeMillis()
     ) {
-        val trackKey = MediaIdentity.canonicalTrackKey(track.itemId, track.uri) ?: return
-        val albumKey = MediaIdentity.canonicalAlbumKey(track.albumItemId, track.albumUri)
-        val normalized = normalizeArtists(track, artists)
-        if (normalized.isEmpty()) return
+        val keys = trackRowKeys(track, artists)?.takeIf { it.artists.isNotEmpty() } ?: return
+        val trackKey = keys.track
 
-        val feedback = normalized.map { (artistUri, _) ->
+        val feedback = keys.artists.map { (artistUri, _) ->
             SmartFeedbackEntity(
                 trackUri = trackKey,
                 artistUri = artistUri,
@@ -486,35 +478,7 @@ class SmartListeningRepositoryImpl @Inject constructor(
         }
         val trackScore = trackSignalOverride ?: signalPerArtist
         transactions.inTransaction {
-            if (!albumKey.isNullOrBlank()) {
-                dao.insertAlbum(
-                    AlbumEntity(
-                        uri = albumKey,
-                        name = track.albumName,
-                        imageUrl = track.imageUrl,
-                        year = sanitizeYear(track.year)
-                    )
-                )
-            }
-            dao.insertTrack(
-                TrackEntity(
-                    uri = trackKey,
-                    name = track.name,
-                    albumUri = albumKey,
-                    duration = track.duration,
-                    imageUrl = track.imageUrl
-                )
-            )
-            normalized.forEach { (artistUri, artistName) ->
-                dao.insertArtist(ArtistEntity(uri = artistUri, name = artistName.ifBlank { "Artist" }))
-                // Link the two as well, not just store them side by side. Without
-                // this a track first seen through feedback had a row in `tracks` and
-                // a row in `artists` but nothing joining them, so nothing could name
-                // its artist afterwards: measured on a real library, 15 of 22
-                // disliked tracks had no artist link, which is exactly the set a
-                // recording-level rejection cannot recognise elsewhere.
-                dao.insertTrackArtist(TrackArtistEntity(trackUri = trackKey, artistUri = artistUri))
-            }
+            dao.insertTrackRows(track, keys)
             dao.insertSmartFeedback(feedback)
             // A zero delta is not a score change. The dislike path passes one
             // because it sets the score absolutely instead, and issuing the
@@ -522,7 +486,7 @@ class SmartListeningRepositoryImpl @Inject constructor(
             // statement about the same track in the same transaction.
             if (trackScore != 0.0) applyTrackSignal(trackKey, trackScore, now)
         }
-        val artistNames = normalized.joinToString(", ") { it.second }
+        val artistNames = keys.artists.joinToString(", ") { it.second }
         val label = when {
             action == "skip" && signalPerArtist <= -0.45 -> "HARD SKIP"
             action == "skip" -> "SOFT SKIP"
@@ -562,21 +526,6 @@ class SmartListeningRepositoryImpl @Inject constructor(
         )
         dao.updateTrackScore(trackKey, updated, updatedAt = now)
     }
-
-    private fun normalizeArtists(
-        track: Track,
-        artists: List<Pair<String, String>>
-    ): List<Pair<String, String>> {
-        val normalized = artists.mapNotNull { (uri, name) ->
-            MediaIdentity.canonicalArtistKey(uri = uri)?.let { it to name }
-        }.distinctBy { it.first }
-        if (normalized.isNotEmpty()) return normalized
-        val primaryUri = MediaIdentity.canonicalArtistKey(track.artistItemId, track.artistUri) ?: return emptyList()
-        val primaryName = trackFirstArtistName(track).ifBlank { "Artist" }
-        return listOf(primaryUri to primaryName)
-    }
-
-    private fun sanitizeYear(year: Int?): Int? = year?.takeIf { it > 0 }
 
     private fun computeArtistMetrics(rows: List<ArtistFeedbackSignalRow>): Map<String, ArtistLearningMetrics> {
         val now = System.currentTimeMillis()

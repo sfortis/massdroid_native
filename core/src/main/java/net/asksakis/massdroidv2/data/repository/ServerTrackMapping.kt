@@ -5,6 +5,9 @@ import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 
+/** Music Assistant sends 0 for a year it does not know. */
+internal fun validYear(year: Int?): Int? = year?.takeIf { it > 0 }
+
 /** The providers that can serve this item now, by domain. */
 internal fun ServerMediaItem.extractProviderDomains(): List<String> =
     providerMappings.filter { it.available }.map { it.providerDomain }.distinct()
@@ -50,7 +53,7 @@ internal fun ServerMediaItem.toDomainTrack(imageUrl: String?): Track {
             uri = album?.uri
         ),
         genres = metadata?.genres ?: emptyList(),
-        year = (album?.year ?: year)?.takeIf { it > 0 },
+        year = validYear(album?.year ?: year),
         providerDomains = extractProviderDomains(),
         lyrics = metadata?.lyrics,
         lrcLyrics = metadata?.lrcLyrics,

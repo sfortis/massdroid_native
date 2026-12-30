@@ -254,12 +254,35 @@ object MediaIdentity {
 
     fun artistKeyFromUri(uri: String?): String? = canonicalArtistKey(uri = uri)
 
-    /** The item's uri as Music Assistant wrote it (see [MediaUri]), else its id. */
+    /**
+     * The item's uri as Music Assistant wrote it (see [MediaUri]), else its id. Only an item whose
+     * id is a web address differs, see [withoutAddressSecrets], so a key is not always a uri that
+     * the server can play.
+     */
     fun canonicalMediaKey(itemId: String? = null, uri: String? = null): String? {
         val raw = uri?.trim().orEmpty()
-        if (raw.isNotEmpty()) return raw
+        if (raw.isNotEmpty()) return withoutAddressSecrets(raw)
 
         val direct = itemId?.trim().orEmpty()
         return direct.ifEmpty { null }
+    }
+
+    private val WEB_ADDRESS_ITEM = Regex("^[^:/]+://[^/]+/https?://", RegexOption.IGNORE_CASE)
+
+    /**
+     * The key of a radio station or a stream added by its address, `builtin://radio/https://...`.
+     * Such an address can carry a password or an access token, and keys are stored in a database
+     * that Android backs up. The login is left out, and the query is replaced by a hash, which
+     * still tells two stations of one host apart. Any other uri, and a key made here, is unchanged.
+     */
+    private fun withoutAddressSecrets(uri: String): String {
+        val prefix = WEB_ADDRESS_ITEM.find(uri)?.value ?: return uri
+        val address = uri.substring(prefix.length)
+        val location = address.substringBefore('?')
+        val query = address.substringAfter('?', "")
+        val host = location.substringBefore('/').substringAfterLast('@')
+        val path = location.substring(location.substringBefore('/').length)
+        val queryMark = if (query.isEmpty()) "" else "#" + Integer.toHexString(query.hashCode())
+        return prefix + host + path + queryMark
     }
 }

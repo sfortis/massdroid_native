@@ -5,10 +5,8 @@ import net.asksakis.massdroidv2.domain.recommendation.ai.MaterialPools
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.room.withTransaction
-import net.asksakis.massdroidv2.data.database.AlbumEntity
 import net.asksakis.massdroidv2.data.database.AppDatabase
 import net.asksakis.massdroidv2.data.database.ArtistTrackCacheEntity
-import net.asksakis.massdroidv2.data.database.ArtistEntity
 import net.asksakis.massdroidv2.data.database.GenreEntity
 import net.asksakis.massdroidv2.data.database.PlayHistoryDao
 import net.asksakis.massdroidv2.data.database.PlayHistoryEntity
@@ -17,20 +15,16 @@ import net.asksakis.massdroidv2.data.database.MaArtistTopTracksEntity
 import net.asksakis.massdroidv2.data.database.MaSimilarArtistEntity
 import net.asksakis.massdroidv2.data.database.MaSimilarTrackCacheEntity
 import net.asksakis.massdroidv2.data.database.SeedTrackRow
-import net.asksakis.massdroidv2.data.database.TrackArtistEntity
 import net.asksakis.massdroidv2.data.database.ArtistGenreEntity
-import net.asksakis.massdroidv2.data.database.TrackEntity
 import net.asksakis.massdroidv2.data.database.TrackGenreEntity
 import net.asksakis.massdroidv2.data.database.TrackUriScoreRow
 import net.asksakis.massdroidv2.data.genre.GenreSpellingResolver
 import net.asksakis.massdroidv2.domain.model.Track
-import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.domain.recommendation.effectiveTrackScore
 import net.asksakis.massdroidv2.domain.recommendation.genreNamesMatching
 import net.asksakis.massdroidv2.domain.recommendation.isTrackScoreForgotten
 import net.asksakis.massdroidv2.domain.recommendation.normalizeGenre
 import net.asksakis.massdroidv2.domain.recommendation.storedTrackScoreFloor
-import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.ArtistScore
 import net.asksakis.massdroidv2.domain.repository.CachedSimilarArtist
 import net.asksakis.massdroidv2.domain.repository.DecadeScore
@@ -106,48 +100,14 @@ class PlayHistoryRepositoryImpl @Inject constructor(
         artists: List<Pair<String, String>>,
         origin: PlayOrigin
     ): Long {
-        val trackKey = MediaIdentity.canonicalTrackKey(track.itemId, track.uri) ?: return -1L
-        val albumKey = MediaIdentity.canonicalAlbumKey(track.albumItemId, track.albumUri)
-        val normalizedArtists = artists.mapNotNull { (uri, name) ->
-            MediaIdentity.canonicalArtistKey(uri = uri)?.let { it to name }
-        }.distinctBy { it.first }
-        val fallbackArtistKey = MediaIdentity.canonicalArtistKey(track.artistItemId, track.artistUri)
-        val fallbackArtistName = trackFirstArtistName(track).ifBlank { "Artist" }
-        val artistsToPersist = if (normalizedArtists.isNotEmpty()) {
-            normalizedArtists
-        } else {
-            fallbackArtistKey?.let { listOf(it to fallbackArtistName) } ?: emptyList()
-        }
+        val keys = trackRowKeys(track, artists) ?: return -1L
+        val trackKey = keys.track
 
         // Resolved before the transaction: the first call reads the database.
         val genreNames = genreSpellings.spellingsToStore(track.genres)
 
         val id = appDatabase.withTransaction {
-            if (!albumKey.isNullOrBlank()) {
-                dao.insertAlbum(
-                    AlbumEntity(
-                        uri = albumKey,
-                        name = track.albumName,
-                        imageUrl = track.imageUrl,
-                        year = sanitizeYear(track.year)
-                    )
-                )
-            }
-
-            dao.insertTrack(
-                TrackEntity(
-                    uri = trackKey,
-                    name = track.name,
-                    albumUri = albumKey,
-                    duration = track.duration,
-                    imageUrl = track.imageUrl
-                )
-            )
-
-            for ((artistKey, name) in artistsToPersist) {
-                dao.insertArtist(ArtistEntity(uri = artistKey, name = name))
-                dao.insertTrackArtist(TrackArtistEntity(trackUri = trackKey, artistUri = artistKey))
-            }
+            dao.insertTrackRows(track, keys)
 
             // A track's genres describe the TRACK, and are attributed to the
             // PRIMARY artist only. Writing them to every credited artist made
@@ -160,7 +120,7 @@ class PlayHistoryRepositoryImpl @Inject constructor(
             // Featured and credited artists keep their own genres, which come
             // from MusicBrainz per ENTITY rather than from whatever they were
             // credited on.
-            val primaryArtistKey = artistsToPersist.firstOrNull()?.first
+            val primaryArtistKey = keys.artists.firstOrNull()?.first
             for (genre in genreNames) {
                 dao.insertGenre(GenreEntity(name = genre))
                 dao.insertTrackGenre(TrackGenreEntity(trackUri = trackKey, genreName = genre))
@@ -712,6 +672,4 @@ class PlayHistoryRepositoryImpl @Inject constructor(
         }
         return if (sum > 0.0) ln(sum) else BLL_FLOOR
     }
-
-    private fun sanitizeYear(year: Int?): Int? = year?.takeIf { it > 0 }
 }

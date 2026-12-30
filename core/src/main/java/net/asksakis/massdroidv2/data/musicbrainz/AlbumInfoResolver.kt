@@ -30,7 +30,7 @@ import javax.inject.Singleton
 class AlbumInfoResolver @Inject constructor(
     private val dao: PlayHistoryDao,
     private val json: Json,
-    private val rateLimiter: MusicBrainzRateLimiter,
+    private val musicBrainz: MusicBrainzClient,
     private val wikipedia: WikipediaSummaries,
 ) {
 
@@ -61,28 +61,28 @@ class AlbumInfoResolver @Inject constructor(
     }
 
     private suspend fun describe(artistName: String, albumName: String, albumType: String?, year: Int?): Outcome {
-        val url = "$MB_BASE/release-group".toHttpUrlOrNull()?.newBuilder()
+        val url = "${MusicBrainzClient.BASE}/release-group".toHttpUrlOrNull()?.newBuilder()
             // Phrase queries on both names, so "Love Is to Die" is not matched word by word.
             ?.addQueryParameter(
                 "query",
-                "releasegroup:\"${luceneEscape(ReleaseGroupMatch.withoutProviderSuffix(albumName))}\" " +
-                    "AND artist:\"${luceneEscape(artistName)}\""
+                "releasegroup:\"${MusicBrainzClient.phrase(ReleaseGroupMatch.withoutProviderSuffix(albumName))}\" " +
+                    "AND artist:\"${MusicBrainzClient.phrase(artistName)}\""
             )
             ?.addQueryParameter("limit", SEARCH_CANDIDATES.toString())
             ?.addQueryParameter("fmt", "json")
             ?.build() ?: return Outcome.Nothing
-        val search = when (val fetched = mbFetch(url.toString())) {
-            is WikipediaSummaries.Fetched.Body -> fetched.text
-            WikipediaSummaries.Fetched.Missing -> return Outcome.Nothing
-            is WikipediaSummaries.Fetched.Failed -> return Outcome.Failed
+        val search = when (val fetched = musicBrainz.get(url.toString(), priority = true)) {
+            is Fetched.Body -> fetched.text
+            Fetched.Missing -> return Outcome.Nothing
+            is Fetched.Failed -> return Outcome.Failed
         }
         val group = ReleaseGroupMatch.pick(
             ReleaseGroupMatch.parse(json, search), artistName, albumName, albumType, year
         ) ?: return Outcome.Nothing
-        val details = when (val fetched = mbFetch("$MB_BASE/release-group/${group.id}?inc=url-rels&fmt=json")) {
-            is WikipediaSummaries.Fetched.Body -> fetched.text
-            WikipediaSummaries.Fetched.Missing -> return Outcome.Nothing
-            is WikipediaSummaries.Fetched.Failed -> return Outcome.Failed
+        val details = when (val fetched = musicBrainz.get("${MusicBrainzClient.BASE}/release-group/${group.id}?inc=url-rels&fmt=json", priority = true)) {
+            is Fetched.Body -> fetched.text
+            Fetched.Missing -> return Outcome.Nothing
+            is Fetched.Failed -> return Outcome.Failed
         }
         val relations = runCatching { json.parseToJsonElement(details).jsonObject["relations"]?.jsonArray }
             .getOrNull()
@@ -91,22 +91,6 @@ class AlbumInfoResolver @Inject constructor(
             WikipediaSummaries.Summary.None -> Outcome.Nothing
             WikipediaSummaries.Summary.Failed -> Outcome.Failed
         }
-    }
-
-    /**
-     * A MusicBrainz GET through the shared gate. A 503 holds every MusicBrainz caller off,
-     * as the genre resolver's do: the limit is per address, and the TV's own genre
-     * enrichment runs at the same time. A screen waits for this text, so it asks with priority.
-     */
-    private suspend fun mbFetch(url: String): WikipediaSummaries.Fetched {
-        rateLimiter.acquire(priority = true)
-        val fetched = wikipedia.fetch(url)
-        when {
-            fetched is WikipediaSummaries.Fetched.Failed && fetched.rateLimited ->
-                rateLimiter.backOff(fetched.retryAfterSeconds)
-            fetched is WikipediaSummaries.Fetched.Body -> rateLimiter.noteSuccess()
-        }
-        return fetched
     }
 
     private suspend fun cached(key: String): String? {
@@ -130,8 +114,6 @@ class AlbumInfoResolver @Inject constructor(
         }
     }
 
-    private fun luceneEscape(text: String): String = text.replace("\\", "\\\\").replace("\"", "\\\"")
-
     private fun cacheKey(artistName: String, albumName: String): String {
         val artist = ReleaseGroupMatch.comparisonKey(artistName)
         val album = ReleaseGroupMatch.comparisonKey(albumName)
@@ -140,7 +122,6 @@ class AlbumInfoResolver @Inject constructor(
 
     private companion object {
         const val TAG = "AlbumInfo"
-        const val MB_BASE = "https://musicbrainz.org/ws/2"
 
         /** Enough to get past same-named releases of other kinds; the Warpaint case needed two. */
         const val SEARCH_CANDIDATES = 10

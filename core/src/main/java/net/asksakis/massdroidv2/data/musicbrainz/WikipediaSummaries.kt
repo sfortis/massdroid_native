@@ -1,12 +1,9 @@
 package net.asksakis.massdroidv2.data.musicbrainz
 
-import android.util.Log
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.net.URLEncoder
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -19,28 +16,12 @@ import javax.inject.Singleton
  * the English article's title. The title is never guessed from a name: "Warpaint_(album)"
  * is the article on war paint, and the band's album is "Warpaint (Warpaint album)", which
  * only Wikidata knows.
- *
- * Also the GET both resolvers use, so every request carries the same User-Agent, which
- * MusicBrainz requires. A failed request is told apart from an answer that there is
- * nothing, because only the second may be cached: a 503 from a busy MusicBrainz cached as
- * "no article" hid the album text for a month (2026-10-23).
  */
 @Singleton
 class WikipediaSummaries @Inject constructor(
-    private val okHttpClient: OkHttpClient,
+    private val http: MetadataHttpClient,
     private val json: Json,
 ) {
-
-    /** The outcome of one GET. */
-    sealed interface Fetched {
-        data class Body(val text: String) : Fetched
-
-        /** 404: the thing asked for does not exist. A real answer. */
-        data object Missing : Fetched
-
-        /** Anything else: no network, a timeout, a server error, a rate limit. Worth asking again. */
-        data class Failed(val rateLimited: Boolean, val retryAfterSeconds: Long?) : Fetched
-    }
 
     /** The outcome of following url relations to an article summary. */
     sealed interface Summary {
@@ -69,7 +50,7 @@ class WikipediaSummaries @Inject constructor(
             }
         }
         val title = wikipediaTitle ?: wikidataId?.let { id ->
-            when (val fetched = fetch(
+            when (val fetched = http.fetch(
                 "$WIKIDATA_BASE?action=wbgetentities&ids=$id&props=sitelinks&format=json"
             )) {
                 is Fetched.Body -> enwikiTitle(fetched.text, id) ?: return Summary.None
@@ -78,34 +59,12 @@ class WikipediaSummaries @Inject constructor(
             }
         } ?: return Summary.None
         val encoded = URLEncoder.encode(title.replace(' ', '_'), "UTF-8").replace("+", "%20")
-        return when (val fetched = fetch("$WIKIPEDIA_BASE/$encoded")) {
+        return when (val fetched = http.fetch("$WIKIPEDIA_BASE/$encoded")) {
             is Fetched.Body -> extract(fetched.text)?.takeIf { it.length >= minLength }
                 ?.let { Summary.Text(it) } ?: Summary.None
             Fetched.Missing -> Summary.None
             is Fetched.Failed -> Summary.Failed
         }
-    }
-
-    /** GET [url]. Blocking: call it off the main thread. */
-    fun fetch(url: String): Fetched = try {
-        val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        okHttpClient.newCall(request).execute().use { response ->
-            when {
-                response.isSuccessful -> response.body?.string()?.let { Fetched.Body(it) }
-                    ?: Fetched.Failed(rateLimited = false, retryAfterSeconds = null)
-                response.code == HTTP_NOT_FOUND -> Fetched.Missing
-                else -> {
-                    Log.w(TAG, "GET ${response.code} for ${url.substringBefore('?')}")
-                    Fetched.Failed(
-                        rateLimited = response.code == HTTP_UNAVAILABLE,
-                        retryAfterSeconds = response.header("Retry-After")?.toLongOrNull()
-                    )
-                }
-            }
-        }
-    } catch (e: Exception) {
-        Log.w(TAG, "GET failed: ${e.message}")
-        Fetched.Failed(rateLimited = false, retryAfterSeconds = null)
     }
 
     private fun enwikiTitle(body: String, wikidataId: String): String? = runCatching {
@@ -119,11 +78,7 @@ class WikipediaSummaries @Inject constructor(
     }.getOrNull()
 
     private companion object {
-        const val TAG = "WikipediaSummaries"
         const val WIKIDATA_BASE = "https://www.wikidata.org/w/api.php"
         const val WIKIPEDIA_BASE = "https://en.wikipedia.org/api/rest_v1/page/summary"
-        const val USER_AGENT = "MassDroid/2.x ( https://github.com/sfortis/massdroid_native )"
-        const val HTTP_NOT_FOUND = 404
-        const val HTTP_UNAVAILABLE = 503
     }
 }

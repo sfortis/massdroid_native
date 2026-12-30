@@ -21,8 +21,9 @@ class ArtistBioMbidTest {
     private val dao = mockk<PlayHistoryDao>(relaxed = true)
     private val genreResolver = mockk<MusicBrainzGenreResolver>(relaxed = true)
     private val wikipedia = mockk<WikipediaSummaries>(relaxed = true)
+    private val http = mockk<MetadataHttpClient>()
     private val resolver = ArtistBioResolver(
-        dao, Json { ignoreUnknownKeys = true }, mockk(relaxed = true), genreResolver, wikipedia
+        dao, Json { ignoreUnknownKeys = true }, MusicBrainzClient(http, mockk(relaxed = true)), genreResolver, wikipedia
     )
 
     @Test
@@ -31,7 +32,7 @@ class ArtistBioMbidTest {
         coEvery { genreResolver.findMbidForBio("Wild") } returns Lookup.Missing
         val urls = mutableListOf<String>()
         val url = slot<String>()
-        every { wikipedia.fetch(capture(url)) } answers { urls += url.captured; WikipediaSummaries.Fetched.Missing }
+        every { http.fetch(capture(url)) } answers { urls += url.captured; Fetched.Missing }
 
         resolver.resolve("Wild", mbid = "../recording/x")
 
@@ -44,7 +45,7 @@ class ArtistBioMbidTest {
         coEvery { dao.getMusicBrainzTags(any()) } returns null
         val urls = mutableListOf<String>()
         val url = slot<String>()
-        every { wikipedia.fetch(capture(url)) } answers { urls += url.captured; WikipediaSummaries.Fetched.Missing }
+        every { http.fetch(capture(url)) } answers { urls += url.captured; Fetched.Missing }
 
         resolver.resolve("Wild", mbid = "a4884e68-a658-4270-a609-8e7ea5c7bced")
 
@@ -55,9 +56,9 @@ class ArtistBioMbidTest {
     @Test
     fun `a 503 on the artist lookup holds MusicBrainz off and stores no empty bio`() = runBlocking<Unit> {
         val limiter = mockk<MusicBrainzRateLimiter>(relaxed = true)
-        val bios = ArtistBioResolver(dao, Json { ignoreUnknownKeys = true }, limiter, genreResolver, wikipedia)
+        val bios = ArtistBioResolver(dao, Json { ignoreUnknownKeys = true }, MusicBrainzClient(http, limiter), genreResolver, wikipedia)
         coEvery { dao.getMusicBrainzTags(any()) } returns null
-        every { wikipedia.fetch(any()) } returns WikipediaSummaries.Fetched.Failed(rateLimited = true, retryAfterSeconds = 20)
+        every { http.fetch(any()) } returns Fetched.Failed(code = 503, retryAfterSeconds = 20)
 
         assertThat(bios.resolve("Wild", mbid = "a4884e68-a658-4270-a609-8e7ea5c7bced")).isNull()
 
@@ -81,7 +82,7 @@ class ArtistBioMbidTest {
     @Test
     fun `a failed Wikipedia call shows the disambiguation without storing it`() = runBlocking<Unit> {
         coEvery { dao.getMusicBrainzTags(any()) } returns null
-        every { wikipedia.fetch(any()) } returns WikipediaSummaries.Fetched.Body("""{"disambiguation": "Belgian band", "relations": []}""")
+        every { http.fetch(any()) } returns Fetched.Body("""{"disambiguation": "Belgian band", "relations": []}""")
         every { wikipedia.summaryFor(any(), any()) } returns WikipediaSummaries.Summary.Failed
 
         assertThat(resolver.resolve("Wild", mbid = "a4884e68-a658-4270-a609-8e7ea5c7bced")).isEqualTo("Belgian band")

@@ -392,12 +392,7 @@ class PlayerRepositoryImpl @Inject constructor(
                         }
                         // Clear stale queue snapshot immediately after reconnect so the UI
                         // falls back to fresh player media instead of showing pre-restart data.
-                        _queueState.value = null
-                        resetPosition()
-                        trackDuration = 0.0
-                        favoriteOverride = null
-                        favoriteOverrideUri = null
-                        stopPositionTicker()
+                        clearNowPlaying()
                         val restoredPlayerId = settingsRepository.selectedPlayerId.first()
                         pendingRestoredPlayerId = restoredPlayerId
                         selectedPlayerId = restoredPlayerId
@@ -459,19 +454,14 @@ class PlayerRepositoryImpl @Inject constructor(
         blockedQueueCleanupJob = null
         playerResyncJob?.cancel()
         playerResyncJob = null
-        stopPositionTicker()
+        clearNowPlaying()
         selectedPlayerId = null
         pendingRestoredPlayerId = null
-        favoriteOverride = null
-        favoriteOverrideUri = null
-        trackDuration = 0.0
         positionBaseTime = 0.0
         positionBaseTimestamp = 0L
         isPlaying = false
         _players.value = emptyList()
         _selectedPlayer.value = null
-        _queueState.value = null
-        resetPosition()
         queueTracking.clear()
         artistGenreCache.clear()
         libraryArtistUriCache.clear()
@@ -560,12 +550,7 @@ class PlayerRepositoryImpl @Inject constructor(
                             pendingRestoredPlayerId = player.playerId
                             selectedPlayerId = null
                             _selectedPlayer.value = null
-                            _queueState.value = null
-                            resetPosition()
-                            trackDuration = 0.0
-                            favoriteOverride = null
-                            favoriteOverrideUri = null
-                            stopPositionTicker()
+                            clearNowPlaying()
                         } else {
                             _selectedPlayer.value = player
                             val wasPlaying = isPlaying
@@ -626,12 +611,7 @@ class PlayerRepositoryImpl @Inject constructor(
                     if (selectedPlayerId == id) {
                         selectedPlayerId = null
                         _selectedPlayer.value = null
-                        _queueState.value = null
-                        resetPosition()
-                        trackDuration = 0.0
-                        favoriteOverride = null
-                        favoriteOverrideUri = null
-                        stopPositionTicker()
+                        clearNowPlaying()
                         // Kept as the saved choice and restored when it comes back, like a
                         // player that went unavailable. MA removes and adds players again when a
                         // provider reloads; clearing the saved choice here lost it for good.
@@ -1259,6 +1239,16 @@ class PlayerRepositoryImpl @Inject constructor(
         _playbackPosition.value = currentPlaybackPosition(position)
     }
 
+    /** Forgets what the selected player plays: its queue, position, duration and pending favorite. */
+    private fun clearNowPlaying() {
+        _queueState.value = null
+        resetPosition()
+        trackDuration = 0.0
+        favoriteOverride = null
+        favoriteOverrideUri = null
+        stopPositionTicker()
+    }
+
     private fun resetPosition() {
         _elapsedTime.value = 0.0
         _playbackPosition.value = null
@@ -1412,12 +1402,7 @@ class PlayerRepositoryImpl @Inject constructor(
         selectedPlayerId = null
         pendingRestoredPlayerId = null
         _selectedPlayer.value = null
-        _queueState.value = null
-        resetPosition()
-        trackDuration = 0.0
-        favoriteOverride = null
-        favoriteOverrideUri = null
-        stopPositionTicker()
+        clearNowPlaying()
         scope.launch { settingsRepository.setSelectedPlayerId(null) }
     }
 
@@ -2585,69 +2570,33 @@ class PlayerRepositoryImpl @Inject constructor(
     }
 
     /**
-     * Send [command], and once more after a transient failure. [retryDecision], given for
-     * a play or pause, is asked just before that second attempt; returns false when it
-     * dropped the retry, true when the command went out.
+     * Send [command], and once more when the socket was down. A timeout is not repeated here: the
+     * command may have run, and a second "next" skips two tracks. [retryDecision], given for a
+     * play or pause, is asked just before that second attempt; returns false when it dropped the
+     * retry, true when the command went out.
      */
     private suspend fun sendPlayerCommandWithRetry(
         command: String,
         args: MaCommandArgs,
         awaitAck: Boolean = false,
         retryDecision: (() -> PlayerCommandRetry.Decision)? = null,
-    ): Boolean {
-        var attempt = 0
-        var lastError: MaApiException? = null
-        while (attempt < 2) {
-            if (attempt > 0 && retryDecision != null) {
-                when (retryDecision()) {
-                    PlayerCommandRetry.Decision.RETRY -> Unit
-                    PlayerCommandRetry.Decision.SUPERSEDED -> {
-                        Log.d(TAG, "'$command' not retried: a newer play or pause for the player was issued")
-                        return false
-                    }
-                    PlayerCommandRetry.Decision.PAUSE_OWNED_BY_CONTROLLER -> {
-                        Log.d(TAG, "'$command' not retried: the pause is owed and is sent on the MA reconnect")
-                        return false
-                    }
-                }
-            }
-            try {
-                wsClient.sendCommand(command, args, awaitResponse = awaitAck)
-                return true
-            } catch (e: MaApiException) {
-                if (!isTransientWsCommandError(e)) throw e
-                lastError = e
-                attempt++
-                if (attempt >= 2) break
-                Log.d(TAG, "Transient '$command' failure, waiting for reconnect and retrying")
-                // The user is waiting on this command: do not leave the connection to an idle
-                // retry that may be minutes away.
-                wsClient.reconnectNow("'$command' with the socket down")
-                withTimeoutOrNull(2_000) {
-                    wsClient.connectionState.first { it is ConnectionState.Connected }
-                }
-                delay(250)
-            }
-        }
-        throw lastError ?: MaApiException("WebSocket command failed", -1)
-    }
+    ): Boolean = wsClient.sendCommandWithRetry(
+        command = command,
+        args = args,
+        awaitResponse = awaitAck,
+        stillWanted = { retryDecision == null || isRetryWanted(command, retryDecision()) },
+        retryOn = MaApiException::isConnectionLost
+    )
 
-    /**
-     * Whether the command failed because the transport was down, so the reconnect
-     * that is already under way makes it worth sending again.
-     *
-     * The code is authoritative. The message check below is kept because it costs
-     * nothing and still catches an error raised somewhere that does not set the
-     * code, but it must not be the only test: these strings are the `reason` text
-     * passed to `failAllPending`, and matching on prose breaks the moment someone
-     * rewords a log line.
-     */
-    private fun isTransientWsCommandError(e: MaApiException): Boolean {
-        if (e.isConnectionLost) return true
-        val msg = e.message?.lowercase() ?: return false
-        return "websocket not connected" in msg ||
-                "connection lost" in msg ||
-                "connection closed" in msg
+    private fun isRetryWanted(command: String, decision: PlayerCommandRetry.Decision): Boolean {
+        when (decision) {
+            PlayerCommandRetry.Decision.RETRY -> return true
+            PlayerCommandRetry.Decision.SUPERSEDED ->
+                Log.d(TAG, "'$command' not retried: a newer play or pause for the player was issued")
+            PlayerCommandRetry.Decision.PAUSE_OWNED_BY_CONTROLLER ->
+                Log.d(TAG, "'$command' not retried: the pause is owed and is sent on the MA reconnect")
+        }
+        return false
     }
 }
 

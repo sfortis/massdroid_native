@@ -14,8 +14,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import net.asksakis.massdroidv2.data.database.MusicBrainzArtistTagsEntity
 import net.asksakis.massdroidv2.data.database.PlayHistoryDao
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -48,9 +46,8 @@ import javax.inject.Singleton
 @Singleton
 class MusicBrainzGenreResolver @Inject constructor(
     private val dao: PlayHistoryDao,
-    private val okHttpClient: OkHttpClient,
     private val json: Json,
-    private val rateLimiter: MusicBrainzRateLimiter
+    private val musicBrainz: MusicBrainzClient
 ) {
     private val _identityChanges = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
@@ -65,7 +62,7 @@ class MusicBrainzGenreResolver @Inject constructor(
      * nothing, null when we have never asked (or the entry has expired).
      */
     suspend fun cachedGenres(artistName: String, mbid: String? = null): List<String>? {
-        val key = cacheKey(artistName, mbid)
+        val key = MusicBrainzClient.artistCacheKey(artistName, mbid)
         if (key.isEmpty()) return null
         val row = try {
             dao.getMusicBrainzTags(key)
@@ -83,7 +80,7 @@ class MusicBrainzGenreResolver @Inject constructor(
      * each). Artists never looked up, or whose entry expired, are absent.
      */
     suspend fun cachedGenresFor(artists: Collection<ArtistRef>): Map<String, List<String>> {
-        val keys = artists.map { cacheKey(it.name, it.mbid) }.filter { it.isNotEmpty() }.distinct()
+        val keys = artists.map { MusicBrainzClient.artistCacheKey(it.name, it.mbid) }.filter { it.isNotEmpty() }.distinct()
         if (keys.isEmpty()) return emptyMap()
         val rows = try {
             cachedRows(keys)
@@ -115,7 +112,7 @@ class MusicBrainzGenreResolver @Inject constructor(
      */
     suspend fun stillWorthAsking(artists: Collection<ArtistRef>): List<ArtistRef> {
         if (artists.isEmpty()) return emptyList()
-        val byKey = artists.associateBy { cacheKey(it.name, it.mbid) }
+        val byKey = artists.associateBy { MusicBrainzClient.artistCacheKey(it.name, it.mbid) }
             .filterKeys { it.isNotEmpty() }
         if (byKey.isEmpty()) return emptyList()
         val rows = try {
@@ -158,7 +155,7 @@ class MusicBrainzGenreResolver @Inject constructor(
         mbid: String? = null,
         trackHint: String? = null
     ): GenreResolution {
-        val key = cacheKey(artistName, mbid)
+        val key = MusicBrainzClient.artistCacheKey(artistName, mbid)
         if (key.isEmpty()) return GenreResolution(emptyList(), GenreOutcome.NOT_FOUND)
         cachedGenres(artistName, mbid)?.let {
             // A name found ambiguous without a recording is settled only for callers that
@@ -304,8 +301,8 @@ class MusicBrainzGenreResolver @Inject constructor(
      * or the credit is ambiguous, and the caller falls back to the name search.
      */
     private suspend fun findMbidByRecording(artistName: String, trackName: String): Lookup<String> {
-        val url = "$BASE/recording".toHttpUrlOrNull()?.newBuilder()
-            ?.addQueryParameter("query", "recording:\"${phrase(trackName)}\" AND artist:\"${phrase(artistName)}\"")
+        val url = "${MusicBrainzClient.BASE}/recording".toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("query", "recording:\"${MusicBrainzClient.phrase(trackName)}\" AND artist:\"${MusicBrainzClient.phrase(artistName)}\"")
             ?.addQueryParameter("fmt", "json")
             ?.addQueryParameter("limit", RECORDING_CANDIDATES.toString())
             ?.build() ?: return Lookup.Missing
@@ -387,8 +384,8 @@ class MusicBrainzGenreResolver @Inject constructor(
         // often a namesake: searching "Labelle" returns "LaBelle" (the American soul
         // group) at 100 and the "Labelle" being played at 86. Seeing the others is
         // how a name that several artists share is recognised as ambiguous.
-        val url = "$BASE/artist".toHttpUrlOrNull()?.newBuilder()
-            ?.addQueryParameter("query", "artist:\"${phrase(artistName)}\"")
+        val url = "${MusicBrainzClient.BASE}/artist".toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("query", "artist:\"${MusicBrainzClient.phrase(artistName)}\"")
             ?.addQueryParameter("fmt", "json")
             ?.addQueryParameter("limit", SEARCH_CANDIDATES.toString())
             ?.build() ?: return Lookup.Missing
@@ -423,7 +420,7 @@ class MusicBrainzGenreResolver @Inject constructor(
     }
 
     private suspend fun fetchGenres(mbid: String): Lookup<List<String>> {
-        val body = when (val answer = request("$BASE/artist/$mbid?inc=genres&fmt=json")) {
+        val body = when (val answer = request("${MusicBrainzClient.BASE}/artist/$mbid?inc=genres&fmt=json")) {
             is Lookup.Found -> answer.value
             Lookup.Missing -> return Lookup.Missing
             else -> return Lookup.Unavailable
@@ -460,58 +457,18 @@ class MusicBrainzGenreResolver @Inject constructor(
         // then reported as [Lookup.Unavailable], which the caller must not record
         // as "this artist has no genres".
         repeat(if (forScreen) 1 else RATE_LIMIT_RETRIES + 1) { attempt ->
-            rateLimiter.acquire(priority = forScreen)
-            val result = try {
-                // MusicBrainz rejects requests without a descriptive User-Agent.
-                val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-                okHttpClient.newCall(request).execute().use { response ->
-                    when {
-                        response.isSuccessful -> {
-                            rateLimiter.noteSuccess()
-                            response.body?.string()
-                        }
-                        response.code == HTTP_SERVICE_UNAVAILABLE -> {
-                            rateLimiter.backOff(response.header("Retry-After")?.toLongOrNull())
-                            null
-                        }
-                        response.code == HTTP_BAD_REQUEST || response.code == HTTP_NOT_FOUND -> {
-                            // The request itself cannot be answered: an id that no longer
-                            // exists, or a query MusicBrainz cannot parse. Asking again
-                            // gives the same answer, so this one is final.
-                            Log.w(TAG, "HTTP ${response.code} for $url")
-                            return Lookup.Missing
-                        }
-                        else -> {
-                            // Not an answer about this artist either, so it is a
-                            // reason to ask again later, not to conclude anything.
-                            Log.w(TAG, "HTTP ${response.code} for $url")
-                            return Lookup.Unavailable
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "request failed: ${e.message}")
-                return Lookup.Unavailable
+            when (val fetched = musicBrainz.get(url, priority = forScreen)) {
+                is Fetched.Body -> return Lookup.Found(fetched.text)
+                // An id that no longer exists, or a query MusicBrainz cannot parse.
+                Fetched.Missing -> return Lookup.Missing
+                // Not an answer about this artist either, so it is a reason to ask again
+                // later, not to conclude anything.
+                is Fetched.Failed -> if (!fetched.rateLimited) return Lookup.Unavailable
             }
-            if (result != null) return Lookup.Found(result)
             if (attempt == RATE_LIMIT_RETRIES) Log.w(TAG, "rate-limited ${attempt + 1} times, giving up on $url")
         }
         return Lookup.Unavailable
     }
-
-    /**
-     * [text] for a quoted Lucene phrase. A `"` or `\` in an artist or track name ended the
-     * phrase early, and MusicBrainz answered 400 to the broken query.
-     */
-    private fun phrase(text: String): String = text.replace("\\", "\\\\").replace("\"", "\\\"")
-
-    /**
-     * Cache identity: the MusicBrainz id when we have one, otherwise the name.
-     * Keying everything by name would make two different artists sharing a name
-     * share one cache entry, which is the very thing the id is here to prevent.
-     */
-    private fun cacheKey(artistName: String, mbid: String?): String =
-        mbid?.trim()?.takeIf { it.isNotEmpty() } ?: artistName.trim().lowercase()
 
     /**
      * An artist to look up: the id if Music Assistant knew one, else the name. [trackHint]
@@ -532,8 +489,6 @@ class MusicBrainzGenreResolver @Inject constructor(
         const val TAG = "MusicBrainzGenre"
         /** Bound variables per `IN` query, under the 999 SQLite allows on older Android. */
         const val SQL_IN_CHUNK = 500
-        const val BASE = "https://musicbrainz.org/ws/2"
-        const val USER_AGENT = "MassDroid/2.x ( https://github.com/sfortis/massdroid_native )"
         // MusicBrainz genres are stable, so entries are kept for 90 days; a miss
         // is retried after 14 days in case the artist is new.
         const val CACHE_MS = 90L * 24 * 60 * 60 * 1000
@@ -564,9 +519,6 @@ class MusicBrainzGenreResolver @Inject constructor(
          * candidates make the name ambiguous (see [pickArtistCandidate]).
          */
         const val EXACT_NAME_MIN_SCORE = 80
-        const val HTTP_SERVICE_UNAVAILABLE = 503
-        const val HTTP_BAD_REQUEST = 400
-        const val HTTP_NOT_FOUND = 404
 
         /**
          * Stored as the MBID of a name that several artists carry, looked up without a

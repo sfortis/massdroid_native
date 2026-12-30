@@ -34,7 +34,7 @@ import javax.inject.Singleton
 class ArtistBioResolver @Inject constructor(
     private val dao: PlayHistoryDao,
     private val json: Json,
-    private val rateLimiter: MusicBrainzRateLimiter,
+    private val musicBrainz: MusicBrainzClient,
     private val genreResolver: MusicBrainzGenreResolver,
     private val wikipedia: WikipediaSummaries,
 ) {
@@ -46,7 +46,7 @@ class ArtistBioResolver @Inject constructor(
      * screen reopened does not re-walk the chain.
      */
     suspend fun resolve(artistName: String, mbid: String? = null): String? {
-        val key = cacheKey(artistName, mbid)
+        val key = MusicBrainzClient.artistCacheKey(artistName, mbid)
         if (key.isEmpty()) return null
         cached(key)?.let { return it.ifEmpty { null } }
         return withContext(Dispatchers.IO) {
@@ -112,10 +112,10 @@ class ArtistBioResolver @Inject constructor(
      * the relations together.
      */
     private suspend fun describe(mbid: String): Described {
-        val body = when (val fetched = mbFetch("$MB_BASE/artist/$mbid?inc=url-rels&fmt=json")) {
-            is WikipediaSummaries.Fetched.Body -> fetched.text
-            WikipediaSummaries.Fetched.Missing -> return Described.Nothing
-            is WikipediaSummaries.Fetched.Failed -> return Described.Failed
+        val body = when (val fetched = musicBrainz.get("${MusicBrainzClient.BASE}/artist/$mbid?inc=url-rels&fmt=json", priority = true)) {
+            is Fetched.Body -> fetched.text
+            Fetched.Missing -> return Described.Nothing
+            is Fetched.Failed -> return Described.Failed
         }
         val artist = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return Described.Nothing
         // The disambiguation is not held to the prose threshold: it is meant to be
@@ -130,27 +130,8 @@ class ArtistBioResolver @Inject constructor(
         }
     }
 
-    /**
-     * A MusicBrainz GET through the shared 1 req/s gate; Wikipedia has none. A screen waits
-     * for the bio, so it asks with priority. A 503 holds every MusicBrainz caller off, as
-     * the other resolvers' do.
-     */
-    private suspend fun mbFetch(url: String): WikipediaSummaries.Fetched {
-        rateLimiter.acquire(priority = true)
-        val fetched = wikipedia.fetch(url)
-        when {
-            fetched is WikipediaSummaries.Fetched.Failed && fetched.rateLimited -> rateLimiter.backOff(fetched.retryAfterSeconds)
-            fetched is WikipediaSummaries.Fetched.Body -> rateLimiter.noteSuccess()
-        }
-        return fetched
-    }
-
-    private fun cacheKey(artistName: String, mbid: String?): String =
-        mbid?.trim()?.takeIf { it.isNotEmpty() } ?: artistName.trim().lowercase()
-
     private companion object {
         const val TAG = "ArtistBio"
-        const val MB_BASE = "https://musicbrainz.org/ws/2"
         // Wikipedia summaries are stable prose; a miss is retried sooner in case
         // an article appears.
         const val CACHE_MS = 90L * 24 * 60 * 60 * 1000

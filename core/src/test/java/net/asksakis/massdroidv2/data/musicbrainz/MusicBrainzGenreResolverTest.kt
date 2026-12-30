@@ -51,7 +51,9 @@ class MusicBrainzGenreResolverTest {
                     .build()
             }
         }
-        return MusicBrainzGenreResolver(dao, client, Json { ignoreUnknownKeys = true }, rateLimiter)
+        return MusicBrainzGenreResolver(
+            dao, Json { ignoreUnknownKeys = true }, MusicBrainzClient(MetadataHttpClient(client), rateLimiter)
+        )
     }
 
     @Test
@@ -99,7 +101,9 @@ class MusicBrainzGenreResolverTest {
                     .build()
             }
         }
-        return MusicBrainzGenreResolver(dao, client, Json { ignoreUnknownKeys = true }, rateLimiter)
+        return MusicBrainzGenreResolver(
+            dao, Json { ignoreUnknownKeys = true }, MusicBrainzClient(MetadataHttpClient(client), rateLimiter)
+        )
     }
 
     private val knownArtist = """{"artists":[{"id":"11111111-1111-1111-1111-111111111111","name":"Gare Du Nord","score":100}]}"""
@@ -150,7 +154,9 @@ class MusicBrainzGenreResolverTest {
                     .body(body.toResponseBody()).build()
             }
         }
-        return MusicBrainzGenreResolver(dao, client, Json { ignoreUnknownKeys = true }, rateLimiter)
+        return MusicBrainzGenreResolver(
+            dao, Json { ignoreUnknownKeys = true }, MusicBrainzClient(MetadataHttpClient(client), rateLimiter)
+        )
     }
 
     /** "Wild" had its own id and still got a power metal namesake's genres from a name search. */
@@ -247,7 +253,9 @@ class MusicBrainzGenreResolverTest {
                     .body(body.toResponseBody()).build()
             }
         }
-        return MusicBrainzGenreResolver(dao, client, Json { ignoreUnknownKeys = true }, rateLimiter)
+        return MusicBrainzGenreResolver(
+            dao, Json { ignoreUnknownKeys = true }, MusicBrainzClient(MetadataHttpClient(client), rateLimiter)
+        )
     }
 
     /** A 404 used to read as "no answer", and the repair stopped on it for good. */
@@ -427,7 +435,9 @@ class MusicBrainzGenreResolverTest {
                     .build()
             }
         }
-        val resolver = MusicBrainzGenreResolver(dao, client, Json { ignoreUnknownKeys = true }, rateLimiter)
+        val resolver = MusicBrainzGenreResolver(
+            dao, Json { ignoreUnknownKeys = true }, MusicBrainzClient(MetadataHttpClient(client), rateLimiter)
+        )
 
         assertThat(resolver.findMbidForBio("Wild")).isEqualTo(Lookup.Missing)
         assertThat(urls.single()).contains("/artist?")

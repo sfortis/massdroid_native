@@ -3,7 +3,6 @@ package net.asksakis.massdroidv2.data.repository
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
@@ -47,7 +46,6 @@ class MusicRepositoryImpl @Inject constructor(
         private const val MUSICBRAINZ_ARTIST_ID = "musicbrainz_artistid"
         private const val FAVORITE_ACK_TIMEOUT_MS = 1_000L
         private const val FAVORITE_MAX_ATTEMPTS = 3
-        private const val FAVORITE_RETRY_DELAY_MS = 180L
         private const val LIBRARY_SYNC_COOLDOWN_MS = 45_000L
         private const val LIBRARY_SYNC_TIMEOUT_MS = 1_500L
 
@@ -1180,38 +1178,15 @@ class MusicRepositoryImpl @Inject constructor(
         )
     }
 
+    /** Setting a favorite twice leaves the same state, so a lost answer is safe to ask for again. */
     private suspend fun sendFavoriteCommandWithRetry(command: String, args: MaCommandArgs) {
-        var attempt = 1
-        var lastError: MaApiException? = null
-        while (attempt <= FAVORITE_MAX_ATTEMPTS) {
-            try {
-                wsClient.sendCommand(
-                    command = command,
-                    args = args,
-                    awaitResponse = true,
-                    timeoutMs = FAVORITE_ACK_TIMEOUT_MS
-                )
-                return
-            } catch (e: MaApiException) {
-                lastError = e
-                if (!isTransientFavoriteError(e) || attempt >= FAVORITE_MAX_ATTEMPTS) {
-                    throw e
-                }
-                Log.w(TAG, "Favorite '$command' transient failure (attempt $attempt), retrying")
-                delay(FAVORITE_RETRY_DELAY_MS)
-                attempt++
-            }
-        }
-        throw lastError ?: MaApiException("Favorite command failed", -1)
-    }
-
-    private fun isTransientFavoriteError(e: MaApiException): Boolean {
-        if (e.code == -1) return true
-        val msg = e.message?.lowercase().orEmpty()
-        return msg.contains("timed out") ||
-            msg.contains("not connected") ||
-            msg.contains("connection") ||
-            msg.contains("closed")
+        wsClient.sendCommandWithRetry(
+            command = command,
+            args = args,
+            timeoutMs = FAVORITE_ACK_TIMEOUT_MS,
+            maxAttempts = FAVORITE_MAX_ATTEMPTS,
+            retryOn = MaApiException::isTransient
+        )
     }
 
     private suspend fun resolveLibraryItemId(uri: String, itemId: String): String {
@@ -1370,7 +1345,7 @@ class MusicRepositoryImpl @Inject constructor(
             imageUrl = imageResolver.resolveItemWithUriFallback(this),
             favorite = favorite,
             version = version,
-            year = sanitizeYear(year),
+            year = validYear(year),
             description = metadata?.description?.let(::decodeTextEntities),
             genres = metadata?.genres ?: emptyList(),
             label = metadata?.label,
@@ -1386,7 +1361,7 @@ class MusicRepositoryImpl @Inject constructor(
         // endpoints only ever return "track"; the audiobook path is the queue's current item.
         if (mediaType.isNotEmpty() && mediaType != "track" && mediaType != "audiobook") return null
         if (isPlayable == false) {
-            Log.w(TAG, "Dropping unplayable track '$name' uri=$uri path=$path")
+            Log.w(TAG, "Dropping unplayable track '$name' of $provider")
             return null
         }
         return toDomainTrack(imageResolver.resolveItemWithUriFallback(this))
@@ -1483,6 +1458,4 @@ class MusicRepositoryImpl @Inject constructor(
             ?: image?.let { imageResolver.resolve(it) },
         partyMark = PartyAttributes.partyMark(extraAttributes)
     )
-
-    private fun sanitizeYear(year: Int?): Int? = year?.takeIf { it > 0 }
 }

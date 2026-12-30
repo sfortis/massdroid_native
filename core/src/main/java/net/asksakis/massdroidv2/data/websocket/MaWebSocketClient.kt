@@ -1379,8 +1379,8 @@ class MaWebSocketClient(
      * and had nothing, when in truth it was never asked. Measured on 2026-09-20:
      * with both radios off, a search sat for 27 s and then displayed no results.
      *
-     * [reason] is carried into the message because [PlayerRepositoryImpl] matches on
-     * it to decide whether a transport command may be retried after the reconnect.
+     * [MaApiException.CONNECTION_LOST_CODE] is what tells a caller that the command may be sent
+     * again after the reconnect (see [sendCommandWithRetry]); [reason] is only for people.
      */
     @VisibleForTesting
     internal fun failAllPending(reason: String) {
@@ -1577,6 +1577,13 @@ class MaApiException(message: String, val code: Int) : Exception(message) {
      */
     val mayHaveTakenEffect: Boolean get() = isTimeout || isConnectionLost
 
+    /**
+     * True when the same command may well succeed a moment later: no answer came in time, the
+     * socket went away, or the server said that something it needs is busy right now. Only a
+     * command that is harmless to repeat may be sent again on this, see [mayHaveTakenEffect].
+     */
+    val isTransient: Boolean get() = mayHaveTakenEffect || code == RESOURCE_TEMPORARILY_UNAVAILABLE_CODE
+
     /** True when the server refused the command because the account is not an admin (MA 2.9.0+). */
     val isPermissionDenied: Boolean get() = code == INSUFFICIENT_PERMISSIONS_CODE
 
@@ -1601,6 +1608,9 @@ class MaApiException(message: String, val code: Int) : Exception(message) {
 
         /** MA's MediaNotFoundError error code. */
         const val MEDIA_NOT_FOUND_CODE = 2
+
+        /** MA's ResourceTemporarilyUnavailable error code. */
+        const val RESOURCE_TEMPORARILY_UNAVAILABLE_CODE = 17
 
         /** MA's InsufficientPermissions error code. */
         const val INSUFFICIENT_PERMISSIONS_CODE = 22

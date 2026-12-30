@@ -23,9 +23,8 @@ class MusicBrainzStillWorthAskingTest {
     private val dao = mockk<PlayHistoryDao>(relaxed = true)
     private val resolver = MusicBrainzGenreResolver(
         dao = dao,
-        okHttpClient = mockk(relaxed = true),
         json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true },
-        rateLimiter = MusicBrainzRateLimiter(),
+        musicBrainz = mockk(relaxed = true),
     )
 
     private val now = System.currentTimeMillis()
