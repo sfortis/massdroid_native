@@ -443,7 +443,7 @@ class MaWebSocketClient(
         val request = try {
             Request.Builder().url(wsUrl).build()
         } catch (e: IllegalArgumentException) {
-            Log.e(TAG, "Invalid server URL: ${displayAddressOf(wsUrl)}", e)
+            Log.e(TAG, "Invalid server URL: ${displayAddressOf(wsUrl)} (${e.javaClass.simpleName})")
             _connectionState.value = errorState("Invalid server URL. Include http:// or https://", gen)
             return gen
         }
@@ -1026,7 +1026,7 @@ class MaWebSocketClient(
                     // foreign network at the same private IP. Neither the token nor the password
                     // goes to it; a retrying client tries again later, and the real server
                     // signs in as usual once the phone is back on its network.
-                    Log.w(TAG, "Server at ${displayAddressOf(serverUrl)} is not the one signed in to; not sending credentials")
+                    Log.w(TAG, "Server at ${serverUrl?.let(::displayAddressOf)} is not the one signed in to; not sending credentials")
                     writeError(DIFFERENT_SERVER_MESSAGE, gen)
                     if (retriesEnabled) socket.close(1000, "different server")
                     return@launch

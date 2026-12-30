@@ -268,7 +268,7 @@ class AndroidAutoBrowseController(
                                 musicRepository.getAlbum(target.itemId, target.provider)?.toBrowsableMediaItem()
                             }
                         }
-                        Log.i(TAG, "onGetItem($mediaId): ${if (item != null) "found" else "not found"}")
+                        Log.i(TAG, "onGetItem(${MediaIdentity.withoutAddressLogins(mediaId)}): ${if (item != null) "found" else "not found"}")
                         // The item answers under the id the car asked for. MA answers a provider
                         // id with the library item when the artist or album is in the library, and
                         // the media center drops a link whose item comes back under another id
@@ -276,7 +276,7 @@ class AndroidAutoBrowseController(
                         item?.let { LibraryResult.ofItem(it.buildUpon().setMediaId(mediaId).build(), null) }
                             ?: LibraryResult.ofError(SessionError.ERROR_IO)
                     } catch (e: Exception) {
-                        Log.e(TAG, "onGetItem($mediaId) failed", e)
+                        Log.e(TAG, "onGetItem(${MediaIdentity.withoutAddressLogins(mediaId)}) failed", e)
                         LibraryResult.ofError(SessionError.ERROR_IO)
                     }
                 }
@@ -296,7 +296,7 @@ class AndroidAutoBrowseController(
                 // The root keeps its static tabs: an error there poisons the media center's
                 // browse cache until its data is cleared.
                 if (parentId != CarMediaId.Folder.ROOT.text && isSignedOut()) {
-                    Log.d(TAG, "onGetChildren($parentId): signed out, no items")
+                    Log.d(TAG, "onGetChildren(${MediaIdentity.withoutAddressLogins(parentId)}): signed out, no items")
                     return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
                 }
                 // Android Auto asks for a whole list at once (pageSize = Int.MAX_VALUE), and the
@@ -308,7 +308,7 @@ class AndroidAutoBrowseController(
                     try {
                         val items = children(parentId, page, effectivePageSize)
                         if (net.asksakis.massdroidv2.BuildConfig.IS_AUTOMOTIVE) {
-                            Log.d(TAG, "onGetChildren($parentId): ${items.size} items")
+                            Log.d(TAG, "onGetChildren(${MediaIdentity.withoutAddressLogins(parentId)}): ${items.size} items")
                         }
                         LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
                     } catch (e: Exception) {
@@ -317,7 +317,7 @@ class AndroidAutoBrowseController(
                         // transient RPC failure (timeout, one provider poisoning
                         // music/search) while the WS is still connected would leave
                         // the tab permanently blank. An error lets the host retry.
-                        Log.e(TAG, "onGetChildren($parentId) failed", e)
+                        Log.e(TAG, "onGetChildren(${MediaIdentity.withoutAddressLogins(parentId)}) failed", e)
                         LibraryResult.ofError(SessionError.ERROR_IO)
                     }
                 }

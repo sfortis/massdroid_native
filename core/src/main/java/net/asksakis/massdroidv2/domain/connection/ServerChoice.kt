@@ -65,11 +65,11 @@ fun sameServer(a: String, b: String): Boolean =
 
 private val DEFAULT_PORT = Regex("""^(https?)://([^/:]+):(\d+)(.*)$""", RegexOption.IGNORE_CASE)
 
-/** The address of [url] without its scheme and login, which is how the sign-in screens and the log show it. */
+/** The address of [url] without its scheme, login, query and fragment, which is how the sign-in screens and the log show it. */
 fun displayAddressOf(url: String): String {
     val address = url.substringAfter("://").trimEnd('/')
     val host = address.substringBefore('/')
-    return host.substringAfterLast('@') + address.substring(host.length)
+    return (host.substringAfterLast('@') + address.substring(host.length)).substringBefore('?').substringBefore('#')
 }
 
 /**

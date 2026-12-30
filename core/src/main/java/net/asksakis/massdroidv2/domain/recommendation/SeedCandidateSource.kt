@@ -21,8 +21,6 @@ import net.asksakis.massdroidv2.util.MILLIS_PER_DAY
 
 private const val TAG = "SeedTrackMix"
 
-// Only library items answer `similar_artists`; see [productiveFirst].
-internal const val LIBRARY_URI_PREFIX = "library://"
 internal const val SEED_COUNT = 8
 
 // MA-native discovery. `similar_artists` returns playable items, so there is no

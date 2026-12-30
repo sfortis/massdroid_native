@@ -8,7 +8,6 @@ import net.asksakis.massdroidv2.domain.repository.SeedTrack
 // strength at the maximum it had while the window was 4 mixes long: without the
 // cap a core artist who appears in every mix lost twice as much.
 private const val RECENT_ARTIST_PENALTY_MAX_COUNT = 4
-private const val LIBRARY_ARTIST_URI_PREFIX = "library://"
 
 // Marks a library artist's name key in the artist cooldown (see artistCooldownKeys).
 // It contains no "://", so it cannot be read as a URI key.
@@ -72,7 +71,7 @@ internal fun trackArtistCooldownLookupKeys(track: Track): Set<String> =
 
 private fun cooldownNameKey(name: String?): String? = name?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
 
-private fun isLibraryArtistKey(uriKey: String?): Boolean = uriKey?.startsWith(LIBRARY_ARTIST_URI_PREFIX) == true
+private fun isLibraryArtistKey(uriKey: String?): Boolean = uriKey?.startsWith(LIBRARY_URI_PREFIX) == true
 
 /**
  * Orders loved tracks so that artists from fewer of the recent mixes ([windows]) come first.

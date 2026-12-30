@@ -23,7 +23,6 @@ import kotlin.random.Random
 private const val ORCHESTRATOR_TAG = "DiscoverReco"
 private const val DISCOVERY_SEED_LIMIT = 8
 private const val LIBRARY_PROVIDER = "library"
-private const val LIBRARY_URI_PREFIX = "library://"
 private const val DISCOVERY_PER_SEED_SIMILARS = 4
 // Track neighbours fetched per provider seed; a handful is enough to yield the
 // four artists the pool wants after dedupe.
@@ -82,7 +81,7 @@ class DiscoverRecommendationOrchestrator(
     ): DiscoveryResult {
         val libraryNames = libraryArtists
             .asSequence()
-            .filter { it.uri.startsWith("library://") }
+            .filter { it.uri.startsWith(LIBRARY_URI_PREFIX) }
             .map { it.name.lowercase() }
             .toSet()
 
@@ -668,7 +667,7 @@ class DiscoverRecommendationOrchestrator(
     ): List<Album> {
         val libraryArtistNames = libraryArtists
             .asSequence()
-            .filter { it.uri.startsWith("library://") }
+            .filter { it.uri.startsWith(LIBRARY_URI_PREFIX) }
             .map { it.name.lowercase() }
             .toSet()
         return serverFolders

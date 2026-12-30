@@ -7,6 +7,9 @@ import net.asksakis.massdroidv2.domain.repository.ArtistScore
 import net.asksakis.massdroidv2.domain.repository.GenreScore
 import java.text.Normalizer
 
+/** How the uri of an item in the Music Assistant library starts; every other uri names its provider. */
+internal const val LIBRARY_URI_PREFIX = "library://"
+
 fun Artist.canonicalKey(): String? = MediaIdentity.canonicalArtistKey(itemId = itemId, uri = uri)
 fun Album.canonicalKey(): String? = MediaIdentity.canonicalAlbumKey(itemId = itemId, uri = uri)
 fun Track.canonicalKey(): String? = MediaIdentity.canonicalTrackKey(itemId = itemId, uri = uri)

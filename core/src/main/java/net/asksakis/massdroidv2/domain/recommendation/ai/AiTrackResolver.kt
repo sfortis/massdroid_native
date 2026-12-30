@@ -8,6 +8,7 @@ import net.asksakis.massdroidv2.data.ai.db.AiCacheTtl
 import net.asksakis.massdroidv2.data.ai.db.AiTrackResolutionEntity
 import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.LIBRARY_URI_PREFIX
 import net.asksakis.massdroidv2.domain.recommendation.normalizeArtistKey
 import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
@@ -303,7 +304,6 @@ class AiTrackResolver @Inject constructor(
         private val TITLE_SEARCH_WITH_ALT = SearchPlan(listOf(SearchScope.LIBRARY, SearchScope.ALL), extraQuery = true, artistWord = false)
         private val ALT_SEARCH = SearchPlan(listOf(SearchScope.ALL), extraQuery = false)
         private const val SEARCH_LIMIT = 10
-        private const val LIBRARY_URI_PREFIX = "library://"
 
         /**
          * One search, or the check of a cached library track, may take this long. A provider
