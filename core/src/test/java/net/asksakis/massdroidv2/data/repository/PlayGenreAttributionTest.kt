@@ -2,10 +2,7 @@ package net.asksakis.massdroidv2.data.repository
 
 import com.google.common.truth.Truth.assertThat
 import io.mockk.coEvery
-import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -16,15 +13,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import net.asksakis.massdroidv2.data.image.ImageUrlResolver
 import net.asksakis.massdroidv2.data.musicbrainz.MusicBrainzGenreResolver
-import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
-import net.asksakis.massdroidv2.data.websocket.SessionEventBus
 import net.asksakis.massdroidv2.domain.model.Track
-import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
-import net.asksakis.massdroidv2.domain.repository.SettingsRepository
-import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
 import org.junit.Test
 
 /**
@@ -35,34 +26,9 @@ import org.junit.Test
 class PlayGenreAttributionTest {
 
     private val wsClient = mockk<MaWebSocketClient>(relaxed = true)
-    private val resolver = mockk<MusicBrainzGenreResolver>(relaxed = true) {
-        every { identityChanges } returns MutableSharedFlow()
-    }
+    private val resolver = mockk<MusicBrainzGenreResolver>(relaxed = true)
 
-    private fun repository(): PlayerRepositoryImpl {
-        every { wsClient.events } returns MutableSharedFlow()
-        every { wsClient.connectionState } returns MutableStateFlow(ConnectionState.Disconnected)
-        val settings = mockk<SettingsRepository>(relaxed = true) {
-            every { smartListeningEnabled } returns MutableStateFlow(false)
-        }
-        val smartListening = mockk<SmartListeningRepository>(relaxed = true) {
-            every { blockedArtistUris } returns MutableStateFlow(emptySet())
-        }
-        val eventBus = mockk<SessionEventBus>(relaxed = true) {
-            every { resets } returns MutableSharedFlow()
-        }
-        return PlayerRepositoryImpl(
-            wsClient = wsClient,
-            imageResolver = mockk<ImageUrlResolver>(relaxed = true),
-            json = Json { ignoreUnknownKeys = true },
-            playHistoryRepository = mockk<PlayHistoryRepository>(relaxed = true),
-            settingsRepository = settings,
-            smartListeningRepository = smartListening,
-            musicBrainzGenreResolver = resolver,
-            sessionEventBus = eventBus,
-            queueItemsCoordinator = mockk(relaxed = true),
-        )
-    }
+    private val genresOfPlays = PlayGenreResolver(wsClient, Json { ignoreUnknownKeys = true }, resolver)
 
     private fun musicBrainz(name: String, vararg genres: String) {
         coEvery { resolver.resolve(name, any(), any()) } returns genres.toList()
@@ -89,7 +55,7 @@ class PlayGenreAttributionTest {
         musicBrainz("Gunship", "synthwave", "electronic")
         musicBrainz("Dave Lombardo", "death metal", "groove metal")
 
-        val genres = repository().enrichTrackGenresForHistory(track(), gunshipWithGuest).genres
+        val genres = genresOfPlays.withGenres(track(), gunshipWithGuest).genres
 
         assertThat(genres).containsExactly("synthwave", "electronic")
     }
@@ -99,7 +65,7 @@ class PlayGenreAttributionTest {
         musicBrainz("Gunship")
         musicBrainz("Dave Lombardo", "death metal", "groove metal")
 
-        val genres = repository().enrichTrackGenresForHistory(track("synthwave"), gunshipWithGuest).genres
+        val genres = genresOfPlays.withGenres(track("synthwave"), gunshipWithGuest).genres
 
         assertThat(genres).containsExactly("synthwave")
     }
@@ -124,7 +90,7 @@ class PlayGenreAttributionTest {
             artist(itemId.orEmpty(), if (itemId == "20") "death metal" else "synthwave")
         }
 
-        val genres = repository().enrichTrackGenresForHistory(track(), gunshipWithGuest).genres
+        val genres = genresOfPlays.withGenres(track(), gunshipWithGuest).genres
 
         assertThat(genres).containsExactly("synthwave")
     }

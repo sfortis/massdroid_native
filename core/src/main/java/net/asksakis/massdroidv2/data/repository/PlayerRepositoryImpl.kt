@@ -16,19 +16,10 @@ import net.asksakis.massdroidv2.data.image.ImageUrlResolver
 import net.asksakis.massdroidv2.domain.model.*
 import net.asksakis.massdroidv2.data.musicbrainz.MusicBrainzGenreResolver
 import net.asksakis.massdroidv2.data.repository.queue.QueueItemsCoordinator
-import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.QueueItemsSnapshot
 import net.asksakis.massdroidv2.domain.player.clampSeekPosition
 import net.asksakis.massdroidv2.domain.player.ExternalSkipAction
 import net.asksakis.massdroidv2.domain.player.externalSkipAction
-import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
-import net.asksakis.massdroidv2.domain.recommendation.MediaUri
-import net.asksakis.massdroidv2.domain.recommendation.suppressedArtistUris
-import net.asksakis.massdroidv2.domain.recommendation.distinctGenres
-import net.asksakis.massdroidv2.domain.recommendation.genreKey
-import net.asksakis.massdroidv2.domain.recommendation.normalizeGenre
-import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
-import net.asksakis.massdroidv2.domain.recommendation.trackIdentityKey
 import net.asksakis.massdroidv2.domain.repository.CommandNotSentException
 import net.asksakis.massdroidv2.domain.repository.LocalPlaybackGate
 import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
@@ -60,8 +51,6 @@ class PlayerRepositoryImpl @Inject constructor(
         private const val TAG = "PlayerRepo"
         // MA RPC error code for "no more tracks available" (queue exhausted).
         private const val NO_MORE_TRACKS_CODE = 11
-        private const val LIBRARY_URI_PREFIX = "library://"
-        private const val BLOCKED_AUTO_SKIP_COOLDOWN_MS = 2_500L
         /**
          * How long after a pause command a second one counts as the same
          * interruption rather than a new decision. Long enough to cover the
@@ -69,13 +58,6 @@ class PlayerRepositoryImpl @Inject constructor(
          * that a listener pressing pause again is never swallowed.
          */
         private const val PAUSE_BURST_WINDOW_MS = 500L
-        // How long the one-time blocked-alias backfill waits for a queue to
-        // appear before giving up on cleaning it; the next queue event does it.
-        private const val BLOCKED_BACKFILL_QUEUE_WAIT_MS = 15_000L
-        private const val BLOCKED_QUEUE_CLEANUP_COOLDOWN_MS = 2_000L
-        private const val BLOCKED_QUEUE_ITEMS_LIMIT = 500
-        private const val HISTORY_GENRE_LOOKUP_TIMEOUT_MS = 1_200L
-        private const val HISTORY_ARTIST_LOOKUP_LIMIT = 3
         private const val RECONNECT_QUEUE_REFRESH_ATTEMPTS = 3
         private const val RECONNECT_QUEUE_REFRESH_DELAY_MS = 450L
         // Debounce for the authoritative players/all resync after a burst of
@@ -181,7 +163,7 @@ class PlayerRepositoryImpl @Inject constructor(
 
     override fun signalDiscontinuity(playerId: String, kind: PlayerDiscontinuityCommand.Kind) {
         Log.d(TAG, "WS>>> discontinuity ${kind.name.lowercase()}($playerId)")
-        markManualTransition(playerId)
+        playHistory.markManualTransition(effectiveQueueId(playerId) ?: playerId)
         _discontinuityCommands.tryEmit(PlayerDiscontinuityCommand(playerId, kind))
     }
 
@@ -251,45 +233,43 @@ class PlayerRepositoryImpl @Inject constructor(
     private var favoriteOverride: Boolean? = null
     private var favoriteOverrideUri: String? = null
 
-    // Play history tracking (per queue)
-    private data class QueueTrackingState(
-        val track: Track,
-        val artists: List<Pair<String, String>>,
-        val startTime: Long,
-        /**
-         * Why the track plays, read when it starts. A play the user asks for sets the queue's
-         * mode before the server changes the track, so at the end of the track the mode already
-         * belongs to the next one.
-         */
-        val origin: PlayOrigin
-    )
-    private data class MaItemRef(
-        val itemId: String,
-        val provider: String
-    )
-
     /** The wall clock of the play history, which a test moves. */
     @VisibleForTesting
     internal var clock: () -> Long = System::currentTimeMillis
-    private val queueTracking = ConcurrentHashMap<String, QueueTrackingState>()
-    private val artistGenreCache = ConcurrentHashMap<String, List<String>>()
-    private val libraryArtistUriCache = ConcurrentHashMap<String, String>()
-    private val manualSkipByQueue = ConcurrentHashMap<String, String>()
-    private val queueReplacementByQueue = ConcurrentHashMap<String, String>()
-    private val blockedAutoSkipByQueue = ConcurrentHashMap<String, Pair<String, Long>>()
-    private val queueFilterModeByQueue = ConcurrentHashMap<String, PlayerRepository.QueueFilterMode>()
-    // The list the app sent to a generated queue, so a reconnect can tell whether the queue
-    // still plays it (see recheckGeneratedQueue).
-    private val generatedQueueContent = ConcurrentHashMap<String, GeneratedQueueContent>()
-    // Generated modes set aside at a disconnect, until the queue is seen again.
-    private val generatedModesAwaitingRecheck = ConcurrentHashMap<String, PlayerRepository.QueueFilterMode>()
-    private var blockedQueueCleanupJob: Job? = null
-    private val blockedCleanupPacer = BlockedCleanupPacer(
+
+    private val generatedQueues = GeneratedQueues()
+    private val libraryArtists = LibraryArtistUris(scope, playHistoryRepository)
+    private val playGenres = PlayGenreResolver(wsClient, json, musicBrainzGenreResolver)
+    private val playHistory: PlayHistoryRecorder = PlayHistoryRecorder(
         scope = scope,
-        cooldownMs = BLOCKED_QUEUE_CLEANUP_COOLDOWN_MS,
-        now = System::currentTimeMillis,
-        run = ::startBlockedQueueCleanup
+        imageResolver = imageResolver,
+        playHistoryRepository = playHistoryRepository,
+        smartListeningRepository = smartListeningRepository,
+        genres = playGenres,
+        libraryArtists = libraryArtists,
+        generatedQueues = generatedQueues,
+        smartListeningEnabled = { smartListeningEnabledSnapshot },
+        clock = { clock() },
+        onTrackStarted = { queueId, track, artistUris ->
+            blockedArtists.skipIfFiltered(queueId, track, artistUris, trigger = "queue_update")
+        }
     )
+    private val blockedArtists: BlockedArtistFilter = BlockedArtistFilter(
+        scope = scope,
+        wsClient = wsClient,
+        settingsRepository = settingsRepository,
+        smartListeningRepository = smartListeningRepository,
+        queueItemsCoordinator = queueItemsCoordinator,
+        generatedQueues = generatedQueues,
+        libraryArtists = libraryArtists,
+        queueState = queueState,
+        smartListeningEnabled = { smartListeningEnabledSnapshot },
+        selectedPlayerId = { selectedPlayerId },
+        activeQueueId = { effectiveQueueId() },
+        currentTrack = { queueId -> playHistory.current(queueId)?.track },
+        skipToNext = { queueId -> playerCmd("next", queueId) }
+    )
+
     // Debounced authoritative player resync. PLAYER_ADDED/REMOVED events carry
     // each player's can_group_with as of ITS registration; when players register
     // at staggered times (notably an MA server restart, where players re-appear
@@ -298,10 +278,6 @@ class PlayerRepositoryImpl @Inject constructor(
     // authoritative can_group_with for everyone so the group/"sync with" sheet is
     // correct. Debounced so a registration storm triggers a single refresh.
     private var playerResyncJob: Job? = null
-    @Volatile
-    private var blockedArtistUrisSnapshot: Set<String> = emptySet()
-    @Volatile
-    private var suppressedArtistUrisSnapshot: Set<String> = emptySet()
     @Volatile
     private var smartListeningEnabledSnapshot: Boolean = false
 
@@ -325,7 +301,7 @@ class PlayerRepositoryImpl @Inject constructor(
         scope.launch {
             // A cached MusicBrainz answer turned out to name another artist: genres read
             // from it this session would write it straight back into the next play.
-            musicBrainzGenreResolver.identityChanges.collect { artistGenreCache.clear() }
+            musicBrainzGenreResolver.identityChanges.collect { playGenres.clear() }
         }
         scope.launch {
             settingsRepository.smartListeningEnabled.collect { enabled ->
@@ -336,26 +312,25 @@ class PlayerRepositoryImpl @Inject constructor(
         // event comes before both the snapshot and the queue's new position, so a cleanup
         // started by it read the list that had just been replaced.
         scope.launch {
-            queueItems.filterNotNull().collect { scheduleBlockedQueueCleanup(it.queueId, reason = "queue_items") }
+            queueItems.filterNotNull().collect { blockedArtists.requestCleanup(it.queueId, reason = "queue_items") }
         }
         scope.launch {
             smartListeningRepository.blockedArtistUris.collect { blocked ->
-                blockedArtistUrisSnapshot = blocked
+                blockedArtists.setBlocked(blocked)
                 // Operate on the ACTIVE queue id. For a synced group member that
-                // is the group queue, and `queueTracking` is keyed by it too;
+                // is the group queue, and the play history is keyed by it too;
                 // using the member's own id here found nothing, so blocking an
                 // artist while it played on a group never skipped the current
                 // track (the queue purge below still cleaned the rest).
                 val activeQueueId = effectiveQueueId() ?: return@collect
-                val currentTrack = queueTracking[activeQueueId]?.track
-                val artistUris = queueTracking[activeQueueId]?.artists?.map { it.first }.orEmpty()
-                maybeAutoSkipBlockedTrack(
+                val current = playHistory.current(activeQueueId)
+                blockedArtists.skipIfFiltered(
                     queueId = activeQueueId,
-                    track = currentTrack,
-                    artistUris = artistUris,
+                    track = current?.track,
+                    artistUris = current?.artists?.map { it.first }.orEmpty(),
                     trigger = "blocked_update"
                 )
-                scheduleBlockedQueueCleanup(activeQueueId, reason = "blocked_update")
+                blockedArtists.requestCleanup(activeQueueId, reason = "blocked_update")
             }
         }
         scope.launch {
@@ -373,22 +348,13 @@ class PlayerRepositoryImpl @Inject constructor(
                         _players.value = emptyList()
                         resetPosition()
                         stopPositionTicker()
-                        queueTracking.clear()
-                        artistGenreCache.clear()
-                        manualSkipByQueue.clear()
-                        queueReplacementByQueue.clear()
-                        blockedAutoSkipByQueue.clear()
-                        blockedCleanupPacer.reset()
-                        setAsideGeneratedModes()
-                        blockedQueueCleanupJob?.cancel()
-                        suppressedArtistUrisSnapshot = emptySet()
+                        playHistory.clear()
+                        playGenres.clear()
+                        blockedArtists.reset()
+                        generatedQueues.setAside()
                     }
                     is ConnectionState.Connected -> {
-                        scope.launch {
-                            libraryArtistUriCache.putAll(
-                                playHistoryRepository.getLibraryArtistUriMap()
-                            )
-                        }
+                        scope.launch { libraryArtists.fill() }
                         // Clear stale queue snapshot immediately after reconnect so the UI
                         // falls back to fresh player media instead of showing pre-restart data.
                         clearNowPlaying()
@@ -449,8 +415,6 @@ class PlayerRepositoryImpl @Inject constructor(
      */
     private fun resetForAccountSwitch() {
         Log.d(TAG, "Session reset: dropping cached player and queue state")
-        blockedQueueCleanupJob?.cancel()
-        blockedQueueCleanupJob = null
         playerResyncJob?.cancel()
         playerResyncJob = null
         clearNowPlaying()
@@ -461,18 +425,12 @@ class PlayerRepositoryImpl @Inject constructor(
         isPlaying = false
         _players.value = emptyList()
         _selectedPlayer.value = null
-        queueTracking.clear()
-        artistGenreCache.clear()
-        libraryArtistUriCache.clear()
-        manualSkipByQueue.clear()
-        queueReplacementByQueue.clear()
-        blockedAutoSkipByQueue.clear()
-        blockedCleanupPacer.reset()
-        queueFilterModeByQueue.clear()
-        generatedQueueContent.clear()
-        generatedModesAwaitingRecheck.clear()
+        playHistory.clear()
+        playGenres.clear()
+        libraryArtists.clear()
+        blockedArtists.reset()
+        generatedQueues.clear()
         volumeOverride.clear()
-        suppressedArtistUrisSnapshot = emptySet()
     }
 
     private suspend fun observeEvents() {
@@ -484,11 +442,11 @@ class PlayerRepositoryImpl @Inject constructor(
                     } ?: return@collect
                     // Use the cached queue-track image ONLY when it belongs to the
                     // track now playing. A PLAYER_UPDATED can arrive before the
-                    // matching QUEUE_UPDATED refreshes queueTracking, so a blind
+                    // matching QUEUE_UPDATED refreshes the play history, so a blind
                     // cache read would pin the PREVIOUS track's art on the new
                     // track (fresh title/artist, stale image). Mismatch -> fall
                     // back to the player's own fresh image in toDomain.
-                    val trackImg = queueTracking[serverPlayer.playerId]
+                    val trackImg = playHistory.current(serverPlayer.playerId)
                         ?.takeIf { it.track.uri == serverPlayer.currentMedia?.uri }
                         ?.track?.imageUrl
                     var player = serverPlayer.toDomain(imageResolver, trackImg)
@@ -601,12 +559,9 @@ class PlayerRepositoryImpl @Inject constructor(
                     Log.d(TAG, "PLAYER_REMOVED event: ${event.objectId}")
                     val id = event.objectId ?: return@collect
                     _players.update { list -> list.filter { it.playerId != id } }
-                    queueTracking.remove(id)
-                    blockedAutoSkipByQueue.remove(id)
-                    blockedCleanupPacer.forget(id)
-                    queueFilterModeByQueue.remove(id)
-                    generatedQueueContent.remove(id)
-                    generatedModesAwaitingRecheck.remove(id)
+                    playHistory.forget(id)
+                    blockedArtists.forget(id)
+                    generatedQueues.forget(id)
                     if (selectedPlayerId == id) {
                         selectedPlayerId = null
                         _selectedPlayer.value = null
@@ -623,9 +578,9 @@ class PlayerRepositoryImpl @Inject constructor(
                         json.decodeFromJsonElement<ServerQueue>(it)
                     } ?: return@collect
 
-                    observeGeneratedQueue(serverQueue)
+                    generatedQueues.observe(serverQueue)
                     // Play history: track all queues, not just selected
-                    trackPlayHistory(serverQueue)
+                    playHistory.onQueueUpdated(serverQueue)
 
                     if (serverQueue.queueId == effectiveQueueId()) {
                         val previousState = _queueState.value
@@ -663,7 +618,7 @@ class PlayerRepositoryImpl @Inject constructor(
                         if (previousState?.queueId == domainState.queueId &&
                             domainState.currentIndex < previousState.currentIndex
                         ) {
-                            scheduleBlockedQueueCleanup(serverQueue.queueId, reason = "queue_moved_back")
+                            blockedArtists.requestCleanup(serverQueue.queueId, reason = "queue_moved_back")
                         }
                         trackDuration = serverQueue.currentItem?.duration ?: 0.0
                         // The server's elapsed is authoritative on a track change too.
@@ -715,459 +670,6 @@ class PlayerRepositoryImpl @Inject constructor(
                     updatePosition(elapsed)
                 }
             }
-        }
-    }
-
-    private fun trackPlayHistory(serverQueue: ServerQueue) {
-        val mediaItem = serverQueue.currentItem?.mediaItem ?: return
-        val trackUri = mediaItem.uri.takeIf { it.isNotBlank() } ?: return
-        val queueId = serverQueue.queueId
-        val now = clock()
-        generatedModesAwaitingRecheck.remove(queueId)?.let { mode ->
-            recheckGeneratedQueue(queueId, mode, trackUri, mediaItem.artists?.firstOrNull()?.name, mediaItem.name)
-        }
-
-        val prev = queueTracking[queueId]
-        if (prev != null && prev.track.uri != trackUri) {
-            val listenedMs = now - prev.startTime
-            val wasManualSkip = manualSkipByQueue.remove(queueId) == prev.track.uri
-            val wasQueueReplacement = queueReplacementByQueue.remove(queueId) == prev.track.uri
-            if (shouldRecordPlay(listenedMs, wasManualSkip, wasQueueReplacement)) {
-                scope.launch {
-                    try {
-                        val enrichedTrack = enrichTrackGenresForHistory(prev.track, prev.artists)
-                        playHistoryRepository.recordPlay(
-                            enrichedTrack, queueId, listenedMs, prev.artists,
-                            origin = prev.origin
-                        )
-                        smartListeningRepository.recordListen(
-                            track = enrichedTrack,
-                            artists = prev.artists,
-                            listenedMs = listenedMs,
-                            origin = prev.origin
-                        )
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Play history failed: ${e.message}")
-                    }
-                }
-            }
-        }
-
-        if (prev == null || prev.track.uri != trackUri) {
-            Log.d(TAG, "New track: $trackUri")
-            // Each artist's uri is resolved once: an async library lookup that lands in between
-            // must not give the same artist two uris on one track.
-            val artistKeys = mediaItem.artists.orEmpty().map { a ->
-                val rawKey = MediaIdentity.canonicalArtistKey(itemId = a.itemId, uri = a.uri)
-                if (rawKey == null || rawKey.startsWith(LIBRARY_URI_PREFIX)) rawKey else resolveLibraryArtistUri(a.name, rawKey)
-            }
-            val artists = mediaItem.artists.orEmpty().zip(artistKeys)
-                .mapNotNull { (artist, key) -> key?.let { it to artist.name } }
-
-            // Start with track-level metadata genres when present, then enrich from artist cache.
-            val trackMetadataGenres = normalizeGenres(mediaItem.metadata?.genres)
-
-            // Resolve genres from cache immediately if available. The primary artist's only,
-            // see enrichTrackGenresForHistory.
-            val primaryArtist = mediaItem.artists?.firstOrNull()
-            val cachedGenres = primaryArtist?.let { artistGenreCache[it.uri] }.orEmpty()
-            val initialGenres = distinctGenres(trackMetadataGenres + cachedGenres)
-
-            val track = mediaItem.toDomainTrack(imageResolver.resolveItemWithAlbumFallback(mediaItem)).copy(
-                artistUri = artistKeys.firstOrNull(),
-                artistUris = artistKeys.filterNotNull().distinct(),
-                genres = initialGenres
-            )
-            queueTracking[queueId] = QueueTrackingState(track, artists, now, playOriginForQueue(queueId))
-            maybeAutoSkipBlockedTrack(
-                queueId = queueId,
-                track = track,
-                artistUris = artists.map { it.first },
-                trigger = "queue_update"
-            )
-
-            // Fetch genres async when the primary artist's are not cached
-            if (primaryArtist != null && primaryArtist.uri.isNotBlank() &&
-                !artistGenreCache.containsKey(primaryArtist.uri)
-            ) {
-                scope.launch { fetchAndApplyGenres(primaryArtist, queueId, trackUri, track.name) }
-            }
-        }
-    }
-
-    /**
-     * MusicBrainz genres for an artist name, resolving live when they are not
-     * cached yet. Safe to call live ONLY from the background scope: the resolver
-     * is rate-limited to one request per second. [trackName] is a recording of
-     * this artist, which tells it apart from a namesake: "Aes Dana" alone found a
-     * black metal band, while the ambient project's own recording finds it.
-     */
-    private suspend fun musicBrainzGenres(name: String, trackName: String?): List<String> =
-        try {
-            musicBrainzGenreResolver.resolve(name, trackHint = trackName)
-        } catch (e: Exception) {
-            Log.w(TAG, "MusicBrainz lookup failed for '$name': ${e.message}")
-            emptyList()
-        }
-
-    @VisibleForTesting
-    internal suspend fun enrichTrackGenresForHistory(
-        track: Track,
-        artists: List<Pair<String, String>>
-    ): Track {
-        // MusicBrainz first: a curated taxonomy tied to an artist ENTITY, where
-        // Last.fm gave free-text crowd tags matched on a name. This runs on a
-        // background scope (see the caller), so MusicBrainz's 1 req/s ceiling
-        // costs nothing - a track lasts minutes, this needs a second.
-        //
-        // The PRIMARY artist's genres only, here and in every fallback below. The play
-        // is recorded with these genres on the track and on its primary artist, so a
-        // guest's genres became the primary artist's own: Gunship collected Dave
-        // Lombardo's death metal from one song. Credited artists get their own genres
-        // from the enricher.
-        val primary = artists.firstOrNull()
-        primary?.let { (_, name) ->
-            val tags = musicBrainzGenres(name, track.name)
-            if (tags.isNotEmpty()) {
-                Log.d(TAG, "History genres from MusicBrainz '$name': $tags")
-                return track.copy(genres = tags)
-            }
-        }
-
-        // Fall back to MA provider genres + artist cache
-        val mergedGenres = LinkedHashSet<String>()
-        mergedGenres.addAll(normalizeGenres(track.genres))
-        primary?.let { (artistUri, _) ->
-            artistGenreCache[artistUri]?.let { mergedGenres.addAll(normalizeGenres(it)) }
-        }
-        if (mergedGenres.isNotEmpty()) {
-            return track.copy(genres = mergedGenres.toList())
-        }
-
-        // Fall back to MA metadata chain
-        val trackMeta = fetchMediaItem(
-            command = MaCommands.Music.TRACKS_GET,
-            ref = trackRef(track)
-        )
-        mergedGenres.addAll(normalizeGenres(trackMeta?.metadata?.genres))
-        if (mergedGenres.isNotEmpty()) {
-            Log.d(TAG, "History genres from track metadata for ${track.uri}: $mergedGenres")
-            return track.copy(genres = mergedGenres.toList())
-        }
-
-        val albumMeta = fetchMediaItem(
-            command = MaCommands.Music.ALBUMS_GET,
-            ref = albumRef(track, trackMeta)
-        )
-        mergedGenres.addAll(normalizeGenres(albumMeta?.metadata?.genres))
-        if (mergedGenres.isNotEmpty()) {
-            Log.d(TAG, "History genres from album metadata for ${track.uri}: $mergedGenres")
-            return track.copy(genres = mergedGenres.toList())
-        }
-
-        val artistRefs = primaryArtistRefs(track, trackMeta, primary)
-        artistRefs.forEach { ref ->
-            val artistMeta = fetchMediaItem(
-                command = MaCommands.Music.ARTISTS_GET,
-                ref = ref
-            )
-            val artistGenres = normalizeGenres(artistMeta?.metadata?.genres)
-            if (artistGenres.isNotEmpty()) {
-                mergedGenres.addAll(artistGenres)
-            }
-        }
-        if (mergedGenres.isNotEmpty()) {
-            Log.d(TAG, "History genres from MA artist metadata for ${track.uri}: $mergedGenres")
-        } else {
-            Log.d(TAG, "No genres found (MA + MusicBrainz) for ${track.uri}")
-        }
-        return track.copy(genres = mergedGenres.toList())
-    }
-
-    private suspend fun fetchMediaItem(command: String, ref: MaItemRef?): ServerMediaItem? {
-        if (ref == null) return null
-        return try {
-            val result = wsClient.sendCommand(
-                command = command,
-                args = ItemRefLazyArgs(
-                    itemId = ref.itemId,
-                    provider = ref.provider,
-                    lazy = true
-                ),
-                timeoutMs = HISTORY_GENRE_LOOKUP_TIMEOUT_MS
-            )
-            result?.let { json.decodeFromJsonElement<ServerMediaItem>(it) }
-        } catch (e: Exception) {
-            Log.d(TAG, "History genre lookup failed for $command ${ref.provider}/${ref.itemId}: ${e.message}")
-            null
-        }
-    }
-
-    private fun trackRef(track: Track): MaItemRef? {
-        if (!track.itemId.isBlank() && !track.provider.isBlank()) {
-            return MaItemRef(itemId = track.itemId, provider = track.provider)
-        }
-        return parseMaItemRef(track.uri)
-    }
-
-    private fun albumRef(track: Track, trackMeta: ServerMediaItem?): MaItemRef? {
-        val fromTrackMeta = trackMeta?.album?.let { album ->
-            if (album.itemId.isNotBlank() && album.provider.isNotBlank()) {
-                MaItemRef(itemId = album.itemId, provider = album.provider)
-            } else null
-        }
-        if (fromTrackMeta != null) return fromTrackMeta
-
-        if (!track.albumItemId.isNullOrBlank() && !track.albumProvider.isNullOrBlank()) {
-            return MaItemRef(itemId = track.albumItemId, provider = track.albumProvider)
-        }
-        return parseMaItemRef(track.albumUri)
-    }
-
-    /** The primary artist's refs as each source names it (several providers can know it). */
-    private fun primaryArtistRefs(
-        track: Track,
-        trackMeta: ServerMediaItem?,
-        primary: Pair<String, String>?
-    ): List<MaItemRef> {
-        val refs = linkedSetOf<MaItemRef>()
-
-        trackMeta?.artists?.firstOrNull()
-            ?.let { artist ->
-                if (artist.itemId.isNotBlank() && artist.provider.isNotBlank()) {
-                    MaItemRef(itemId = artist.itemId, provider = artist.provider)
-                } else parseMaItemRef(artist.uri)
-            }
-            ?.let { refs.add(it) }
-
-        primary?.let { (uri, _) -> parseMaItemRef(uri) }?.let { refs.add(it) }
-
-        if (!track.artistItemId.isNullOrBlank() && !track.artistProvider.isNullOrBlank()) {
-            refs.add(MaItemRef(itemId = track.artistItemId, provider = track.artistProvider))
-        } else {
-            parseMaItemRef(track.artistUri)?.let { refs.add(it) }
-        }
-
-        return refs.take(HISTORY_ARTIST_LOOKUP_LIMIT)
-    }
-
-    private fun parseMaItemRef(uri: String?): MaItemRef? =
-        MediaUri.parse(uri)?.let { MaItemRef(itemId = it.itemId, provider = it.provider) }
-
-    private fun resolveLibraryArtistUri(name: String, fallback: String): String {
-        libraryArtistUriCache[name]?.let { return it }
-        // Async resolve for next time
-        scope.launch {
-            val resolved = playHistoryRepository.resolveLibraryArtistUri(name)
-            if (resolved != null) libraryArtistUriCache[name] = resolved
-        }
-        return fallback
-    }
-
-    /**
-     * Normalized names, one per genre. Duplicates are judged by [genreKey], the
-     * rule Music Assistant uses, so a provider reporting both "synth-pop" and
-     * "synthpop" yields one genre; the first spelling is kept.
-     */
-    private fun normalizeGenres(genres: List<String>?): List<String> {
-        if (genres.isNullOrEmpty()) return emptyList()
-        val seen = linkedSetOf<String>()
-        val result = mutableListOf<String>()
-        genres.forEach { raw ->
-            val value = normalizeGenre(raw)
-            if (value.isEmpty()) return@forEach
-            if (seen.add(genreKey(value))) {
-                result.add(value)
-            }
-        }
-        return result
-    }
-
-    private fun maybeAutoSkipBlockedTrack(
-        queueId: String,
-        track: Track?,
-        artistUris: List<String>,
-        trigger: String
-    ) {
-        // Accept the selected player id OR its active (group) queue id: for a
-        // synced member the caller passes the group queue, and `next` is sent to
-        // that queue/group player, which advances the shared playback.
-        if (queueId != selectedPlayerId && queueId != effectiveQueueId()) return
-        val currentTrack = track ?: return
-        if (currentTrack.uri.isBlank()) return
-        val filteredArtists = currentFilteredArtists(queueId)
-        if (filteredArtists.isEmpty()) return
-
-        val distinctUris = artistUris
-            .mapNotNull { MediaIdentity.canonicalArtistKey(uri = it) }
-            .distinct()
-        if (distinctUris.none { it in filteredArtists }) return
-
-        val now = System.currentTimeMillis()
-        val last = blockedAutoSkipByQueue[queueId]
-        if (last != null && last.first == currentTrack.uri && now - last.second < BLOCKED_AUTO_SKIP_COOLDOWN_MS) {
-            return
-        }
-        blockedAutoSkipByQueue[queueId] = currentTrack.uri to now
-
-        scope.launch {
-            try {
-                playerCmd("next", queueId)
-                Log.d(TAG, "Auto-skipped blocked track (${currentTrack.uri}) via $trigger")
-            } catch (e: Exception) {
-                Log.w(TAG, "Auto-skip blocked track failed: ${e.message}")
-            }
-        }
-    }
-
-    private fun scheduleBlockedQueueCleanup(requestedId: String, reason: String, force: Boolean = false) {
-        // Normalise to the selected player's ACTIVE queue id. For a synced group
-        // member that is the GROUP queue (e.g. syncgroup_*), not the member's own
-        // id. Callers pass either the selected player id (select / filter /
-        // blocked-update) or an event queue id; both are accepted but the cleanup
-        // and its forced coordinator refresh always run against the canonical
-        // queue. Keying the shared coordinator snapshot by a member id (the old
-        // behaviour) raced the debounced trigger snapshot and left the Queue
-        // screen stuck on the spinner / showing a stale member queue.
-        val queueId = effectiveQueueId() ?: return
-        if (requestedId != selectedPlayerId && requestedId != queueId) return
-        blockedCleanupPacer.request(queueId, reason, force)
-    }
-
-    /** Run by [blockedCleanupPacer], at once or when its cooldown ends. */
-    private fun startBlockedQueueCleanup(queueId: String, reason: String) {
-        // A run that waited out the cooldown checks again: the selection may have moved on.
-        if (effectiveQueueId() != queueId) return
-        blockedQueueCleanupJob?.cancel()
-        blockedQueueCleanupJob = scope.launch {
-            purgeBlockedTracksFromQueue(queueId, reason)
-        }
-    }
-
-    private suspend fun purgeBlockedTracksFromQueue(queueId: String, reason: String) {
-        val blocked = blockedArtistUrisSnapshot
-        val suppressed = try {
-            if (shouldApplySuppressedFiltering(queueId)) {
-                smartListeningRepository.suppressedArtistUris(settingsRepository)
-            } else {
-                emptySet()
-            }
-        } catch (_: Exception) {
-            emptySet()
-        }
-        suppressedArtistUrisSnapshot = suppressed
-        val filteredArtists = blocked + suppressed
-        if (filteredArtists.isEmpty()) return
-
-        try {
-            val currentTrackUri = queueTracking[queueId]?.track?.uri
-                ?: _queueState.value?.currentItem?.track?.uri
-            // MA refuses to delete anything the player already holds, and answers with a
-            // warning we never see because these go out without awaiting a response. Asking
-            // anyway meant re-sending the same doomed deletes on every queue event: five of
-            // them, forever, for blocked tracks sitting behind the playhead of a 477 item
-            // queue. The boundary is the server's own (helpers.committed_index).
-            val queueForBoundary = _queueState.value?.takeIf { it.queueId == queueId }
-            val committedIndex = queueForBoundary?.let { qs ->
-                qs.indexInBuffer?.let { maxOf(qs.currentIndex, it) } ?: qs.currentIndex
-            }
-            // The rest of the queue, not only the page the screens read. A blocked track sitting
-            // past the first page used to survive the cleanup and play, which only became
-            // reachable once a playlist started going to the server as a container with the
-            // blocked tracks still in it. The first page comes from the shared snapshot.
-            val queueItems = queueItemsCoordinator.itemsAfter(queueId, index = committedIndex ?: -1)
-            val removeQueueItemIds = queueItems.mapNotNull { item ->
-                val track = item.track ?: return@mapNotNull null
-                val trackUri = track.uri.takeIf { it.isNotBlank() }
-                if (!currentTrackUri.isNullOrBlank() && trackUri == currentTrackUri) {
-                    return@mapNotNull null
-                }
-                if (artistFilterKeys(track).any { it in filteredArtists }) item.queueItemId else null
-            }
-            if (removeQueueItemIds.isEmpty()) return
-
-            removeQueueItemIds.forEach { itemId ->
-                wsClient.sendCommand(
-                    MaCommands.PlayerQueues.DELETE_ITEM,
-                    DeleteQueueItemArgs(queueId = queueId, itemIdOrIndex = itemId),
-                    awaitResponse = false
-                )
-            }
-            Log.d(
-                TAG,
-                "Removed ${removeQueueItemIds.size} filtered track(s) from queue $queueId via $reason " +
-                    "(mode=${queueFilterModeByQueue[queueId] ?: PlayerRepository.QueueFilterMode.NORMAL}, blocked=${blocked.size}, suppressed=${suppressed.size})"
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "purgeBlockedTracksFromQueue failed: ${e.message}")
-        }
-    }
-
-    private fun currentFilteredArtists(queueId: String): Set<String> {
-        val blocked = blockedArtistUrisSnapshot
-        if (!smartListeningEnabledSnapshot || !shouldApplySuppressedFiltering(queueId)) {
-            return blocked
-        }
-        return blocked + suppressedArtistUrisSnapshot
-    }
-
-    private fun shouldApplySuppressedFiltering(queueId: String): Boolean {
-        return when (queueFilterModeByQueue[queueId] ?: PlayerRepository.QueueFilterMode.NORMAL) {
-            PlayerRepository.QueueFilterMode.NORMAL -> false
-            PlayerRepository.QueueFilterMode.SMART_GENERATED,
-            PlayerRepository.QueueFilterMode.RADIO_SMART,
-            PlayerRepository.QueueFilterMode.AI_GENERATED -> true
-        }
-    }
-
-    /** Genres of a track's PRIMARY artist for the tracked item (see enrichTrackGenresForHistory). */
-    private suspend fun fetchAndApplyGenres(
-        artist: ServerMediaItem,
-        queueId: String,
-        trackUri: String,
-        trackName: String
-    ) {
-        Log.d(TAG, "fetchAndApplyGenres: ${artist.name}(${artist.itemId})")
-        val allGenres = mutableSetOf<String>()
-        // MusicBrainz first, then the MA server (see enrichTrackGenresForHistory).
-        val tags = musicBrainzGenres(artist.name, trackName)
-        if (tags.isNotEmpty()) {
-            Log.d(TAG, "MusicBrainz genres for ${artist.name}: $tags")
-            allGenres.addAll(tags)
-            artistGenreCache[artist.uri] = tags
-        } else {
-            // Fall back to MA server if MusicBrainz returned nothing
-            try {
-                val result = wsClient.sendCommand(
-                    MaCommands.Music.ARTISTS_GET,
-                    ItemRefLazyArgs(
-                        itemId = artist.itemId,
-                        provider = artist.provider,
-                        lazy = true
-                    )
-                )
-                val genres = normalizeGenres(
-                    result?.let {
-                        json.decodeFromJsonElement<ServerMediaItem>(it)
-                    }?.metadata?.genres
-                )
-                Log.d(TAG, "MA genres for ${artist.name}: $genres")
-                artistGenreCache[artist.uri] = genres
-                allGenres.addAll(genres)
-            } catch (e: Exception) {
-                Log.w(TAG, "MA genre fetch failed for ${artist.name}: ${e.message}")
-                artistGenreCache[artist.uri] = emptyList()
-            }
-        }
-        // Include already-known genres already attached to the tracked item (track metadata / previous cache).
-        queueTracking[queueId]?.track?.genres?.let { allGenres.addAll(it) }
-        if (allGenres.isNotEmpty()) {
-            queueTracking.computeIfPresent(queueId) { _, state ->
-                if (state.track.uri == trackUri) {
-                    state.copy(track = state.track.copy(genres = allGenres.toList()))
-                } else state
-            }
-            Log.d(TAG, "Genres resolved for $trackUri: $allGenres")
         }
     }
 
@@ -1328,7 +830,7 @@ class PlayerRepositoryImpl @Inject constructor(
                 // Only trust the cached queue-track image when it matches the
                 // track currently playing (see PLAYER_UPDATED note); else use the
                 // player's own fresh image so art never lags a track change.
-                val trackImg = queueTracking[sp.playerId]
+                val trackImg = playHistory.current(sp.playerId)
                     ?.takeIf { it.track.uri == sp.currentMedia?.uri }
                     ?.track?.imageUrl
                 sp.toDomain(imageResolver, trackImg)
@@ -1435,7 +937,7 @@ class PlayerRepositoryImpl @Inject constructor(
         scope.launch {
             settingsRepository.setSelectedPlayerId(effectivePlayerId)
             refreshQueueForPlayerWithRetry(effectivePlayerId)
-            scheduleBlockedQueueCleanup(effectivePlayerId, reason = "select_player", force = true)
+            blockedArtists.requestCleanup(effectivePlayerId, reason = "select_player", force = true)
         }
         return true
     }
@@ -1452,20 +954,6 @@ class PlayerRepositoryImpl @Inject constructor(
         }
     }
 
-    /**
-     * Why a play from [queueId] happened, derived from the queue's own filter mode.
-     *
-     * No new bookkeeping is needed for this: a generated queue already marks itself
-     * as such so that blocked/suppressed filtering applies to it, and every manual
-     * play path (library, artist, album, search, Android Auto) sets the mode back to
-     * NORMAL. So the mode is exactly the question "did the engine put this here?".
-     *
-     * A mode we have never seen for this queue reads as UNKNOWN rather than ORGANIC:
-     * claiming an unproven play as real taste is the mistake this column exists to
-     * stop.
-     */
-    private fun playOriginForQueue(queueId: String): PlayOrigin = playOriginOf(queueFilterModeByQueue[queueId])
-
     override fun setQueueFilterMode(playerId: String, mode: PlayerRepository.QueueFilterMode) {
         // Key the filter mode by the player's ACTIVE queue id, the same id the
         // cleanup/auto-skip read paths use (`effectiveQueueId()`). For a synced
@@ -1474,11 +962,9 @@ class PlayerRepositoryImpl @Inject constructor(
         // Smart Mix / Genre Radio suppressed-artist filtering silently fell back
         // to NORMAL on a sync group. Solo is unchanged (active queue id == own id).
         val queueId = effectiveQueueId(playerId) ?: playerId
-        queueFilterModeByQueue[queueId] = mode
-        // Whatever the app put on this queue now, it is no longer a list it generated.
-        generatedQueueContent.remove(queueId)
+        generatedQueues.set(queueId, mode)
         if (playerId == selectedPlayerId) {
-            scheduleBlockedQueueCleanup(queueId, reason = "queue_filter_mode", force = true)
+            blockedArtists.requestCleanup(queueId, reason = "queue_filter_mode", force = true)
         }
     }
 
@@ -1487,107 +973,38 @@ class PlayerRepositoryImpl @Inject constructor(
         mode: PlayerRepository.QueueFilterMode,
         delivered: List<Track>,
         name: String?
-    ): PlayerRepository.QueueFilterMode? {
-        val queueId = effectiveQueueId(playerId) ?: playerId
-        if (delivered.isEmpty()) {
-            generatedQueueContent.remove(queueId)
-        } else {
-            generatedQueueContent[queueId] = GeneratedQueueContent.of(delivered, name)
-        }
-        return queueFilterModeByQueue.put(queueId, mode)
-    }
+    ): PlayerRepository.QueueFilterMode? =
+        generatedQueues.prepare(effectiveQueueId(playerId) ?: playerId, mode, delivered, name)
 
-    override fun isGeneratedQueue(playerId: String, mode: PlayerRepository.QueueFilterMode): Boolean {
-        val queueId = effectiveQueueId(playerId) ?: playerId
-        val content = generatedQueueContent[queueId] ?: return false
-        return queueFilterModeByQueue[queueId] == mode && content.playback != GeneratedQueuePlayback.LOST
-    }
+    override fun isGeneratedQueue(playerId: String, mode: PlayerRepository.QueueFilterMode): Boolean =
+        generatedQueues.playing(effectiveQueueId(playerId) ?: playerId, mode) != null
 
-    override fun generatedQueue(playerId: String, mode: PlayerRepository.QueueFilterMode): PlayerRepository.GeneratedQueue? {
-        if (!isGeneratedQueue(playerId, mode)) return null
-        val content = generatedQueueContent[effectiveQueueId(playerId) ?: playerId] ?: return null
-        return PlayerRepository.GeneratedQueue(content.name, content.orderedUris)
-    }
-
-    /**
-     * Follows, from the queue's own updates, whether a queue still plays the list the app
-     * generated for it. Only [isGeneratedQueue] reads the result. The mode and the list are not
-     * changed here, so the filtering of a mix and its handling at a disconnect stay as they are.
-     */
-    private fun observeGeneratedQueue(serverQueue: ServerQueue) {
-        generatedQueueContent.computeIfPresent(serverQueue.queueId) { _, content ->
-            val item = serverQueue.currentItem?.mediaItem
-            val held = item?.let { content.holds(it.uri, trackIdentityKey(it.artists?.firstOrNull()?.name, it.name)) }
-            content.observed(hasItems = serverQueue.items > 0, currentItemHeld = held)
-        }
-    }
+    override fun generatedQueue(playerId: String, mode: PlayerRepository.QueueFilterMode): PlayerRepository.GeneratedQueue? =
+        generatedQueues.playing(effectiveQueueId(playerId) ?: playerId, mode)
+            ?.let { PlayerRepository.GeneratedQueue(it.name, it.orderedUris) }
 
     /** The stored mode of a queue, for tests of what the generated-queue check leaves untouched. */
     @VisibleForTesting
-    internal fun filterModeOf(queueId: String): PlayerRepository.QueueFilterMode? = queueFilterModeByQueue[queueId]
+    internal fun filterModeOf(queueId: String): PlayerRepository.QueueFilterMode? = generatedQueues.modeOf(queueId)
 
     override fun endGeneratedQueue(playerId: String, mode: PlayerRepository.QueueFilterMode) {
         val queueId = effectiveQueueId(playerId) ?: playerId
-        if (queueFilterModeByQueue[queueId] == mode) setQueueFilterMode(playerId, PlayerRepository.QueueFilterMode.NORMAL)
+        if (generatedQueues.modeOf(queueId) == mode) setQueueFilterMode(playerId, PlayerRepository.QueueFilterMode.NORMAL)
     }
 
-    override fun extendGeneratedQueue(playerId: String, tracks: List<Track>) {
-        val queueId = effectiveQueueId(playerId) ?: playerId
-        generatedQueueContent.computeIfPresent(queueId) { _, content -> content.plus(tracks) }
-    }
+    override fun extendGeneratedQueue(playerId: String, tracks: List<Track>) =
+        generatedQueues.extend(effectiveQueueId(playerId) ?: playerId, tracks)
 
     override fun commitQueueFilterMode(playerId: String) {
         val queueId = effectiveQueueId(playerId) ?: playerId
-        // Only what the queue reports from here on says whether it plays the list: an update
-        // that arrived while the replace was on its way may still describe the old queue.
-        generatedQueueContent.computeIfPresent(queueId) { _, content -> content.with(GeneratedQueuePlayback.UNCONFIRMED) }
+        generatedQueues.delivered(queueId)
         if (playerId == selectedPlayerId) {
-            scheduleBlockedQueueCleanup(queueId, reason = "queue_filter_mode", force = true)
+            blockedArtists.requestCleanup(queueId, reason = "queue_filter_mode", force = true)
         }
     }
 
-    override fun revertQueueFilterMode(playerId: String, previous: PlayerRepository.QueueFilterMode?) {
-        val queueId = effectiveQueueId(playerId) ?: playerId
-        generatedQueueContent.remove(queueId)
-        if (previous == null) queueFilterModeByQueue.remove(queueId) else queueFilterModeByQueue[queueId] = previous
-    }
-
-    /**
-     * At a disconnect, sets aside the mode of every queue holding a list the app generated, and
-     * forgets the others as before.
-     *
-     * The mode used to be forgotten for every queue, so after a network handover the rest of a
-     * mix was recorded as UNKNOWN and its suppressed artists were no longer removed. Keeping it
-     * outright is not safe either: while the app was away another client may have put the
-     * listener's own music on the queue, and filtering that as a mix would remove tracks from
-     * it. So the mode is held back, with no effect, until [recheckGeneratedQueue] sees the
-     * queue again.
-     */
-    private fun setAsideGeneratedModes() {
-        moveGeneratedModesAside(queueFilterModeByQueue, generatedQueueContent.keys, generatedModesAwaitingRecheck)
-    }
-
-    /**
-     * The first sight of a queue after a reconnect: its mode comes back only if the current
-     * track is one the app sent, matched by uri or by recording, since the server may play
-     * another version of a requested track. Anything else means the queue was replaced.
-     */
-    private fun recheckGeneratedQueue(
-        queueId: String,
-        mode: PlayerRepository.QueueFilterMode,
-        trackUri: String,
-        leadArtist: String?,
-        trackName: String?
-    ) {
-        val content = generatedQueueContent[queueId]
-        if (content != null && content.holds(trackUri, trackIdentityKey(leadArtist, trackName))) {
-            queueFilterModeByQueue[queueId] = mode
-            Log.d(TAG, "Reconnect: $queueId still plays its generated list, keeping $mode")
-        } else {
-            generatedQueueContent.remove(queueId)
-            Log.d(TAG, "Reconnect: $queueId no longer plays its generated list, dropping $mode")
-        }
-    }
+    override fun revertQueueFilterMode(playerId: String, previous: PlayerRepository.QueueFilterMode?) =
+        generatedQueues.revert(effectiveQueueId(playerId) ?: playerId, previous)
 
     override suspend fun refreshActiveQueue() {
         val id = effectiveQueueId() ?: return
@@ -1780,32 +1197,6 @@ class PlayerRepositoryImpl @Inject constructor(
     }
 
     /**
-     * Every artist key a track can be filtered under.
-     *
-     * The name-resolved library uri is an ADDITION, never a replacement. It used to
-     * substitute for the provider uri, so a stale name to library mapping (the cache is
-     * filled once per connect, and library ids get reused) threw away the very uri the
-     * block was stored under: a blocked artist kept a track in the queue because their
-     * provider uri resolved to a library id that now belongs to somebody else.
-     */
-    private fun artistFilterKeys(track: Track): List<String> {
-        val raw = buildList {
-            track.artistUri?.let { add(it) }
-            addAll(track.artistUris)
-            track.artistItemId?.let { id ->
-                MediaIdentity.canonicalArtistKey(itemId = id, uri = track.artistUri)?.let { add(it) }
-            }
-        }
-        return raw + raw.mapNotNull { rawKey ->
-            if (rawKey.startsWith(LIBRARY_URI_PREFIX)) {
-                null
-            } else {
-                resolveLibraryArtistUri(track.artistNames, rawKey).takeIf { it != rawKey }
-            }
-        }
-    }
-
-    /**
      * Whether this queue item is filtered out of the active queue.
      *
      * Callers need this because filtering cannot be left to the server. MA will not delete
@@ -1815,38 +1206,21 @@ class PlayerRepositoryImpl @Inject constructor(
     override fun isQueueItemFiltered(item: QueueItem): Boolean {
         val track = item.track ?: return false
         val queueId = effectiveQueueId() ?: return false
-        val filtered = currentFilteredArtists(queueId)
-        if (filtered.isEmpty()) return false
-        return artistFilterKeys(track).any { it in filtered }
+        return blockedArtists.filters(queueId, track)
     }
 
     override fun isArtistUriBlocked(artistUri: String): Boolean =
-        artistUri in blockedArtistUrisSnapshot
+        blockedArtists.isUriBlocked(artistUri)
 
-    /**
-     * Whether this artist is blocked, under the uri given OR under the library uri their name
-     * resolves to.
-     *
-     * The name-resolved uri is an ADDITION, never a replacement. Replacing threw away the very
-     * uri the block was stored under: on this library "Various Artists" is blocked as
-     * `deezer://artist/5080` and `library://artist/177`, while the name cache resolves the name
-     * to `library://artist/189`, so every check answered no and the first three tracks of a
-     * compilation played before the queue cleanup caught them. That cleanup already keeps both
-     * keys, which is why it kept working and hid this.
-     */
-    override fun isArtistBlocked(artistName: String, artistUri: String): Boolean {
-        if (artistUri in blockedArtistUrisSnapshot) return true
-        if (artistUri.startsWith(LIBRARY_URI_PREFIX)) return false
-        return resolveLibraryArtistUri(artistName, artistUri) in blockedArtistUrisSnapshot
-    }
+    override fun isArtistBlocked(artistName: String, artistUri: String): Boolean =
+        blockedArtists.isBlocked(artistName, artistUri)
 
-    override fun hasBlockedArtists(): Boolean =
-        blockedArtistUrisSnapshot.isNotEmpty()
+    override fun hasBlockedArtists(): Boolean = blockedArtists.any()
 
     override suspend fun next(playerId: String) {
         if (audiobookChapterSkip(playerId, forward = true)) return
         Log.d(TAG, "WS>>> next($playerId)")
-        maybeRecordManualSkip(playerId)
+        playHistory.recordManualSkip(effectiveQueueId(playerId) ?: playerId)
         advanceToNext(playerId)
     }
 
@@ -1855,7 +1229,7 @@ class PlayerRepositoryImpl @Inject constructor(
         Log.d(TAG, "WS>>> skipWithoutSignal($playerId)")
         // The caller has already said what it thinks of the track. Filing a
         // skip on top would count one judgement twice.
-        markManualTransition(playerId)
+        playHistory.markManualTransition(effectiveQueueId(playerId) ?: playerId)
         advanceToNext(playerId)
     }
 
@@ -1867,7 +1241,7 @@ class PlayerRepositoryImpl @Inject constructor(
     override suspend fun previous(playerId: String) {
         if (audiobookChapterSkip(playerId, forward = false)) return
         Log.d(TAG, "WS>>> previous($playerId)")
-        markManualTransition(playerId)
+        playHistory.markManualTransition(effectiveQueueId(playerId) ?: playerId)
         _discontinuityCommands.tryEmit(PlayerDiscontinuityCommand(playerId, PlayerDiscontinuityCommand.Kind.PREVIOUS))
         playerCmd("previous", playerId)
     }
@@ -2214,19 +1588,9 @@ class PlayerRepositoryImpl @Inject constructor(
         }
     }
 
-    override fun notifyQueueReplacement(queueId: String) {
-        val current = queueTracking[queueId] ?: return
-        queueReplacementByQueue[queueId] = current.track.uri
-        Log.d(TAG, "Queue replacement flagged for ${current.track.name}")
-    }
+    override fun notifyQueueReplacement(queueId: String) = playHistory.markReplacement(queueId)
 
-    override fun withdrawQueueReplacement(queueId: String) {
-        // Only the mark set for the track still playing; a later track change consumed it already.
-        val current = queueTracking[queueId] ?: return
-        if (queueReplacementByQueue.remove(queueId, current.track.uri)) {
-            Log.d(TAG, "Queue replacement withdrawn for ${current.track.name}")
-        }
-    }
+    override fun withdrawQueueReplacement(queueId: String) = playHistory.withdrawReplacement(queueId)
 
     override suspend fun getGroupCapableProviders(): List<GroupProviderOption> {
         val result = wsClient.sendCommand(MaCommands.Providers.LIST) ?: return emptyList()
@@ -2278,41 +1642,6 @@ class PlayerRepositoryImpl @Inject constructor(
             MaCommands.Players.REMOVE_GROUP,
             RemoveGroupPlayerArgs(playerId = playerId)
         )
-    }
-
-    /**
-     * Marks that the listener left this track by hand, so it is not filed as a
-     * play, without reading anything into why.
-     *
-     * This is what `previous` does: going back means "I want the one before",
-     * not "I dislike this". It used to record a full skip, and since you press
-     * it within a second or two of the next track starting, that filed the
-     * harshest signal the engine has against a track the listener had not even
-     * heard. On a real history 15% of all skips sat in that bucket.
-     */
-    // Both marks are keyed by the player's ACTIVE queue id, as setQueueFilterMode is: play
-    // tracking is keyed by queue, and for a sync group member that is the group's queue. Keyed by
-    // the member's own id they missed, and a skip on a group was recorded as a full listen.
-    private fun markManualTransition(playerId: String) {
-        val queueId = effectiveQueueId(playerId) ?: playerId
-        val current = queueTracking[queueId] ?: return
-        if (!smartListeningEnabledSnapshot) return
-        manualSkipByQueue[queueId] = current.track.uri
-    }
-
-    private fun maybeRecordManualSkip(playerId: String) {
-        val queueId = effectiveQueueId(playerId) ?: playerId
-        val current = queueTracking[queueId] ?: return
-        if (!smartListeningEnabledSnapshot) return
-        manualSkipByQueue[queueId] = current.track.uri
-        val listenedMs = System.currentTimeMillis() - current.startTime
-        scope.launch {
-            try {
-                smartListeningRepository.recordSkip(current.track, current.artists, listenedMs)
-            } catch (e: Exception) {
-                Log.w(TAG, "Skip signal failed: ${e.message}")
-            }
-        }
     }
 
     /** Returns false when a play or pause was not sent because its retry was dropped. */
@@ -2496,151 +1825,3 @@ fun ServerQueue.toDomain(imageResolver: ImageUrlResolver): QueueState = QueueSta
         )
     }
 )
-
-/** Below this a track was passed through, not listened to. */
-private const val PLAY_HISTORY_MIN_LISTENED_MS = 30_000L
-
-/**
- * Whether a track the queue just moved off counts as listened to.
- *
- * Top-level so it can be tested without standing up a repository: constructing
- * one starts its event collectors, and against mocked flows those throw on a
- * background dispatcher and surface as a failure in whatever test runs next.
- *
- * All three conditions matter, and the middle one is why every transport command
- * that leaves a track by hand must still mark the transition even when it
- * records no opinion: `previous` deliberately files no skip, but if it also
- * stopped marking the move, going back after half a song would be recorded as a
- * genuine play and teach the engine the opposite of what happened.
- */
-@VisibleForTesting
-internal fun shouldRecordPlay(
-    listenedMs: Long,
-    wasManualSkip: Boolean,
-    wasQueueReplacement: Boolean
-): Boolean = listenedMs > PLAY_HISTORY_MIN_LISTENED_MS && !wasManualSkip && !wasQueueReplacement
-
-/**
- * The tracks of a list the app generated for a queue, by uri and by recording identity
- * ([trackIdentityKey]), for telling after a reconnect whether the queue still plays that list.
- */
-internal class GeneratedQueueContent(
-    /** Insertion ordered, so [orderedUris] is the order the tracks were put on the queue. */
-    private val uris: LinkedHashSet<String>,
-    private val identityKeys: Set<String>,
-    /** Whether the queue was seen playing this list. Read only by `isGeneratedQueue`. */
-    val playback: GeneratedQueuePlayback = GeneratedQueuePlayback.UNCONFIRMED,
-    /** The title of the list, when it has one (an AI mix). */
-    val name: String? = null,
-) {
-    /** The tracks in the order they were put on the queue. */
-    val orderedUris: List<String> get() = uris.toList()
-
-    /** Whether the track with [uri] and [identityKey] is one of the list's tracks. */
-    fun holds(uri: String, identityKey: String): Boolean =
-        uri in uris || (identityKey.isNotBlank() && identityKey in identityKeys)
-
-    /** The list with [tracks] added, for a list that grows while it plays. */
-    fun plus(tracks: List<Track>): GeneratedQueueContent =
-        of(tracks).let { added ->
-            GeneratedQueueContent(LinkedHashSet(uris).apply { addAll(added.uris) }, identityKeys + added.identityKeys, playback, name)
-        }
-
-    fun with(playback: GeneratedQueuePlayback): GeneratedQueueContent =
-        if (playback == this.playback) this else GeneratedQueueContent(uris, identityKeys, playback, name)
-
-    /** The list after one update of its queue, see [nextGeneratedPlayback]. */
-    fun observed(hasItems: Boolean, currentItemHeld: Boolean?): GeneratedQueueContent =
-        with(nextGeneratedPlayback(playback, hasItems, currentItemHeld))
-
-    companion object {
-        fun of(tracks: List<Track>, name: String? = null) = GeneratedQueueContent(
-            name = name,
-            uris = tracks.mapNotNullTo(LinkedHashSet()) { it.uri.takeIf(String::isNotBlank) },
-            identityKeys = tracks.mapNotNullTo(mutableSetOf()) { track ->
-                // The lead artist as the queue reports it: the first credited one. Cutting the
-                // joined names at a comma would split "Earth, Wind & Fire".
-                trackIdentityKey(trackFirstArtistName(track), track.name).takeIf(String::isNotBlank)
-            }
-        )
-    }
-}
-
-/** The origin recorded for a play on a queue with [mode]. A queue whose mode was never seen is not claimed as organic. */
-internal fun playOriginOf(mode: PlayerRepository.QueueFilterMode?): PlayOrigin = when (mode) {
-    PlayerRepository.QueueFilterMode.NORMAL -> PlayOrigin.ORGANIC
-    PlayerRepository.QueueFilterMode.SMART_GENERATED -> PlayOrigin.SMART_MIX
-    PlayerRepository.QueueFilterMode.RADIO_SMART -> PlayOrigin.GENRE_RADIO
-    PlayerRepository.QueueFilterMode.AI_GENERATED -> PlayOrigin.AI_MIX
-    null -> PlayOrigin.UNKNOWN
-}
-
-/**
- * What the updates of a queue have shown about the list the app generated for it.
- *
- * It answers one question, for a mix that is still being appended to: does the queue still play
- * the mix? The stored mode cannot answer it, because a queue can lose the mix without the app
- * doing anything: another client replaces it, it is cleared, or it is transferred to another
- * player and the source queue is left empty.
- */
-internal enum class GeneratedQueuePlayback {
-    /**
-     * No update since the list was sent has shown one of its tracks as the current item. A
-     * state that was not observed is not a negative, so the list still counts as playing.
-     */
-    UNCONFIRMED,
-
-    /** An update showed a track of the list as the current item. */
-    PLAYING,
-
-    /** After [PLAYING], an update showed an empty queue or a current item that is not of the list. */
-    LOST,
-}
-
-/**
- * The state after one queue update. [currentItemHeld] is null when the update names no current
- * item, and otherwise says whether the current item is a track of the list.
- *
- * - While [GeneratedQueuePlayback.UNCONFIRMED], another current item is not read as a loss. The
- *   first update after the replace is not proven to carry the new current item already. The
- *   cost: a queue replaced by another client before the first update of the app's own start is
- *   missed. And when the server plays versions whose uri and recording identity both differ
- *   from what was sent, the state never leaves UNCONFIRMED, and the check is the mode and the
- *   list alone.
- * - [GeneratedQueuePlayback.LOST] is final for a list. A listener who adds a track of their own
- *   to the mix therefore ends the appends when that track plays. That is acceptable while the
- *   appends last seconds. A continuation near the end of the queue (the planned next step of
- *   the AI mix) must revisit it, or one added track would cost the listener the continuation.
- */
-internal fun nextGeneratedPlayback(
-    current: GeneratedQueuePlayback,
-    hasItems: Boolean,
-    currentItemHeld: Boolean?,
-): GeneratedQueuePlayback = when (current) {
-    GeneratedQueuePlayback.LOST -> GeneratedQueuePlayback.LOST
-    GeneratedQueuePlayback.UNCONFIRMED ->
-        if (hasItems && currentItemHeld == true) GeneratedQueuePlayback.PLAYING else GeneratedQueuePlayback.UNCONFIRMED
-    // An update that names no current item says nothing about what plays, so it changes nothing.
-    GeneratedQueuePlayback.PLAYING ->
-        if (!hasItems || currentItemHeld == false) GeneratedQueuePlayback.LOST else GeneratedQueuePlayback.PLAYING
-}
-
-/**
- * Moves the generated modes in [active] (those of queues in [generatedQueues]) into [awaiting]
- * and forgets every mode in [active].
- *
- * It runs on every Disconnected, Connecting and Error state, so a reconnect with retries runs it
- * several times in a row. [awaiting] is therefore added to and never cleared here: the first run
- * moves the modes, and a later run, which finds [active] already empty, must not wipe them. A
- * mode set during the reconnect is newer and replaces the one set aside for its queue.
- */
-internal fun moveGeneratedModesAside(
-    active: MutableMap<String, PlayerRepository.QueueFilterMode>,
-    generatedQueues: Set<String>,
-    awaiting: MutableMap<String, PlayerRepository.QueueFilterMode>,
-) {
-    for ((queueId, mode) in active) {
-        if (mode != PlayerRepository.QueueFilterMode.NORMAL && queueId in generatedQueues) awaiting[queueId] = mode
-    }
-    active.clear()
-}
