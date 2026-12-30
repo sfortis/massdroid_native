@@ -131,9 +131,9 @@ class SendspinManager(
     private val _streamGeneration = MutableStateFlow(0L)
     val streamGeneration: StateFlow<Long> = _streamGeneration.asStateFlow()
 
-    // Serializes the stream/start, stream/end-teardown, stop, and engine-swap
-    // lifecycle transitions so nothing can release the engine while a concurrent
-    // stream/start is configuring it. [streamEpoch] bumps on every such transition;
+    // Serializes the stream/start, stream/clear, stream/end-teardown, stop, engine-swap
+    // and local discontinuity transitions so nothing can release or flush the engine
+    // while a concurrent one is still changing it. [streamEpoch] bumps on every such transition;
     // a pending teardown captures it and no-ops if stale. A plain monitor, not a
     // coroutine Mutex, because stop() and setInSyncGroup() are not suspending and
     // no section it guards suspends (the compiler rejects a suspension inside one).
@@ -551,7 +551,7 @@ class SendspinManager(
                 }
             }
 
-            is SendspinIncoming.StreamClear -> {
+            is SendspinIncoming.StreamClear -> synchronized(lifecycleLock) {
                 Log.d(TAG, ">>> stream/clear buf=${engine.bufferDurationMs()}ms sync=${engine.syncState}")
                 // stream/clear: clear buffers but keep stream context active
                 _serverMetadata.value = null
@@ -1232,7 +1232,15 @@ class SendspinManager(
         }
     }
 
-    fun expectDiscontinuity(reason: String) {
+    /**
+     * The phone sent a seek or a skip: drop the audio of the old position until the server
+     * answers with a stream/start or a stream/clear.
+     *
+     * Under [lifecycleLock]: on a slow device the flush here takes longer than the server's
+     * answer. An answer handled in the middle of it opened the gate before this call closed
+     * it, and the new audio was dropped until the gate timed out after 4 s.
+     */
+    fun expectDiscontinuity(reason: String): Unit = synchronized(lifecycleLock) {
         Log.d(TAG, "expectDiscontinuity($reason) buf=${engine.bufferDurationMs()}ms sync=${engine.syncState}")
         engine.expectDiscontinuity(reason)
         Log.d(TAG, "expectDiscontinuity($reason) DONE buf=${engine.bufferDurationMs()}ms sync=${engine.syncState}")
