@@ -108,6 +108,17 @@ import net.asksakis.massdroidv2.ui.shared.backdropGrainAlpha
 import net.asksakis.massdroidv2.ui.shared.grain
 import net.asksakis.massdroidv2.ui.shared.rememberSettledArtwork
 
+/** What can be open over Now Playing. Only one at a time. */
+private enum class NowPlayingSheet(
+    /** Whether it closes when the player collapses under it. */
+    val closesWithPlayer: Boolean = true
+) {
+    OPTIONS, QUEUE, LYRICS, TRANSFER_QUEUE, ADD_TO_PLAYLIST, PLAYER_SETTINGS, SENDSPIN_STATUS, SLEEP_TIMER,
+    ABOUT(closesWithPlayer = false),
+    NFC_TAG(closesWithPlayer = false),
+    PARTY(closesWithPlayer = false),
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(
@@ -124,8 +135,10 @@ fun NowPlayingScreen(
     viewModel: NowPlayingViewModel = hiltViewModel(),
     playerSettings: PlayerSettingsViewModel = hiltViewModel()
 ) {
-    var showQueueSheet by rememberSaveable { mutableStateOf(false) }
-    var showParty by rememberSaveable { mutableStateOf(false) }
+    var openSheet by rememberSaveable { mutableStateOf<NowPlayingSheet?>(null) }
+    // Closes only the sheet that asks. The options sheet runs an action, which may open another
+    // sheet, and dismisses itself after it, so a plain "close" would close the new one.
+    val close = { sheet: NowPlayingSheet -> if (openSheet == sheet) openSheet = null }
     val player by viewModel.selectedPlayer.collectAsStateWithLifecycle()
     val queueState by viewModel.queueState.collectAsStateWithLifecycle()
     // The position is read only where it is shown (the seek bar and the lyrics), so the
@@ -159,59 +172,38 @@ fun NowPlayingScreen(
     val artistBlocked = currentArtistUri?.let { it in blockedArtistUris } ?: false
     val canToggleArtistBlock = currentArtistUri != null
     val allPlayers by viewModel.allPlayers.collectAsStateWithLifecycle()
-    var showPlayerMenu by rememberSaveable { mutableStateOf(false) }
-    // Whether the tag sheet is open is saved; its choices are captured below.
-    var showNfcWrite by rememberSaveable { mutableStateOf(false) }
     // Offered only where there is a chip to write with.
     val nfcContext = androidx.compose.ui.platform.LocalContext.current
     val hasNfc = remember(nfcContext) {
         nfcContext.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_NFC)
     }
-    var showTransferSheet by rememberSaveable { mutableStateOf(false) }
-    var showLyricsSheet by rememberSaveable { mutableStateOf(false) }
     val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
     val about by viewModel.about.collectAsStateWithLifecycle()
     val showAboutText by viewModel.showAboutText.collectAsStateWithLifecycle()
     // The sheet keeps the last text it was opened on, so it does not empty while the next
     // track's text is looked up.
-    var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var lastAbout by remember { mutableStateOf<AboutText.Shown?>(null) }
     LaunchedEffect(about) { (about as? AboutText.Shown)?.let { lastAbout = it } }
     val lyricsTimingOffsetMs by viewModel.lyricsTimingOffsetMs.collectAsStateWithLifecycle(initialValue = 0)
     val isSendspinPlayer by viewModel.isSendspinPlayer.collectAsStateWithLifecycle()
-    val cachedTrackDisplay by viewModel.cachedTrackDisplay.collectAsStateWithLifecycle()
+    val display by viewModel.display.collectAsStateWithLifecycle()
     val adjacentArtwork by viewModel.adjacentArtwork.collectAsStateWithLifecycle()
     val isAudiobook by viewModel.isAudiobook.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
-    val currentChapterIndex by viewModel.currentChapterIndex.collectAsStateWithLifecycle()
-    val title = currentTrack?.name ?: player?.currentMedia?.title
-        ?: cachedTrackDisplay?.title ?: "No track"
-    // For an audiobook the artist/album lines carry author + chapter progress.
-    val artist = if (isAudiobook && currentTrack?.authors?.isNotEmpty() == true) {
-        currentTrack.authors.joinToString(", ")
-    } else {
-        currentTrack?.artistNames ?: player?.currentMedia?.artist
-            ?: cachedTrackDisplay?.artist ?: ""
-    }
-    val album = if (isAudiobook && chapters.isNotEmpty() && currentChapterIndex >= 0) {
-        "Chapter ${currentChapterIndex + 1} of ${chapters.size}"
-    } else {
-        currentTrack?.albumName ?: player?.currentMedia?.album
-            ?: cachedTrackDisplay?.album ?: ""
-    }
+    val title = display.title.ifBlank { "No track" }
+    val artist = display.artist
+    val album = display.album
+    val imageUrl = display.imageUrl
+    val duration = display.duration
     // What the tag could be written with, captured when the action is tapped. Reading it
     // live let the track advance underneath an open sheet, which silently retargeted the
     // tag, and left the sheet to reopen by itself on the next track that had one. After a
     // rotation the open sheet's choices are rebuilt once from the track playing then.
     var nfcWriteChoices by remember {
         mutableStateOf(
-            if (showNfcWrite) nfcWriteChoicesFor(queueState?.source, currentTrack, album) else emptyList()
+            if (openSheet == NowPlayingSheet.NFC_TAG) nfcWriteChoicesFor(queueState?.source, currentTrack, album) else emptyList()
         )
     }
-    val imageUrl = currentTrack?.imageUrl ?: queueState?.currentItem?.imageUrl
-        ?: player?.currentMedia?.imageUrl ?: cachedTrackDisplay?.imageUrl
-    val duration = currentTrack?.duration ?: queueState?.currentItem?.duration
-        ?: player?.currentMedia?.duration ?: cachedTrackDisplay?.duration ?: 0.0
     val audioFormat = queueState?.currentItem?.audioFormat
     val playPauseButton by viewModel.playPauseButton.collectAsStateWithLifecycle()
     val isPlaying = playPauseButton.shownPlaying
@@ -225,10 +217,6 @@ fun NowPlayingScreen(
         sleepTimerRemainingMs > 0 -> "${sleepTimerRemainingMs / 1000}s"
         else -> ""
     }
-    var showPlaylistDialog by rememberSaveable { mutableStateOf(false) }
-    var showPlayerSettingsDialog by rememberSaveable { mutableStateOf(false) }
-    var showSendspinStatusSheet by rememberSaveable { mutableStateOf(false) }
-    var showSleepTimerDialog by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(isForeground) {
         if (isForeground) {
@@ -236,15 +224,8 @@ fun NowPlayingScreen(
             // events sparsely, so a freshly-opened player must fetch rather than
             // show stale/empty state until the next (possibly far-off) event.
             viewModel.refreshNowPlaying()
-        } else {
-            showQueueSheet = false
-            showPlayerMenu = false
-            showTransferSheet = false
-            showLyricsSheet = false
-            showPlaylistDialog = false
-            showPlayerSettingsDialog = false
-            showSendspinStatusSheet = false
-            showSleepTimerDialog = false
+        } else if (openSheet?.closesWithPlayer == true) {
+            openSheet = null
         }
     }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -343,7 +324,7 @@ fun NowPlayingScreen(
                         }
                     },
                     actions = {
-                        MdIconButton(onClick = { showPlayerMenu = true }, modifier = Modifier.size(40.dp)) {
+                        MdIconButton(onClick = { openSheet = NowPlayingSheet.OPTIONS }, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Player options", modifier = Modifier.size(22.dp))
                         }
                     },
@@ -404,17 +385,17 @@ fun NowPlayingScreen(
                     sleepTimerActive = sleepTimerActive,
                     viewModel = viewModel,
                     onBack = onBack,
-                    onNavigateToQueue = { showQueueSheet = true },
+                    onNavigateToQueue = { openSheet = NowPlayingSheet.QUEUE },
                     onShowPlaylistDialog = {
-                        showPlaylistDialog = true
+                        openSheet = NowPlayingSheet.ADD_TO_PLAYLIST
                         viewModel.loadPlaylists(force = true)
                     },
                     onShowLyrics = {
-                        showLyricsSheet = true
+                        openSheet = NowPlayingSheet.LYRICS
                         viewModel.loadLyrics()
                     },
-                    onShowSendspinStatus = { showSendspinStatusSheet = true },
-                    onShowPlayerMenu = { showPlayerMenu = true },
+                    onShowSendspinStatus = { openSheet = NowPlayingSheet.SENDSPIN_STATUS },
+                    onShowPlayerMenu = { openSheet = NowPlayingSheet.OPTIONS },
                     onNavigateToArtist = onNavigateToArtist,
                     onNavigateToAlbum = onNavigateToAlbum
                 )
@@ -439,31 +420,31 @@ fun NowPlayingScreen(
                     isSendspinPlayer = isSendspinPlayer,
                     viewModel = viewModel,
                     onShowPlaylistDialog = {
-                        showPlaylistDialog = true
+                        openSheet = NowPlayingSheet.ADD_TO_PLAYLIST
                         viewModel.loadPlaylists(force = true)
                     },
                     onShowLyrics = {
-                        showLyricsSheet = true
+                        openSheet = NowPlayingSheet.LYRICS
                         viewModel.loadLyrics()
                     },
-                    onShowSendspinStatus = { showSendspinStatusSheet = true },
-                    onNavigateToQueue = { showQueueSheet = true },
+                    onShowSendspinStatus = { openSheet = NowPlayingSheet.SENDSPIN_STATUS },
+                    onNavigateToQueue = { openSheet = NowPlayingSheet.QUEUE },
                     onNavigateToArtist = onNavigateToArtist,
                     // Switched off in the player options, the text closes as when there is none.
                     about = if (showAboutText) about else AboutText.Absent,
-                    onShowAbout = { showAboutSheet = true },
+                    onShowAbout = { openSheet = NowPlayingSheet.ABOUT },
                     onNavigateToAlbum = onNavigateToAlbum
                 )
             }
         }
     }
 
-    if (showPlaylistDialog) {
+    if (openSheet == NowPlayingSheet.ADD_TO_PLAYLIST) {
         AddToPlaylistDialog(
             playlists = playlists,
             isLoading = isLoadingPlaylists,
             addingToPlaylistId = addingToPlaylistId,
-            onDismiss = { showPlaylistDialog = false },
+            onDismiss = { close(NowPlayingSheet.ADD_TO_PLAYLIST) },
             onRetry = { viewModel.loadPlaylists(force = true) },
             onPlaylistsVisible = viewModel::onPlaylistsVisible,
             onPlaylistClick = { playlist ->
@@ -471,7 +452,7 @@ fun NowPlayingScreen(
             },
             onCreatePlaylist = { name ->
                 viewModel.createPlaylistAndAddTrack(name) {
-                    showPlaylistDialog = false
+                    close(NowPlayingSheet.ADD_TO_PLAYLIST)
                 }
             },
             onRemoveFromPlaylist = { playlist ->
@@ -494,7 +475,7 @@ fun NowPlayingScreen(
         )
     }
 
-    if (showPlayerMenu) {
+    if (openSheet == NowPlayingSheet.OPTIONS) {
         PlayerOptionsSheet(
             artistBlocked = artistBlocked,
             canToggleArtistBlock = canToggleArtistBlock,
@@ -502,23 +483,17 @@ fun NowPlayingScreen(
             sleepTimerActive = sleepTimerActive,
             sleepTimerLabel = sleepTimerLabel,
             chapterCount = if (isAudiobook) chapters.size else 0,
-            onShowChapters = { showQueueSheet = true },
-            onDismiss = { showPlayerMenu = false },
-            onPlayerSettings = {
-                showPlayerMenu = false
-                showPlayerSettingsDialog = true
-            },
-            onTransferQueue = {
-                showPlayerMenu = false
-                showTransferSheet = true
-            },
-            onSleepTimer = { showSleepTimerDialog = true },
+            onShowChapters = { openSheet = NowPlayingSheet.QUEUE },
+            onDismiss = { close(NowPlayingSheet.OPTIONS) },
+            onPlayerSettings = { openSheet = NowPlayingSheet.PLAYER_SETTINGS },
+            onTransferQueue = { openSheet = NowPlayingSheet.TRANSFER_QUEUE },
+            onSleepTimer = { openSheet = NowPlayingSheet.SLEEP_TIMER },
             onStartSongRadio = currentTrack?.uri?.let { uri ->
                 { viewModel.startSongRadio(uri) }
             },
             onAddToSmartPlaylist = if (smartPlaylistsAvailable && currentTrack?.isSmartPlaylistSeed() == true) {
                 {
-                    showPlayerMenu = false
+                    close(NowPlayingSheet.OPTIONS)
                     viewModel.openSmartPlaylistPicker()
                 }
             } else {
@@ -535,31 +510,31 @@ fun NowPlayingScreen(
                 ?.let { choices ->
                     {
                         nfcWriteChoices = choices
-                        showNfcWrite = true
+                        openSheet = NowPlayingSheet.NFC_TAG
                     }
                 },
             // The join QR never goes on a car display, where this screen shows while parked.
-            onOpenParty = { showParty = true }.takeIf { partyAvailable && !net.asksakis.massdroidv2.BuildConfig.IS_AUTOMOTIVE },
+            onOpenParty = { openSheet = NowPlayingSheet.PARTY }.takeIf { partyAvailable && !net.asksakis.massdroidv2.BuildConfig.IS_AUTOMOTIVE },
             showAboutText = showAboutText,
             onShowAboutTextChange = viewModel::setShowAboutText,
             onClick = {
-                showPlayerMenu = false
+                close(NowPlayingSheet.OPTIONS)
                 viewModel.toggleCurrentArtistBlocked()
             }
         )
     }
 
-    if (showNfcWrite && nfcWriteChoices.isNotEmpty()) {
+    if (openSheet == NowPlayingSheet.NFC_TAG && nfcWriteChoices.isNotEmpty()) {
         NfcWriteSheet(
             choices = nfcWriteChoices,
             onDismiss = {
                 nfcWriteChoices = emptyList()
-                showNfcWrite = false
+                close(NowPlayingSheet.NFC_TAG)
             }
         )
     }
 
-    if (showTransferSheet) {
+    if (openSheet == NowPlayingSheet.TRANSFER_QUEUE) {
         val localPlayerId by viewModel.sendspinClientId.collectAsStateWithLifecycle(
             initialValue = viewModel.cachedSendspinClientId
         )
@@ -568,27 +543,27 @@ fun NowPlayingScreen(
             localPlayerId = localPlayerId,
             onTransfer = {
                 viewModel.transferQueue(it)
-                showTransferSheet = false
+                close(NowPlayingSheet.TRANSFER_QUEUE)
             },
-            onDismiss = { showTransferSheet = false }
+            onDismiss = { close(NowPlayingSheet.TRANSFER_QUEUE) }
         )
     }
 
     player?.let { currentPlayer ->
-        if (showPlayerSettingsDialog) {
+        if (openSheet == NowPlayingSheet.PLAYER_SETTINGS) {
             PlayerSettingsDialog(
                 player = currentPlayer,
                 viewModel = playerSettings,
-                onDismiss = { showPlayerSettingsDialog = false }
+                onDismiss = { close(NowPlayingSheet.PLAYER_SETTINGS) }
             )
         }
     }
 
-    if (showAboutSheet) {
-        lastAbout?.let { shown -> AboutSheet(about = shown, onDismiss = { showAboutSheet = false }) }
+    if (openSheet == NowPlayingSheet.ABOUT) {
+        lastAbout?.let { shown -> AboutSheet(about = shown, onDismiss = { close(NowPlayingSheet.ABOUT) }) }
     }
 
-    if (showLyricsSheet && isForeground) {
+    if (openSheet == NowPlayingSheet.LYRICS && isForeground) {
         KeepScreenOn()
         LyricsSheet(
             lyrics = lyrics,
@@ -599,21 +574,21 @@ fun NowPlayingScreen(
             onLyricsTimingOffsetChanged = { viewModel.setLyricsTimingOffsetMs(it) },
             onLyricsTimingOffsetDelta = { viewModel.adjustLyricsTimingOffsetBy(it) },
             onSeekToLyricsPosition = { viewModel.seek(it) },
-            onDismiss = { showLyricsSheet = false }
+            onDismiss = { close(NowPlayingSheet.LYRICS) }
         )
     }
 
-    if (showSendspinStatusSheet) {
+    if (openSheet == NowPlayingSheet.SENDSPIN_STATUS) {
         SendspinStatusSheetHost(
             viewModel = viewModel,
             inputAudioFormat = audioFormat,
-            onDismiss = { showSendspinStatusSheet = false }
+            onDismiss = { close(NowPlayingSheet.SENDSPIN_STATUS) }
         )
     }
 
     // Asked here rather than in the sheet: the sheet closes when a timer starts.
     val askNotificationsForTimer = rememberNotificationPermissionAsk(AppPermissionRationales.sleepTimer)
-    if (showSleepTimerDialog) {
+    if (openSheet == NowPlayingSheet.SLEEP_TIMER) {
         SleepTimerSheet(
             isActive = sleepTimerActive,
             remainingMinutes = sleepTimerRemainingMin,
@@ -625,18 +600,18 @@ fun NowPlayingScreen(
                 }
             },
             onCancel = { viewModel.sleepTimerBridge.requestCancel() },
-            onDismiss = { showSleepTimerDialog = false }
+            onDismiss = { close(NowPlayingSheet.SLEEP_TIMER) }
         )
     }
 
     // Party opens over this screen rather than as a destination of its own, so closing it
     // reveals the player exactly as it was, in the expanding sheet and on the full-screen
     // route alike.
-    PartyOverlay(visible = showParty, onClose = { showParty = false })
+    PartyOverlay(visible = openSheet == NowPlayingSheet.PARTY, onClose = { close(NowPlayingSheet.PARTY) })
 
-    if (showQueueSheet) {
+    if (openSheet == NowPlayingSheet.QUEUE) {
         net.asksakis.massdroidv2.ui.screens.queue.QueueSheet(
-            onDismiss = { showQueueSheet = false }
+            onDismiss = { close(NowPlayingSheet.QUEUE) }
         )
     }
 }

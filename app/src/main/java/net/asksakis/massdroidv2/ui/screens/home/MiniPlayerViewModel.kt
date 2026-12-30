@@ -16,6 +16,7 @@ import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.model.skipAvailability
+import net.asksakis.massdroidv2.domain.player.NowPlayingDisplay
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import net.asksakis.massdroidv2.playback.OfflinePlayPausePolicy
@@ -71,14 +72,13 @@ class MiniPlayerViewModel @Inject constructor(
         playerRepository.queueState,
         playPauseState.selected
     ) { connectionState, selectedPlayer, queueState, button ->
-        val currentTrack = queueState?.currentItem?.track
+        val display = NowPlayingDisplay.of(queueState, selectedPlayer)
         MiniPlayerUiState(
             connected = connectionState is ConnectionState.Connected,
             hasPlayer = selectedPlayer != null,
-            title = currentTrack?.name ?: selectedPlayer?.currentMedia?.title
-            ?: selectedPlayer?.displayName.orEmpty(),
-            artist = currentTrack?.artistNames ?: selectedPlayer?.currentMedia?.artist.orEmpty(),
-            imageUrl = currentTrack?.imageUrl ?: selectedPlayer?.currentMedia?.imageUrl,
+            title = display.title.ifBlank { selectedPlayer?.displayName.orEmpty() },
+            artist = display.artist,
+            imageUrl = display.imageUrl,
             isPlaying = button.shownPlaying,
             pausableOffline = button.pausableOffline,
             playerName = selectedPlayer?.displayName.orEmpty(),

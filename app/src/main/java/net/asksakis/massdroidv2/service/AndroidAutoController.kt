@@ -47,6 +47,7 @@ import net.asksakis.massdroidv2.domain.repository.PlaybackIntentCause
 import net.asksakis.massdroidv2.domain.repository.PlaybackPosition
 import net.asksakis.massdroidv2.domain.repository.PlayerSelectionLock
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
+import net.asksakis.massdroidv2.domain.player.NowPlayingDisplay
 import net.asksakis.massdroidv2.domain.player.TransportCommand
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -599,7 +600,8 @@ class AndroidAutoController(
         // Report the group volume for a group (its own volume_level is null), so the
         // MediaSession/AA device-volume reads and the rocker base off the right value.
         val volumeLevel = effectiveVolume(player.groupVolume ?: player.volumeLevel, volumeOv)
-        val imageUrl = currentTrack?.imageUrl ?: queue?.currentItem?.imageUrl ?: player.currentMedia?.imageUrl
+        val display = NowPlayingDisplay.of(queue, player)
+        val imageUrl = display.imageUrl
         val links = CarNowPlayingLinks.forTrack(currentTrack)
         val playback = AutoPlaybackSnapshot(
             // A pause made here that MA has not confirmed yet: the server still says
@@ -612,13 +614,10 @@ class AndroidAutoController(
             audioFlowing = audioFlowing,
             queueItemId = queue?.currentItem?.queueItemId,
             trackUri = trackUri,
-            title = currentTrack?.name ?: player.currentMedia?.title ?: "",
-            artist = currentTrack?.artistNames ?: player.currentMedia?.artist ?: "",
-            album = currentTrack?.albumName ?: player.currentMedia?.album ?: "",
-            durationMs = ((currentTrack?.duration
-                ?: queue?.currentItem?.duration
-                ?: player.currentMedia?.duration
-                ?: 0.0) * 1000).toLong(),
+            title = display.title,
+            artist = display.artist,
+            album = display.album,
+            durationMs = (display.duration * 1000).toLong(),
             currentIndex = currentIndex,
             // Only bytes fetched for the current image are used. The collector starts the next
             // download after this state is built, so on a track change the bytes still belong to

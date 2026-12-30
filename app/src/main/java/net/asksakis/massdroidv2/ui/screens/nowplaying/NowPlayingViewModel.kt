@@ -2,6 +2,7 @@ package net.asksakis.massdroidv2.ui.screens.nowplaying
 
 import net.asksakis.massdroidv2.presentation.autoplayFailureMessage
 import net.asksakis.massdroidv2.domain.player.QueueToggleActions
+import net.asksakis.massdroidv2.domain.player.NowPlayingDisplay
 import net.asksakis.massdroidv2.domain.model.QueueState
 import kotlinx.coroutines.flow.update
 import net.asksakis.massdroidv2.data.lyrics.LyricsState
@@ -96,24 +97,6 @@ private data class AdjacentPosition(
     val queueId: String?,
     val currentIndex: Int?,
     val currentItemId: String?,
-)
-
-/**
- * The last track seen, kept so the screen does not go blank when the Music Assistant
- * connection drops while Sendspin keeps playing.
- *
- * [playerId] is what the holdover belongs to. Without it the cache outlived the reason
- * it exists: selecting an idle speaker showed whatever the previously selected player
- * was playing, artwork and all, because every other source was null and this one was
- * not. A holdover is only ever valid for the player it was captured from.
- */
-data class CachedTrackDisplay(
-    val title: String,
-    val artist: String,
-    val album: String,
-    val imageUrl: String?,
-    val duration: Double,
-    val playerId: String?
 )
 
 data class SendspinStatusUi(
@@ -410,16 +393,32 @@ class NowPlayingViewModel @Inject constructor(
     }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    private val _cachedTrackDisplay = MutableStateFlow<CachedTrackDisplay?>(null)
+    /**
+     * The last track seen, kept so the screen does not go blank when the Music Assistant
+     * connection drops while Sendspin keeps playing.
+     *
+     * [playerId] is the player it was captured from, and it is shown only while that player is
+     * selected. Otherwise an idle speaker would show what the previously selected one played.
+     * Null means no player was selected, and then it is not tied to one.
+     */
+    private data class LastSeen(val display: NowPlayingDisplay, val playerId: String?)
+
+    private val lastSeen = MutableStateFlow<LastSeen?>(null)
 
     /**
-     * The holdover, but only while it still describes the selected player. Filtered here
-     * rather than at the call sites so no screen has to remember the rule.
+     * What the screen shows as playing. Always collected, so a player opened again after a while
+     * does not draw the old track, and its cover, for a frame.
      */
-    val cachedTrackDisplay: StateFlow<CachedTrackDisplay?> =
-        combine(_cachedTrackDisplay, playerRepository.selectedPlayer) { cached, player ->
-            cached?.takeIf { it.playerId == null || it.playerId == player?.playerId }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val display: StateFlow<NowPlayingDisplay> = combine(
+        queueState,
+        selectedPlayer,
+        lastSeen,
+        currentChapterIndex,
+    ) { queue, player, seen, chapterIndex ->
+        val remembered = seen?.takeIf { it.playerId == null || it.playerId == player?.playerId }
+        NowPlayingDisplay.of(queue, player, remembered?.display, chapterIndex)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, NowPlayingDisplay.of(queueState.value, selectedPlayer.value))
+
     private val _adjacentArtwork = MutableStateFlow(AdjacentArtworkUi(previousImageUrl = null, nextImageUrl = null))
     val adjacentArtwork: StateFlow<AdjacentArtworkUi> = _adjacentArtwork.asStateFlow()
 
@@ -598,29 +597,22 @@ class NowPlayingViewModel @Inject constructor(
                 )
             }
         }
-        // Cache track display for holdover (MA WS may disconnect while Sendspin still plays)
+        // See [LastSeen].
         viewModelScope.launch {
             queueState.collect { qs ->
-                val track = qs?.currentItem?.track ?: return@collect
-                _cachedTrackDisplay.value = CachedTrackDisplay(
-                    title = track.name, artist = track.artistNames,
-                    album = track.albumName,
-                    imageUrl = track.imageUrl ?: qs.currentItem?.imageUrl,
-                    duration = track.duration ?: qs.currentItem?.duration ?: 0.0,
-                    playerId = selectedPlayer.value?.playerId
-                )
+                if (qs?.currentItem?.track == null) return@collect
+                lastSeen.value = LastSeen(NowPlayingDisplay.of(qs, player = null), selectedPlayer.value?.playerId)
             }
         }
         viewModelScope.launch {
             sendspinManager.serverMetadata.collect { meta ->
                 if (meta?.title?.isNotBlank() == true && selectedPlayer.value == null) {
                     val dur = (meta.progress?.trackDuration?.toDouble() ?: 0.0) / 1000.0
-                    _cachedTrackDisplay.value = CachedTrackDisplay(
-                        title = meta.title ?: "", artist = meta.artist ?: "",
-                        album = meta.album ?: "", imageUrl = meta.artworkUrl,
-                        duration = dur,
-                        // Sendspin metadata arrives with no player selected at all, so
-                        // this holdover is not tied to one and stays valid.
+                    lastSeen.value = LastSeen(
+                        NowPlayingDisplay(
+                            title = meta.title.orEmpty(), artist = meta.artist.orEmpty(),
+                            album = meta.album.orEmpty(), imageUrl = meta.artworkUrl, duration = dur,
+                        ),
                         playerId = null
                     )
                     if (dur > 0.0) optimisticDuration = dur
