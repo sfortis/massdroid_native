@@ -144,9 +144,10 @@ class SendspinManager(
     // Maps the active engine's output-active transitions to [_audioResourcesActive]
     // so the controller holds wake + Wi-Fi locks only while audio actually flows:
     // a long pause / idle gap releases them (engine stays configured, resume
-    // re-acquires). Wired on both engines and re-wired on swap.
-    private val outputActiveHandler: (Boolean) -> Unit = { active ->
-        _audioResourcesActive.value = active
+    // re-acquires). Wired once on both engines; only the one that plays now counts, so
+    // the engine a group join or leave replaced cannot take the locks from its successor.
+    private fun onOutputActive(source: SendspinPlaybackEngine, active: Boolean) {
+        if (engine === source) _audioResourcesActive.value = active
     }
 
     // Server-pushed volume and mute events. Consumed by the
@@ -285,8 +286,8 @@ class SendspinManager(
     init {
         // Both engines exist for the app's lifetime (swapped on group join/leave);
         // wire the output-active handler on each so locks track playback on either.
-        directEngine.onOutputActiveChanged = outputActiveHandler
-        syncEngine.onOutputActiveChanged = outputActiveHandler
+        directEngine.onOutputActiveChanged = { onOutputActive(directEngine, it) }
+        syncEngine.onOutputActiveChanged = { onOutputActive(syncEngine, it) }
         scope.launch {
             sessionEventBus.resets.collect {
                 if (_enabled.value || _connectionState.value != SendspinState.DISCONNECTED) {
