@@ -149,9 +149,6 @@ object MaCommands {
     object Players {
         const val ALL = "players/all"
         private const val CMD_PREFIX = "players/cmd"
-        const val CMD_PLAY = "$CMD_PREFIX/play"
-        const val CMD_PAUSE = "$CMD_PREFIX/pause"
-        const val CMD_PLAY_PAUSE = "$CMD_PREFIX/play_pause"
         const val CMD_NEXT = "$CMD_PREFIX/next"
         const val CMD_PREVIOUS = "$CMD_PREFIX/previous"
         const val CMD_SEEK = "$CMD_PREFIX/seek"
@@ -610,16 +607,6 @@ data class RemovePlaylistTracksArgs(
     }
 }
 
-data class PlayersAllArgs(
-    val returnUnavailable: Boolean? = null,
-    val returnDisabled: Boolean? = null
-) : MaCommandArgs {
-    override fun toJson(): JsonObject = buildJsonObject {
-        returnUnavailable?.let { put("return_unavailable", it) }
-        returnDisabled?.let { put("return_disabled", it) }
-    }
-}
-
 data class ActiveQueueArgs(val playerId: String) : MaCommandArgs {
     override fun toJson(): JsonObject = buildJsonObject {
         put("player_id", playerId)
@@ -818,16 +805,6 @@ data class ConfigProviderSaveArgs(
         put("provider_domain", providerDomain)
         put("instance_id", instanceId)
         put("values", values)
-    }
-}
-
-data class SyncArgs(
-    val mediaTypes: List<String>? = null,
-    val providers: List<String>? = null
-) : MaCommandArgs {
-    override fun toJson(): JsonObject = buildJsonObject {
-        mediaTypes?.let { put("media_types", JsonArray(it.map(::JsonPrimitive))) }
-        providers?.let { put("providers", JsonArray(it.map(::JsonPrimitive))) }
     }
 }
 

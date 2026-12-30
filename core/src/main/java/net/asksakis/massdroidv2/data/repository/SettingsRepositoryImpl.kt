@@ -226,10 +226,6 @@ class SettingsRepositoryImpl @Inject constructor(
         context.deviceDataStore.edit { if (stillCurrent()) it[KEY_TRUSTED_SERVER_ID] = serverId }
     }
 
-    override suspend fun setServerUrl(url: String) {
-        context.dataStore.edit { it[KEY_SERVER_URL] = url }
-    }
-
     override suspend fun setAuthToken(token: String) {
         context.deviceDataStore.edit { it[KEY_AUTH_TOKEN] = token }
     }
@@ -254,10 +250,6 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override val username: Flow<String> = deviceData.map { prefs ->
         prefs[KEY_USERNAME] ?: ""
-    }
-
-    override suspend fun setUsername(username: String) {
-        context.deviceDataStore.edit { it[KEY_USERNAME] = username }
     }
 
     override val password: Flow<String> = deviceData.map { prefs ->

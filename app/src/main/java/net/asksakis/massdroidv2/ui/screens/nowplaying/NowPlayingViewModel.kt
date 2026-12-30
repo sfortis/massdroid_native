@@ -150,7 +150,7 @@ data class SendspinStatusUi(
     // True when the active output is routed to a Bluetooth sink.
     // Drives the streaming-status sheet's latency label: BT routes show
     // calibration state, non-BT routes are labelled "port latency" since
-    // they sync at the audio port via the AudioTrack pipeline measurement.
+    // they sync at the audio port through the latency the native output reports.
     val isBtRoute: Boolean = false,
     val clockSamples: Int = 0,
     val clockErrorUs: Long = 0L,
@@ -1001,7 +1001,7 @@ class NowPlayingViewModel @Inject constructor(
         skipInFlight = null
         val target = pendingQueueJump.value ?: return
         if (target.index == settled.index) return
-        Log.d("sendspindbg", "skip coalesced: ${settled.index} -> ${target.index}")
+        Log.d(TAG, "skip coalesced: ${settled.index} -> ${target.index}")
         dispatchSkip(
             SkipInFlight(
                 settled.queueId,
@@ -1297,16 +1297,6 @@ class NowPlayingViewModel @Inject constructor(
     fun addSeedToSmartPlaylist(playlist: SmartPlaylistSummary) = smartPlaylistSeeds.add(playlist)
 
     fun createSmartPlaylist(name: String) = smartPlaylistSeeds.create(name)
-
-    fun preloadLyrics() {
-        when (currentLyricsEntry.value) {
-            is LyricsEntry.Ready,
-            LyricsEntry.Unavailable,
-            LyricsEntry.Loading -> Unit
-            LyricsEntry.Unresolved,
-            LyricsEntry.Failed -> loadLyrics()
-        }
-    }
 
     fun loadLyrics() {
         val track = currentLyricsTrack() ?: return

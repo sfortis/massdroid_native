@@ -590,7 +590,6 @@ class SendspinAudioController(
     // one, whose player MA keeps listing for minutes, and its groups are not ours.
     private val plannedPlayerId = MutableStateFlow<String?>(null)
     private val collectorJobs = mutableListOf<Job>()
-    private var autoRecoveryJob: Job? = null
     private var reconnectJob: Deferred<Boolean>? = null
     private var lastObservedInGroup: Boolean? = null
     private var groupObserverStartedAtMs = 0L
@@ -720,7 +719,7 @@ class SendspinAudioController(
         deferredSoloJob?.cancel()
         lastObservedInGroup = null
 
-        // AudioTrack routing change listener (canonical route detection from actual track)
+        // Called when the routed device of the native output changes
         sendspinManager.setOnRoutingChangedCallback { checkRouteChange() }
 
         interruptions.start()
@@ -910,7 +909,7 @@ class SendspinAudioController(
                     net.asksakis.massdroidv2.domain.repository.PlayerDiscontinuityCommand.Kind.PREVIOUS -> "previous"
                     net.asksakis.massdroidv2.domain.repository.PlayerDiscontinuityCommand.Kind.SEEK -> "seek"
                 }
-                Log.d("sendspindbg", "discontinuity command: $reason buf=${sendspinManager.bufferedAudioMs()}ms")
+                Log.d(TAG, "discontinuity command: $reason buf=${sendspinManager.bufferedAudioMs()}ms")
                 sendspinManager.expectDiscontinuity(reason)
             }
         }
@@ -1129,7 +1128,7 @@ class SendspinAudioController(
                     // gain and no pause is waiting to be confirmed any more. A duck
                     // in place is kept: a play pressed while another app speaks
                     // stays quiet under it, and the duck ends with the focus gain or
-                    // with the sound, see [duckUntilInterrupterEnds].
+                    // with the sound, see [InterruptionDuck.duckUntilInterrupterEnds].
                     interruptions.forgetOwedResume()
                     pendingTransport.value = PendingTransportPolicy.afterLocalPlay(SystemClock.elapsedRealtime())
                     clearPauseOwedToServer("play")
@@ -1537,8 +1536,6 @@ class SendspinAudioController(
         groupJoinRelockJob = null
         // The next start plans again, possibly for another server.
         plannedPlayerId.value = null
-        autoRecoveryJob?.cancel()
-        autoRecoveryJob = null
         reconnectReassertJob?.cancel()
         reconnectReassertJob = null
         interruptions.stop()
@@ -1687,7 +1684,7 @@ class SendspinAudioController(
         // Logged because a pause reaches the server from five places and the log
         // could not say which: an interruption that produced several commands
         // was indistinguishable from one handler firing repeatedly.
-        Log.i(TAG, "Pause from an external control (session, car or watch), cause=$cause")
+        Log.i(TAG, "Pause, cause=$cause")
         if (!interruptions.pauseIsListenerDecision(cause)) {
             // The interruption already paused the output and the server, so there is
             // nothing to stop, and its resume stays owed.

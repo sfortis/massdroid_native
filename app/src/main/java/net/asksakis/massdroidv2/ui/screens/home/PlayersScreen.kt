@@ -377,7 +377,6 @@ fun PlayersScreen(
 
                     settingsPlayer?.let { player ->
                         val audioFormat by viewModel.sendspinAudioFormat.collectAsStateWithLifecycle()
-                        val syncHistory by viewModel.sendspinSyncHistory.collectAsStateWithLifecycle()
                         // Output calibration shares the coordinator that backs the
                         // NowPlaying player-settings sheet, so both screens show the
                         // same rows and see each other's saves immediately.
@@ -406,7 +405,6 @@ fun PlayersScreen(
                             },
                             onAudioFormatChanged = { viewModel.setAudioFormat(it) },
                             acoustic = viewModel.acoustic,
-                            syncHistory = syncHistory,
                             rooms = proximityConfig.rooms,
                             onAssignRoom = { roomId ->
                                 viewModel.assignPlayerToRoom(roomId, player)

@@ -232,7 +232,6 @@ interface PlayHistoryRepository {
         minPlays: Int,
         limit: Int
     ): List<SeedTrack>
-    suspend fun getAllGenreNames(): List<String>
     /**
      * Genres the DB holds for each of [artistUris] (missing artists are absent
      * from the map). Batched because the Smart Mix genre gate judges the whole
@@ -246,8 +245,6 @@ interface PlayHistoryRepository {
      * accents is not found here. Batched like [getArtistGenreMap].
      */
     suspend fun getArtistGenreMapByName(artistNames: Collection<String>): Map<String, List<String>>
-    /** [genre] may be any spelling: it is matched to the stored name by `genreKey`. */
-    suspend fun getArtistsByGenre(genre: String): List<Pair<String, String>>
     suspend fun searchArtistUrisByGenre(query: String): List<String>
     suspend fun resolveLibraryArtistUri(name: String): String?
     suspend fun getLibraryArtistUriMap(): Map<String, String>

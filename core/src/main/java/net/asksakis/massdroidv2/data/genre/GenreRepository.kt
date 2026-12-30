@@ -35,9 +35,6 @@ class GenreRepository @Inject constructor(
 
     // --- Algorithmic: all artists (library preferred) ---
 
-    suspend fun allArtistsForGenre(genre: String): List<ResolvedArtist> =
-        dao.getArtistsByGenre(genreSpellings.spellingToQuery(genre)).map { it.toResolved() }
-
     suspend fun genreArtistMap(): Map<String, List<String>> =
         playHistoryRepository.getGenreArtistMap()
 

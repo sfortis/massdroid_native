@@ -11,7 +11,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonElevation
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonColors
@@ -23,16 +22,12 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchColors
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.DpSize
@@ -119,27 +114,6 @@ fun MdTextButton(
     content: @Composable RowScope.() -> Unit
 ) {
     TextButton(
-        onClick = rememberHapticOnClick(onClick),
-        modifier = modifier,
-        enabled = enabled,
-        shape = shape,
-        colors = colors,
-        contentPadding = contentPadding,
-        content = content
-    )
-}
-
-@Composable
-fun MdFilledTonalButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    shape: Shape = ButtonDefaults.filledTonalShape,
-    colors: ButtonColors = ButtonDefaults.filledTonalButtonColors(),
-    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
-    content: @Composable RowScope.() -> Unit
-) {
-    FilledTonalButton(
         onClick = rememberHapticOnClick(onClick),
         modifier = modifier,
         enabled = enabled,
@@ -265,29 +239,6 @@ private val MD_SLIDER_THUMB_WIDTH = 5.dp
 private val MD_SLIDER_THUMB_HEIGHT = 16.dp
 private val MD_SLIDER_TRACK_HEIGHT = 8.dp
 
-@Composable
-fun MdSwitch(
-    checked: Boolean,
-    onCheckedChange: ((Boolean) -> Unit)?,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    colors: SwitchColors = SwitchDefaults.colors()
-) {
-    val haptic = LocalHapticFeedback.current
-    Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange?.let { delegate ->
-            { newValue ->
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                delegate(newValue)
-            }
-        },
-        modifier = modifier,
-        enabled = enabled,
-        colors = colors
-    )
-}
-
 /**
  * Drop-in replacement for [Modifier.clickable] that fires the standard tap
  * haptic before invoking [onClick].
@@ -346,7 +297,3 @@ fun Modifier.hapticCombinedClickable(
         }
     )
 }
-
-/** Helper for one-off lambda wrapping (e.g. inside slot content). */
-@Composable
-fun rememberHaptic(): HapticFeedback = LocalHapticFeedback.current

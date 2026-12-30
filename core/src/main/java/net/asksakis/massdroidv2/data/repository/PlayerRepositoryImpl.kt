@@ -185,7 +185,7 @@ class PlayerRepositoryImpl @Inject constructor(
     override val discontinuityCommands: SharedFlow<PlayerDiscontinuityCommand> = _discontinuityCommands.asSharedFlow()
 
     override fun signalDiscontinuity(playerId: String, kind: PlayerDiscontinuityCommand.Kind) {
-        Log.d("sendspindbg", "WS>>> discontinuity ${kind.name.lowercase()}($playerId)")
+        Log.d(TAG, "WS>>> discontinuity ${kind.name.lowercase()}($playerId)")
         markManualTransition(playerId)
         _discontinuityCommands.tryEmit(PlayerDiscontinuityCommand(playerId, kind))
     }
@@ -1919,14 +1919,14 @@ class PlayerRepositoryImpl @Inject constructor(
 
     override suspend fun next(playerId: String) {
         if (audiobookChapterSkip(playerId, forward = true)) return
-        Log.d("sendspindbg", "WS>>> next($playerId)")
+        Log.d(TAG, "WS>>> next($playerId)")
         maybeRecordManualSkip(playerId)
         advanceToNext(playerId)
     }
 
     override suspend fun skipWithoutSignal(playerId: String) {
         if (audiobookChapterSkip(playerId, forward = true)) return
-        Log.d("sendspindbg", "WS>>> skipWithoutSignal($playerId)")
+        Log.d(TAG, "WS>>> skipWithoutSignal($playerId)")
         // The caller has already said what it thinks of the track. Filing a
         // skip on top would count one judgement twice.
         markManualTransition(playerId)
@@ -1940,7 +1940,7 @@ class PlayerRepositoryImpl @Inject constructor(
 
     override suspend fun previous(playerId: String) {
         if (audiobookChapterSkip(playerId, forward = false)) return
-        Log.d("sendspindbg", "WS>>> previous($playerId)")
+        Log.d(TAG, "WS>>> previous($playerId)")
         markManualTransition(playerId)
         _discontinuityCommands.tryEmit(PlayerDiscontinuityCommand(playerId, PlayerDiscontinuityCommand.Kind.PREVIOUS))
         playerCmd("previous", playerId)
@@ -1985,12 +1985,12 @@ class PlayerRepositoryImpl @Inject constructor(
         when (action) {
             ExternalSkipAction.QueueSkip -> if (forward) next(playerId) else previous(playerId)
             ExternalSkipAction.Ignore ->
-                Log.d("sendspindbg", "external $direction ignored: seek mode with an unknown duration")
+                Log.d(TAG, "external $direction ignored: seek mode with an unknown duration")
             is ExternalSkipAction.Seek -> {
                 // A seek, never a queue command: on an audiobook a queue next wedges the Sendspin
                 // gate (see audiobookChapterSkip), and seek() stops short of the end.
                 Log.d(
-                    "sendspindbg",
+                    TAG,
                     "external $direction on ${item?.track?.mediaType} ($mode) -> seek ${action.positionSeconds}s"
                 )
                 sendSeek(playerId, action.positionSeconds)
@@ -2063,7 +2063,7 @@ class PlayerRepositoryImpl @Inject constructor(
             chapters[target].start
         }
         targetStart?.let {
-            Log.d("sendspindbg", "audiobook ${if (forward) "next" else "previous"} chapter -> seek ${it}s")
+            Log.d(TAG, "audiobook ${if (forward) "next" else "previous"} chapter -> seek ${it}s")
             seek(playerId, it)
         }
         return true
@@ -2089,9 +2089,9 @@ class PlayerRepositoryImpl @Inject constructor(
         val durationSec = currentTrackDurationFor(playerId)
         val clamped = clampSeekPosition(position, durationSec, SEEK_END_MARGIN_S)
         if (clamped != position) {
-            Log.d("sendspindbg", "seek clamp: $position → $clamped (duration=$durationSec)")
+            Log.d(TAG, "seek clamp: $position → $clamped (duration=$durationSec)")
         }
-        Log.d("sendspindbg", "WS>>> seek($playerId, ${clamped}s)")
+        Log.d(TAG, "WS>>> seek($playerId, ${clamped}s)")
         _discontinuityCommands.tryEmit(PlayerDiscontinuityCommand(playerId, PlayerDiscontinuityCommand.Kind.SEEK))
         sendPlayerCommandWithRetry(
             MaCommands.Players.CMD_SEEK,

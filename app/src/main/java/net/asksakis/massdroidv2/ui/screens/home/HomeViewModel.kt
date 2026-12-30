@@ -92,7 +92,6 @@ class HomeViewModel @Inject constructor(
         combine(acoustic.currentOutput, acoustic.outputFineTuneMs) { output, fineTunes ->
             output.routeKey?.let { OutputFineTune(it, fineTunes[it] ?: 0) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val sendspinSyncHistory = sendspinManager.syncHistory
     val proximityConfig = proximityConfigStore.config
     val currentDetectedRoom = roomDetector.currentRoom
     val isAaProjecting: StateFlow<Boolean> = AaProjectionObserver(context)

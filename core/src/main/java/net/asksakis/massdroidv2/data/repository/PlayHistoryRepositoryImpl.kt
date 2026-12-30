@@ -564,8 +564,6 @@ class PlayHistoryRepositoryImpl @Inject constructor(
         dao.deleteExpiredArtistTopTracks(now - (ARTIST_TOP_TRACKS_CACHE_DAYS * MILLIS_PER_DAY))
     }
 
-    override suspend fun getAllGenreNames(): List<String> = dao.getAllGenreNames()
-
     override suspend fun getArtistGenreMap(artistUris: List<String>): Map<String, List<String>> {
         if (artistUris.isEmpty()) return emptyMap()
         return dao.getGenresForArtists(artistUris.distinct())
@@ -582,9 +580,6 @@ class PlayHistoryRepositoryImpl @Inject constructor(
             .groupBy({ it.artistName }, { it.genre })
             .mapValues { (_, genres) -> genres.distinct() }
     }
-
-    override suspend fun getArtistsByGenre(genre: String): List<Pair<String, String>> =
-        dao.getArtistsByGenre(genreSpellings.spellingToQuery(genre)).map { it.name to it.uri }
 
     /**
      * Library artists with a genre that matches [query] by `genreKey`. SQL `LIKE` compared the

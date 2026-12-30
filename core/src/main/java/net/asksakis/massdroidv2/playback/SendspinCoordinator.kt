@@ -165,9 +165,6 @@ class SendspinCoordinator(
                 playerRepository.selectedPlayer.value?.playerId != playerId
         }
 
-    fun shouldBlockProximitySelectionForBt(): Boolean =
-        isBtA2dpActive() && isActive && playerId != null
-
     private fun createController() {
         controller = SendspinAudioController(
             context = context,

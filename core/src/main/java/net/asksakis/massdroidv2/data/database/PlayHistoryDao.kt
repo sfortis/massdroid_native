@@ -168,9 +168,6 @@ interface PlayHistoryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertArtistGenre(artistGenre: ArtistGenreEntity)
 
-    @Query("SELECT genre_name FROM artist_genres WHERE artist_uri = :artistUri")
-    suspend fun getGenresForArtist(artistUri: String): List<String>
-
     /**
      * Batched form for the Smart Mix genre gate, which judges ~100 candidate
      * artists per mix and cannot afford one round-trip each.
@@ -373,12 +370,6 @@ interface PlayHistoryDao {
     """)
     suspend fun getDiscoveryArtistsWithoutGenres(): List<ArtistNeedingGenres>
 
-    @Query("SELECT DISTINCT name FROM artists WHERE name != ''")
-    suspend fun getAllArtistNames(): List<String>
-
-    @Query("SELECT name FROM genres ORDER BY name")
-    suspend fun getAllGenreNames(): List<String>
-
     /**
      * Every stored genre name with the number of track and artist rows using it,
      * which is what decides the spelling a genre is stored under (see
@@ -410,16 +401,6 @@ interface PlayHistoryDao {
         ORDER BY a.name
     """)
     suspend fun getLibraryArtistsByGenre(genre: String): List<ArtistNameUri>
-
-    @Query("""
-        SELECT a.name, MIN(a.uri) AS uri
-        FROM artist_genres ag
-        JOIN artists a ON a.uri = ag.artist_uri
-        WHERE ag.genre_name = :genre
-        GROUP BY a.name
-        ORDER BY a.name
-    """)
-    suspend fun getArtistsByGenre(genre: String): List<ArtistNameUri>
 
     @Query("SELECT name, uri FROM artists WHERE uri LIKE 'library://%'")
     suspend fun getLibraryArtistUris(): List<ArtistNameUri>
@@ -585,9 +566,6 @@ interface PlayHistoryDao {
 
     @Query("DELETE FROM artist_genres WHERE artist_uri NOT IN (SELECT DISTINCT uri FROM artists)")
     suspend fun deleteOrphanArtistGenres()
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertBlockedArtist(artist: BlockedArtistEntity)
 
     @Query("DELETE FROM blocked_artists WHERE artist_uri = :artistUri")
     suspend fun deleteBlockedArtist(artistUri: String)
@@ -996,24 +974,6 @@ interface PlayHistoryDao {
     )
     suspend fun getRediscoverAlbums(before: Long, after: Long, limit: Int): List<RecentAlbumRow>
 
-    // Recent plays with full details
-    @Query(
-        """
-        SELECT ph.id, ph.track_uri AS trackUri, t.name AS trackName,
-               t.album_uri AS albumUri, al.name AS albumName,
-               t.image_url AS imageUrl, t.duration, al.year,
-               ph.queue_id AS queueId, ph.played_at AS playedAt,
-               ph.listened_ms AS listenedMs
-        FROM play_history ph
-        JOIN tracks t ON t.uri = ph.track_uri
-        LEFT JOIN albums al ON al.uri = t.album_uri
-        WHERE ph.played_at > :since
-        ORDER BY ph.played_at DESC
-        LIMIT :limit
-        """
-    )
-    suspend fun getRecentPlays(since: Long, limit: Int): List<RecentPlayRow>
-
     // Timestamps for time-of-day analysis
     @Query(
         """
@@ -1023,21 +983,6 @@ interface PlayHistoryDao {
         """
     )
     suspend fun getPlaysForTimeAnalysis(since: Long): List<TimeAnalysisRow>
-
-    // Helpers: get artists for a track
-    @Query(
-        """
-        SELECT a.uri AS artistUri, a.name AS artistName
-        FROM track_artists ta
-        JOIN artists a ON a.uri = ta.artist_uri
-        WHERE ta.track_uri = :trackUri
-        """
-    )
-    suspend fun getArtistsForTrack(trackUri: String): List<TrackArtistRow>
-
-    // Helpers: get genres for a track
-    @Query("SELECT genre_name FROM track_genres WHERE track_uri = :trackUri")
-    suspend fun getGenresForTrack(trackUri: String): List<String>
 
     // Seed tracks for the seed-track recommendation generator: recently played
     // tracks the user actually listened to (not skipped), with their primary
@@ -1603,20 +1548,6 @@ data class RecentAlbumRow(
     @ColumnInfo(name = "lastPlayedAt") val lastPlayedAt: Long
 )
 
-data class RecentPlayRow(
-    val id: Long,
-    @ColumnInfo(name = "trackUri") val trackUri: String,
-    @ColumnInfo(name = "trackName") val trackName: String,
-    @ColumnInfo(name = "albumUri") val albumUri: String?,
-    @ColumnInfo(name = "albumName") val albumName: String?,
-    @ColumnInfo(name = "imageUrl") val imageUrl: String?,
-    val duration: Double?,
-    val year: Int?,
-    @ColumnInfo(name = "queueId") val queueId: String,
-    @ColumnInfo(name = "playedAt") val playedAt: Long,
-    @ColumnInfo(name = "listenedMs") val listenedMs: Long?
-)
-
 data class TimeAnalysisRow(
     @ColumnInfo(name = "playedAt") val playedAt: Long
 )
@@ -1625,11 +1556,6 @@ data class TimeAnalysisRow(
 data class SampleTrack(
     @ColumnInfo(name = "artistUri") val artistUri: String,
     val name: String
-)
-
-data class TrackArtistRow(
-    @ColumnInfo(name = "artistUri") val artistUri: String,
-    @ColumnInfo(name = "artistName") val artistName: String
 )
 
 data class SeedTrackRow(

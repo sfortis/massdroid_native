@@ -245,11 +245,9 @@ interface SettingsRepository : TrustedServerStore {
     /** True once the listener asked not to be offered a calibration again, on any output. */
     val calibrationOffersDeclined: Flow<Boolean>
 
-    suspend fun setServerUrl(url: String)
     suspend fun setAuthToken(token: String)
     suspend fun setSelectedPlayerId(playerId: String?)
     suspend fun setClientCertAlias(alias: String?)
-    suspend fun setUsername(username: String)
     suspend fun setPassword(password: String)
 
     /**

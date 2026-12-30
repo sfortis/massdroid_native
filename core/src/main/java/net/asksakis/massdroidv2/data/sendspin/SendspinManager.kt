@@ -503,7 +503,7 @@ class SendspinManager(
             is SendspinIncoming.GroupUpdate -> {
                 // Group state managed by player list collector in SendspinAudioController.
                 // group/update arrives for both solo and multi groups, can't distinguish here.
-                Log.d("sendspindbg", ">>> group/update")
+                Log.d(TAG, ">>> group/update")
             }
 
             is SendspinIncoming.StreamStart -> {
@@ -521,7 +521,7 @@ class SendspinManager(
                 val collector = currentCoroutineContext().job
                 val myEpoch = synchronized(lifecycleLock) {
                     if (!collector.isActive) return
-                    Log.d("sendspindbg", ">>> stream/end proto_active=$hasActiveProtocolStream buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
+                    Log.d(TAG, ">>> stream/end proto_active=$hasActiveProtocolStream buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
                     hasActiveProtocolStream = false
                     _streamActive.value = false
                     lastStreamInfo = null
@@ -553,14 +553,14 @@ class SendspinManager(
             }
 
             is SendspinIncoming.StreamClear -> {
-                Log.d("sendspindbg", ">>> stream/clear buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
+                Log.d(TAG, ">>> stream/clear buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
                 // stream/clear: clear buffers but keep stream context active
                 _serverMetadata.value = null
                 audio.clearBuffer()
             }
 
             is SendspinIncoming.ServerState -> {
-                Log.d("sendspindbg", ">>> server/state metadata=${incoming.payload.metadata != null}")
+                Log.d(TAG, ">>> server/state metadata=${incoming.payload.metadata != null}")
                 when (client.wire) {
                     SendspinWire.LEGACY -> _serverMetadata.value = incoming.payload.metadata
                     // On rc1 an omitted metadata object leaves the role's state unchanged, and
@@ -573,12 +573,12 @@ class SendspinManager(
             }
 
             is SendspinIncoming.ServerCommand -> {
-                Log.d("sendspindbg", ">>> server/command ${incoming.payload.player?.command}")
+                Log.d(TAG, ">>> server/command ${incoming.payload.player?.command}")
                 handleCommand(incoming.payload)
             }
 
             is SendspinIncoming.Unknown -> {
-                Log.d("sendspindbg", ">>> unknown type: ${incoming.type}")
+                Log.d(TAG, ">>> unknown type: ${incoming.type}")
             }
         }
     }
@@ -653,13 +653,13 @@ class SendspinManager(
         _streamActive.value = true
         _streamGeneration.value += 1
         val startType = if (hasActiveProtocolStream) ProtocolStartType.CONTINUATION else ProtocolStartType.NEW_STREAM
-        Log.d("sendspindbg", ">>> stream/start $startType ${info.codec} ${info.sampleRate}Hz buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
+        Log.d(TAG, ">>> stream/start $startType ${info.codec} ${info.sampleRate}Hz buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
         // Taken at every start, so the log returns to the live connection after a new stream too.
         val rejoinVerified = rejoinVerified() && startType == ProtocolStartType.CONTINUATION
         hasActiveProtocolStream = true
         lastStreamInfo = info
         audio.configure(info.codec, info.sampleRate, info.channels, info.bitDepth, info.codecHeader, startType, rejoinVerified)
-        // Local playback gain is STREAM_MUSIC-driven via LocalSpeakerVolumeBridge, so the
+        // Local playback gain is STREAM_MUSIC, written by SendspinVolumeCoordinator, so the
         // engine stays at gain 1.0 and only the mute state propagates. Always: the engine
         // combines it with its own startup mute, and skipping it while that was on (it always
         // is right after configure) left the engine on a stale mute from an earlier session.
@@ -770,7 +770,7 @@ class SendspinManager(
                 muted = m
                 _serverMuteEvents.tryEmit(m)
                 // Also tell the engine: it uses this to silence/unsilence the
-                // AudioTrack during fade-in and sync-mute transitions.
+                // native output during fade-in and sync-mute transitions.
                 audio.setMuted(m)
                 Log.d(TAG, "Mute set to $m")
             }
@@ -891,14 +891,9 @@ class SendspinManager(
     private val _groupJoined = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val groupJoined: SharedFlow<Unit> = _groupJoined.asSharedFlow()
 
-    private fun perceptualGain(volume: Int): Float {
-        val linear = (volume.coerceIn(0, 100)) / 100f
-        return linear * linear
-    }
-
     /**
      * Track the MA-side volume value locally but don't apply it as engine gain.
-     * The local gain stage is STREAM_MUSIC, driven by [LocalSpeakerVolumeBridge].
+     * The local gain stage is STREAM_MUSIC, written by [SendspinVolumeCoordinator].
      */
     fun setVolume(volume: Int) {
         currentVolume = volume
@@ -930,7 +925,7 @@ class SendspinManager(
         // WHEN the gain comes back is not decided here. The release is driven by
         // the interrupting sound actually stopping, which is audio-focus policy
         // and lives with the focus listener in
-        // SendspinAudioController.duckUntilInterrupterEnds; this used to be a
+        // InterruptionDuck.duckUntilInterrupterEnds; this used to be a
         // flat timer here and it restored full volume over a ringing alarm.
         //
         // Not skipped while muted: the engine composes the mute with this gain on its own
@@ -1012,7 +1007,7 @@ class SendspinManager(
 
         Log.d(TAG, "Engine swap: ${engine::class.simpleName} -> ${target::class.simpleName} (grouped=$grouped)")
         // Carry over the user/route settings, tear down the outgoing engine
-        // (stops its playback thread + AudioTrack), then wire up the incoming
+        // (stops its playback thread and closes its Oboe output), then wire up the incoming
         // one. The next stream/start (configure) sets it up fresh — a group
         // join/leave is already a hard relock boundary.
         // Invalidate any pending idle teardown: this swap releases the outgoing
@@ -1072,7 +1067,7 @@ class SendspinManager(
         Log.d(TAG, "Engine swap done: clock samples=${clockSynchronizer.currentSampleCount()} error=${clockSynchronizer.errorUs()}us")
     }
 
-    /** Get the actual routed device type from the AudioTrack, or null if unavailable. */
+    /** Get the actual routed device type of the native output, or null if unavailable. */
     fun getRoutedDeviceType(): Int? = audio.getRoutedDeviceType()
 
     /**
@@ -1241,9 +1236,9 @@ class SendspinManager(
     }
 
     fun expectDiscontinuity(reason: String) {
-        Log.d("sendspindbg", "expectDiscontinuity($reason) buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
+        Log.d(TAG, "expectDiscontinuity($reason) buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
         audio.expectDiscontinuity(reason)
-        Log.d("sendspindbg", "expectDiscontinuity($reason) DONE buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
+        Log.d(TAG, "expectDiscontinuity($reason) DONE buf=${audio.bufferDurationMs()}ms sync=${audio.syncState}")
     }
 
     fun onTransportFailure() {
@@ -1300,7 +1295,6 @@ class SendspinManager(
     fun clockErrorUs(): Long = clockSynchronizer.errorUs()
     fun clockRttUs(): Long = clockSynchronizer.lastRttUs()
     fun clockDriftPpm(): Double = clockSynchronizer.driftPpm()
-    fun clockOffsetUs(): Long = clockSynchronizer.currentOffsetUs()
     fun resyncCount(): Int = (engine as? SendspinPlaybackEngine)?.resyncCount ?: 0
     fun correctionModeName(): String = engine.correctionMode.name
 
@@ -1325,7 +1319,7 @@ class SendspinManager(
             if (available != lastSentAvailable) {
                 lastSentAvailable = available
                 lastCallbackSentAtMs = System.currentTimeMillis()
-                Log.d("sendspindbg", ">>> client/state: available=$available (from $state) buf=${audio.bufferDurationMs()}ms")
+                Log.d(TAG, ">>> client/state: available=$available (from $state) buf=${audio.bufferDurationMs()}ms")
                 sendCurrentState()
             }
         }

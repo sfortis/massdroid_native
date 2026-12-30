@@ -93,8 +93,6 @@ class QueueTogglesCache @Inject constructor(
         }
     }
 
-    fun dstmFor(queueId: String): Boolean = _autoplay.value[queueId] ?: false
-
     /** Optimistic update so the UI reflects a toggle immediately, before the server echo. */
     fun setOptimistic(queueId: String, enabled: Boolean) {
         _autoplay.update { it + (queueId to enabled) }

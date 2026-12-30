@@ -59,7 +59,7 @@ class SendspinVolumeCoordinator(
     private val playerRepository: PlayerRepository,
     /**
      * Returns the current audio output route type as reported by the active
-     * Sendspin AudioTrack (`AudioDeviceInfo.TYPE_*`), or `null` if there's no
+     * Sendspin output (`AudioDeviceInfo.TYPE_*`), or `null` if there's no
      * authoritative route yet. Lets the coordinator scope the sync-disable
      * toggle to the Bluetooth route only — on the phone speaker, wired
      * headphones, or USB, STREAM_MUSIC always tracks the MA player volume.
@@ -217,7 +217,7 @@ class SendspinVolumeCoordinator(
     /**
      * The user-facing sync toggle only applies on Bluetooth. On any other route
      * STREAM_MUSIC always tracks the MA player volume. Falls back to
-     * getDevices() when the active AudioTrack route is momentarily null.
+     * getDevices() when the active output route is momentarily null.
      */
     private fun effectiveSyncEnabled(): Boolean {
         // An active car session is fully decoupled: the volume is pinned to 100%

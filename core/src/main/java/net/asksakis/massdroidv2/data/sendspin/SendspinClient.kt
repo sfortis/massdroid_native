@@ -157,7 +157,6 @@ class SendspinClient(
     private val _messages = MutableSharedFlow<SendspinMessage>(extraBufferCapacity = BINARY_FRAME_BUFFER_CAPACITY)
     val messages: SharedFlow<SendspinMessage> = _messages.asSharedFlow()
 
-    private var errorMessage: String? = null
     @Volatile private var shouldRun = false
     private val attempt = AtomicInteger(0)
     private val providerFailures = AtomicInteger(0)
@@ -375,13 +374,11 @@ class SendspinClient(
             noiseSessionFactory?.create()
         } catch (e: IOException) {
             Log.e(TAG, "Sendspin identity unavailable: ${e.message}")
-            errorMessage = e.message
             scheduleConnect(nextBackoffMs())
             return
         }
 
         _state.value = SendspinState.CONNECTING
-        errorMessage = null
 
         val wsUrl = buildSendspinUrl(creds.serverUrl)
         Log.d(TAG, "Connecting to $wsUrl (gen=$gen, attempt=${attempt.get()}, noise=${noise != null})")
@@ -474,7 +471,6 @@ class SendspinClient(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             if (gen != connectionGeneration) return
             Log.e(TAG, "Sendspin failure: ${t.message}")
-            errorMessage = t.message
             onTransportLost("failure: ${t.message}")
         }
 
@@ -580,7 +576,6 @@ class SendspinClient(
         synchronized(this) {
             if (gen != connectionGeneration) return
             Log.w(TAG, "Sendspin Noise connection failed: $reason")
-            errorMessage = reason
             closeSocket(CLOSE_PROTOCOL_ERROR, null)
             onTransportLost("noise: $reason")
         }
@@ -751,8 +746,6 @@ class SendspinClient(
             }
         }
     }
-
-    fun getErrorMessage(): String? = errorMessage
 
     fun isConnected(): Boolean = webSocket != null
 }

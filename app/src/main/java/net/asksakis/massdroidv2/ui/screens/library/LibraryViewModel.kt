@@ -915,17 +915,6 @@ class LibraryViewModel @Inject constructor(
         playUri(track.uri)
     }
 
-    fun playAlbum(album: Album) {
-        playUri(album.uri)
-    }
-
-    fun playPlaylist(playlist: Playlist) {
-        // Handing over the URI is all that is needed, including for a playlist the server
-        // rebuilds: the repository declines to expand those into tracks. See
-        // MusicRepositoryImpl.isRebuiltOnPlay.
-        playUri(playlist.uri)
-    }
-
     fun quickPlay(uri: String) {
         val queueId = playerRepository.requireSelectedPlayerId() ?: return
         viewModelScope.launch {
@@ -1005,10 +994,6 @@ class LibraryViewModel @Inject constructor(
                 _error.tryEmit(e.failureMessage("Couldn't start the radio"))
             }
         }
-    }
-
-    fun addTrackToQueue(track: Track) {
-        enqueue(track.uri)
     }
 
     // ---- playlist management -------------------------------------------------------------------

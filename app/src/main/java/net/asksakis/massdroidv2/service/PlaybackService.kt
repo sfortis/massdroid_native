@@ -24,10 +24,7 @@ import net.asksakis.massdroidv2.R
 import net.asksakis.massdroidv2.auto.AaMetrics
 import net.asksakis.massdroidv2.data.sendspin.SendspinManager
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
-import net.asksakis.massdroidv2.data.websocket.MaCommands
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
-import net.asksakis.massdroidv2.data.websocket.VolumeSetArgs
-import net.asksakis.massdroidv2.data.websocket.sendCommand
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
@@ -335,20 +332,6 @@ class PlaybackService : MediaLibraryService() {
 
     private fun activePlayerId(): String? {
         return playerRepository.selectedPlayer.value?.playerId
-    }
-
-    private fun sendVolumeCommand(playerId: String, volume: Int) {
-        scope.launch(Dispatchers.IO) {
-            try {
-                wsClient.sendCommand(
-                    MaCommands.Players.CMD_VOLUME_SET,
-                    VolumeSetArgs(playerId = playerId, volumeLevel = volume),
-                    awaitResponse = false
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "Volume command failed: $e")
-            }
-        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {

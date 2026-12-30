@@ -28,7 +28,6 @@ private val RECOMMENDATION_INPUT_ROWS = setOf("recent_favorite_tracks", "random_
 data class DiscoverContentBundle(
     val mergedArtists: List<Artist>,
     val enrichedFolders: List<RecommendationFolder>,
-    val recommendationAlbums: List<Album>,
     val genreItems: List<GenreItem>,
     /** Artist uris per genre, keyed by [genreKey] (see [DiscoverContentLoader.buildGenreData]). */
     val genreArtists: Map<String, List<String>>,
@@ -60,7 +59,6 @@ class DiscoverContentLoader(
         val smartPlaylists = smartPlaylistsDef.await()
         val enrichedFolders = mergeFavoriteAlbumsFolder(serverFolders, recentFavoriteAlbums)
         val recommendationArtists = extractRecommendationArtists(enrichedFolders)
-        val recommendationAlbums = extractRecommendationAlbums(enrichedFolders)
 
         val mergedArtists = buildList {
             if (artists != null) addAll(artists)
@@ -93,7 +91,6 @@ class DiscoverContentLoader(
         DiscoverContentBundle(
             mergedArtists = mergedArtists,
             enrichedFolders = enrichedFolders,
-            recommendationAlbums = recommendationAlbums,
             genreItems = genreItems,
             genreArtists = genreArtists,
             strictGenreArtists = strictGenreArtists,
@@ -186,12 +183,6 @@ class DiscoverContentLoader(
     private fun extractRecommendationArtists(folders: List<RecommendationFolder>): List<Artist> =
         folders.asSequence()
             .flatMap { it.items.artists.asSequence() }
-            .distinctBy { it.canonicalKey() ?: it.uri }
-            .toList()
-
-    private fun extractRecommendationAlbums(folders: List<RecommendationFolder>): List<Album> =
-        folders.asSequence()
-            .flatMap { it.items.albums.asSequence() }
             .distinctBy { it.canonicalKey() ?: it.uri }
             .toList()
 

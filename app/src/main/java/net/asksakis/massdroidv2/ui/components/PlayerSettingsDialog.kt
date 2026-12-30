@@ -116,7 +116,6 @@ fun PlayerSettingsDialog(
     onAutoplayChanged: (suspend (mode: String, playlistUri: String?) -> Boolean)? = null,
     onAudioFormatChanged: ((SendspinAudioFormat) -> Unit)? = null,
     acoustic: AcousticCalibrationCoordinator? = null,
-    syncHistory: List<SendspinManager.SyncSample> = emptyList(),
     /**
      * Follow Me rooms as they are configured now. While it is empty, which is the case until
      * the first room has been set up, the room control is left out of the dialog.
