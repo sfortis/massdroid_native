@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.data.websocket
 
+import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -932,9 +933,13 @@ class MaWebSocketClient(
 
                     if ("error" in obj || "error_code" in obj) {
                         val errorCode = obj["error_code"]?.jsonPrimitive?.intOrNull
-                        val errorMsg = obj["error"]?.jsonPrimitive?.contentOrNull
-                            ?: obj["details"]?.jsonPrimitive?.contentOrNull
-                            ?: "Unknown error"
+                        // The server can repeat the address it could not play, login included, and
+                        // this text goes to the logs and to the screen.
+                        val errorMsg = MediaIdentity.withoutAddressLogins(
+                            obj["error"]?.jsonPrimitive?.contentOrNull
+                                ?: obj["details"]?.jsonPrimitive?.contentOrNull
+                                ?: "Unknown error"
+                        )
                         Log.e(TAG, "RPC error [$messageId]: $errorMsg (code=$errorCode)")
                         // MA 2.9.0+ gates some write commands (create/remove group, save player
                         // config, ...) behind an admin role and returns InsufficientPermissions
@@ -1349,7 +1354,8 @@ class MaWebSocketClient(
      * password, and `auth` carries the token, and none of those values help
      * diagnose anything that the command name does not already tell us. For every
      * other command only the values of [SENSITIVE_ARG_KEYS] are replaced, keeping
-     * the keys so the trace still shows the command's shape.
+     * the keys so the trace still shows the command's shape. A radio station added by
+     * its address can carry a login in that address, which is removed as well.
      *
      * This matters because the Share logs button sends a day of retained history
      * as a bug-report attachment, so a value written here leaves the device.
@@ -1358,12 +1364,12 @@ class MaWebSocketClient(
     internal fun redactSecrets(command: String, args: JsonObject?): String? {
         if (args == null) return null
         if (isAuthCommand(command)) return "<redacted>"
-        if (args.keys.none { it in SENSITIVE_ARG_KEYS }) return args.toString().take(ARGS_LOG_LIMIT)
-        return buildJsonObject {
+        val cleaned = buildJsonObject {
             for ((key, value) in args) {
                 put(key, if (key in SENSITIVE_ARG_KEYS) JsonPrimitive("<redacted>") else value)
             }
-        }.toString().take(ARGS_LOG_LIMIT)
+        }
+        return MediaIdentity.withoutAddressLogins(cleaned.toString()).take(ARGS_LOG_LIMIT)
     }
 
     private fun shouldRetryCommand(command: String): Boolean = isRetryableCommand(command)

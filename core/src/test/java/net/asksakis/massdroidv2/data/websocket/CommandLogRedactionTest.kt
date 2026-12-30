@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.data.websocket
 
+import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import com.google.common.truth.Truth.assertThat
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
@@ -65,6 +66,31 @@ class CommandLogRedactionTest {
 
         assertThat(rendered).doesNotContain("SP:0")
         assertThat(rendered).contains("<redacted>")
+    }
+
+    @Test
+    fun `the login of a station added by its address never reaches the log`() {
+        val rendered = client.redactSecrets(
+            "player_queues/play_media",
+            buildJsonObject {
+                put("queue_id", "5046ad54")
+                put("media", "builtin://radio/https://me:s3cret@radio.example/live?access=abc123")
+            }
+        )
+
+        assertThat(rendered).contains("builtin://radio/https://radio.example/live")
+        assertThat(rendered).contains("5046ad54")
+        assertThat(rendered).doesNotContain("s3cret")
+        assertThat(rendered).doesNotContain("abc123")
+    }
+
+    @Test
+    fun `an error text keeps its words and loses the login of an address in it`() {
+        val text = MediaIdentity.withoutAddressLogins("No item at 'rtsp://me:s3cret@cam.example/a' was found")
+
+        assertThat(text).isEqualTo("No item at 'rtsp://cam.example/a' was found")
+        assertThat(MediaIdentity.withoutAddressLogins("No playable item in library://track/5"))
+            .isEqualTo("No playable item in library://track/5")
     }
 
     @Test

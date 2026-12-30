@@ -270,6 +270,7 @@ object MediaIdentity {
     // The addresses Music Assistant takes as an item id (BUILTIN_URL_SCHEMES in its helpers/uri.py).
     private const val ADDRESS_SCHEME = "(?:https?|rtsp|rtmp)://"
     private val WEB_ADDRESS = Regex("^$ADDRESS_SCHEME", RegexOption.IGNORE_CASE)
+    private val ADDRESS_IN_TEXT = Regex("($ADDRESS_SCHEME)[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
     private val WEB_ADDRESS_ITEM = Regex("^[^:/]+://[^/]+/$ADDRESS_SCHEME", RegexOption.IGNORE_CASE)
 
     /**
@@ -280,6 +281,10 @@ object MediaIdentity {
      */
     private fun withoutAddressSecrets(uri: String): String =
         addressWithoutSecrets(uri, scheme = WEB_ADDRESS_ITEM.find(uri)?.value)
+
+    /** [text] for a log or a message: every web address in it loses its login and its query. */
+    fun withoutAddressLogins(text: String): String =
+        ADDRESS_IN_TEXT.replace(text) { addressWithoutSecrets(it.value, scheme = it.groupValues[1]) }
 
     /** [text] unchanged without a [scheme], which is all of it up to the host of the address. */
     private fun addressWithoutSecrets(text: String, scheme: String?): String {
