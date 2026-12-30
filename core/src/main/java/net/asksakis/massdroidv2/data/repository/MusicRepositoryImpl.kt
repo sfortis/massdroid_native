@@ -44,6 +44,12 @@ class MusicRepositoryImpl @Inject constructor(
         /** Far above the ~100 genres MA ships, so one page holds them all. */
         private const val SERVER_GENRES_LIMIT = 500
         private const val MUSICBRAINZ_ARTIST_ID = "musicbrainz_artistid"
+        /**
+         * Short on purpose, and the resend must stay. For a track outside the library MA 2.11
+         * adds it at once, then holds the answer for its metadata queue, which moves one item
+         * every 30 seconds. The second send finds the track in the library and is answered
+         * right away (measured 2026-12-30: 1.4 s with the resend, 30 s without).
+         */
         private const val FAVORITE_ACK_TIMEOUT_MS = 1_000L
         private const val FAVORITE_MAX_ATTEMPTS = 3
         private const val LIBRARY_SYNC_COOLDOWN_MS = 45_000L
