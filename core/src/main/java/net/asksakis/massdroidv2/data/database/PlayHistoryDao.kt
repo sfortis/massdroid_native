@@ -208,6 +208,10 @@ interface PlayHistoryDao {
     @Query("UPDATE artists SET mbid = :mbid WHERE name = :name AND mbid IS NULL")
     suspend fun setArtistMbidIfMissing(name: String, mbid: String)
 
+    /** Which of [names] belong to an artist row that has no MusicBrainz id yet. */
+    @Query("SELECT DISTINCT name FROM artists WHERE name IN (:names) AND mbid IS NULL")
+    suspend fun artistNamesWithoutMbid(names: List<String>): List<String>
+
     @Query("SELECT uri, name, mbid FROM artists WHERE uri IN (:uris)")
     suspend fun getArtistsByUris(uris: List<String>): List<ArtistIdentityRow>
 

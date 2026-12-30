@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.ui.components
 
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +32,14 @@ import net.asksakis.massdroidv2.data.provider.ProviderManifestCache
 
 val LocalProviderManifestCache = staticCompositionLocalOf<ProviderManifestCache> {
     error("ProviderManifestCache not provided")
+}
+
+/**
+ * The rendered provider icons, collected once for the whole app. The state object is provided and
+ * not its value, so a new icon redraws the badges only.
+ */
+val LocalProviderIcons = staticCompositionLocalOf<State<Map<ProviderManifestCache.IconKey, ImageBitmap>>> {
+    error("Provider icons not provided")
 }
 
 private val FALLBACK_ICONS = mapOf(
@@ -52,16 +62,21 @@ fun ProviderBadges(
 ) {
     if (providerDomains.isEmpty()) return
     val dark = isSystemInDarkTheme()
+    val icons = LocalProviderIcons.current.value
     val entries = providerDomains
         .take(maxIcons)
         .mapNotNull { domain ->
-            val bitmap = cache.getIcon(domain, dark)
+            val bitmap = cache.iconOf(domain, dark, icons)
             if (bitmap != null) return@mapNotNull ProviderIconEntry.Svg(domain, bitmap)
             val fallbackName = cache.getFallbackIconName(domain)
             val fallbackIcon = fallbackName?.let { FALLBACK_ICONS[it] }
             if (fallbackIcon != null) return@mapNotNull ProviderIconEntry.Vector(domain, fallbackIcon)
             null
         }
+    if (entries.count { it is ProviderIconEntry.Svg } < minOf(providerDomains.size, maxIcons)) {
+        // Keyed on the icons too: a badge drawn before the manifests arrived asks again.
+        LaunchedEffect(providerDomains, dark, icons) { cache.requestIcons(providerDomains.take(maxIcons), dark) }
+    }
     if (entries.isEmpty()) return
 
     Row(

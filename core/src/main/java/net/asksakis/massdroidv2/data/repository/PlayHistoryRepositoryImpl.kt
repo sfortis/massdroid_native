@@ -568,14 +568,11 @@ class PlayHistoryRepositoryImpl @Inject constructor(
         Log.d(TAG, "Enriched artist genres: $artistName -> $normalizedGenres (${uris.size} URIs)")
     }
 
-    override suspend fun cleanup(retentionMonths: Int) {
+    override suspend fun cleanup(retentionMonths: Int, countDuplicates: Boolean) {
+        val startedAt = System.nanoTime()
         val cutoff = System.currentTimeMillis() - (retentionMonths * 30L * MILLIS_PER_DAY)
         val feedbackCutoff = System.currentTimeMillis() - (FEEDBACK_RETENTION_DAYS * MILLIS_PER_DAY)
-        val dupBefore = try {
-            dao.countDuplicateArtistMappings()
-        } catch (_: Exception) {
-            -1
-        }
+        val dupBefore = if (countDuplicates) dao.countDuplicateArtistMappings() else null
         val fadedTracks = appDatabase.withTransaction {
             dao.deleteOlderThan(cutoff)
             dao.deleteOldSmartFeedback(feedbackCutoff)
@@ -597,15 +594,12 @@ class PlayHistoryRepositoryImpl @Inject constructor(
             dao.deleteOrphanGenres()
             faded.size
         }
-        val dupAfter = try {
-            dao.countDuplicateArtistMappings()
-        } catch (_: Exception) {
-            -1
-        }
+        val tookMs = (System.nanoTime() - startedAt) / 1_000_000
+        val duplicates = dupBefore?.let { ", duplicate artist mappings $it -> ${dao.countDuplicateArtistMappings()}" }
         Log.d(
             TAG,
-            "Cleanup done: retention $retentionMonths months, feedback $FEEDBACK_RETENTION_DAYS days, " +
-                "orphans purged ($fadedTracks faded tracks), duplicate artist mappings $dupBefore -> $dupAfter"
+            "Cleanup done in $tookMs ms: retention $retentionMonths months, feedback $FEEDBACK_RETENTION_DAYS days, " +
+                "orphans purged ($fadedTracks faded tracks)${duplicates.orEmpty()}"
         )
     }
 

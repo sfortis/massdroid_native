@@ -22,6 +22,7 @@ import org.junit.Test
 class QueuePagedReadTest {
 
     private val queueId = "q"
+    private val asked = mutableListOf<Int>()
 
     private fun item(index: Int) = QueueItem(
         queueItemId = "item-$index",
@@ -34,6 +35,7 @@ class QueuePagedReadTest {
         coEvery { music.getQueueItems(queueId, any(), any()) } answers {
             val limit = secondArg<Int>()
             val offset = thirdArg<Int>()
+            asked += offset
             (offset until minOf(offset + limit, total)).map { item(it) }
         }
         return QueueItemsCoordinator(dagger.Lazy { music })
@@ -41,7 +43,7 @@ class QueuePagedReadTest {
 
     @Test
     fun `a queue that fits in one page is read in one go`() = runTest {
-        val items = coordinatorOver(total = 120).allItems(queueId)
+        val items = coordinatorOver(total = 120).itemsAfter(queueId, index = -1)
 
         assertThat(items).hasSize(120)
     }
@@ -50,7 +52,7 @@ class QueuePagedReadTest {
     fun `a queue longer than one page is read to the end`() = runTest {
         // 1 200 items is three pages. Reading only the first would hide every blocked track
         // from item 500 onwards, which is the defect this covers.
-        val items = coordinatorOver(total = 1_200).allItems(queueId)
+        val items = coordinatorOver(total = 1_200).itemsAfter(queueId, index = -1)
 
         assertThat(items).hasSize(1_200)
         assertThat(items.last().queueItemId).isEqualTo("item-1199")
@@ -58,33 +60,25 @@ class QueuePagedReadTest {
 
     @Test
     fun `a queue of exactly one page does not lose its last item to the page boundary`() = runTest {
-        val items = coordinatorOver(total = 500).allItems(queueId)
+        val items = coordinatorOver(total = 500).itemsAfter(queueId, index = -1)
 
         assertThat(items).hasSize(500)
     }
 
     @Test
     fun `an empty queue reads as empty rather than looping`() = runTest {
-        assertThat(coordinatorOver(total = 0).allItems(queueId)).isEmpty()
+        assertThat(coordinatorOver(total = 0).itemsAfter(queueId, index = -1)).isEmpty()
     }
 
     @Test
-    fun `a known total stops the read without an empty round trip`() = runTest {
-        // A queue of exactly one page used to cost a second call that came back empty. Several
-        // playlists here hold the 500 tracks the server caps a listing at, so it was routine.
-        var calls = 0
-        val music = mockk<MusicRepository>()
-        coEvery { music.getQueueItems(queueId, any(), any()) } answers {
-            calls++
-            val limit = secondArg<Int>()
-            val offset = thirdArg<Int>()
-            (offset until minOf(offset + limit, 500)).map { item(it) }
-        }
-        val coordinator = QueueItemsCoordinator(dagger.Lazy { music })
+    fun `the read starts after the playing item`() = runTest {
+        val coordinator = coordinatorOver(total = 1_200)
 
-        val items = coordinator.allItems(queueId, total = 500)
-
-        assertThat(items).hasSize(500)
-        assertThat(calls).isEqualTo(1)
+        assertThat(coordinator.itemsAfter(queueId, index = 99).first().queueItemId).isEqualTo("item-100")
+        // Past the first page nothing before the position is asked for.
+        val late = coordinator.itemsAfter(queueId, index = 649)
+        assertThat(late.map { it.queueItemId }).containsExactlyElementsIn((650 until 1_200).map { "item-$it" }).inOrder()
+        // The three pages of the first read, then the two that hold the rest.
+        assertThat(asked).containsExactly(0, 500, 1_000, 650, 1_150).inOrder()
     }
 }

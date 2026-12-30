@@ -266,6 +266,7 @@ interface PlayHistoryRepository {
 
     /** Primary artists of the most recent "Not for me" tracks, newest first. */
     suspend fun getRecentlyDislikedArtistNames(limit: Int): List<String>
-    suspend fun cleanup(retentionMonths: Int = 6)
+    /** Removes old plays and the rows nothing refers to. [countDuplicates] adds two slow counts to the log. */
+    suspend fun cleanup(retentionMonths: Int = 6, countDuplicates: Boolean = false)
     suspend fun clearRecommendationData()
 }

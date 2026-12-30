@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2
 
+import net.asksakis.massdroidv2.util.isDue
 import android.app.Application
 import android.security.KeyChain
 import android.util.Log
@@ -124,10 +125,13 @@ class MassDroidApp : Application(), ImageLoaderFactory {
 
         appScope.launch { settingsRepository.removeRetiredSettings() }
 
-        // Clean up old play history entries
+        // Clean up old play history entries, once a day however often the process starts
         appScope.launch {
             try {
-                playHistoryRepository.cleanup(retentionMonths = 6)
+                val now = System.currentTimeMillis()
+                if (!isDue(settingsRepository.historyCleanedAt(), now, HISTORY_CLEANUP_INTERVAL_MS)) return@launch
+                playHistoryRepository.cleanup(retentionMonths = 6, countDuplicates = BuildConfig.DEBUG)
+                settingsRepository.setHistoryCleanedAt(now)
             } catch (e: Exception) {
                 Log.e("MassDroidApp", "Play history cleanup failed: ${e.message}")
             }
@@ -164,7 +168,7 @@ class MassDroidApp : Application(), ImageLoaderFactory {
             wsClient.connectionState.collect { state ->
                 when (state) {
                     is ConnectionState.Connected -> {
-                        providerManifestCache.fetchManifests(wsClient, json)
+                        providerManifestCache.refresh(wsClient, json, state.serverInfo)
                         // Blocked artists are stored under every uri the server
                         // knows for them, which is a snapshot of the providers
                         // configured at the time. Re-expanding whenever that set
@@ -263,6 +267,7 @@ class MassDroidApp : Application(), ImageLoaderFactory {
     }
 
     private companion object {
+        const val HISTORY_CLEANUP_INTERVAL_MS = 24L * 60 * 60 * 1_000
         const val IMAGE_DISK_CACHE_BYTES = 1024L * 1024 * 1024 // 1 GB
     }
 }

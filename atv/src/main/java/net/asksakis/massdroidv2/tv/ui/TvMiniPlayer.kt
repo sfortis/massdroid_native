@@ -119,11 +119,11 @@ fun TvMiniPlayer(
     onActiveChange: ((Boolean) -> Unit)? = null,
     viewModel: TvMiniPlayerViewModel = hiltViewModel()
 ) {
-    val players by viewModel.players.collectAsStateWithLifecycle()
+    val hasPlayers by viewModel.hasPlayers.collectAsStateWithLifecycle()
     val selected by viewModel.selectedPlayer.collectAsStateWithLifecycle()
     val chosen by viewModel.chosenPlayer.collectAsStateWithLifecycle()
     val localPlayerId by viewModel.localPlayerId.collectAsStateWithLifecycle()
-    if (players.isEmpty()) return
+    if (!hasPlayers) return
 
     var showPicker by remember { mutableStateOf(false) }
     var hasFocusInside by remember { mutableStateOf(false) }
@@ -281,6 +281,7 @@ fun TvMiniPlayer(
     }
 
     if (showPicker) {
+        val players by viewModel.players.collectAsStateWithLifecycle()
         TvPlayerPickerDialog(
             players = players,
             selectedPlayerId = chosen?.playerId,

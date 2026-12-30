@@ -54,7 +54,7 @@ import javax.inject.Singleton
  *
  * The shared snapshot holds one page of [FETCH_LIMIT] items, which is
  * well above what any screen renders. A consumer that must look at the
- * WHOLE queue rather than at what is on screen calls [allItems], which
+ * WHOLE queue rather than at what is on screen calls [itemsAfter], which
  * pages without disturbing the snapshot.
  */
 @Singleton
@@ -68,6 +68,12 @@ class QueueItemsCoordinator @Inject constructor(
     val queueItems: StateFlow<QueueItemsSnapshot?> = _queueItems.asStateFlow()
 
     private val fetchMutex = Mutex()
+
+    /** When the request behind the current snapshot was sent. Read and written under [fetchMutex]. */
+    private var snapshotAskedAt = 0L
+
+    /** A reason to read [queueId]; a snapshot asked for at [notBefore] or later already covers it. */
+    private class Trigger(val queueId: String, val notBefore: Long)
 
     @Volatile
     private var bound = false
@@ -91,14 +97,15 @@ class QueueItemsCoordinator @Inject constructor(
 
         scope.launch {
             merge(
-                queueItemsChanged,
+                queueItemsChanged.map { Trigger(it, notBefore = System.currentTimeMillis()) },
                 queueState
                     .map { it?.queueId }
                     .filterNotNull()
-                    .distinctUntilChanged(),
+                    .distinctUntilChanged()
+                    .map { Trigger(it, notBefore = System.currentTimeMillis() - DEDUP_WINDOW_MS) },
             )
                 .debounce(DEBOUNCE_MS)
-                .collectLatest { queueId -> fetchSnapshot(queueId, reason = "trigger") }
+                .collectLatest { fetchSnapshot(it.queueId, reason = "trigger", notBefore = it.notBefore) }
         }
 
         // Drop the snapshot when the queue clears so consumers don't
@@ -120,12 +127,13 @@ class QueueItemsCoordinator @Inject constructor(
      * server event.
      */
     suspend fun refresh(queueId: String): QueueItemsSnapshot? {
-        fetchSnapshot(queueId, reason = "refresh")
+        fetchSnapshot(queueId, reason = "refresh", notBefore = System.currentTimeMillis() - DEDUP_WINDOW_MS)
         return _queueItems.value?.takeIf { it.queueId == queueId }
     }
 
     /**
-     * Every item in the queue, paged, for a caller that has to see all of them.
+     * Every item of the queue after position [index], paged, for a caller that has to see all of
+     * them. Pass -1 for the whole queue.
      *
      * The shared snapshot is one page, which is all a screen ever shows, and the
      * blocked-artist cleanup used to read it alone. That silently left a blocked track
@@ -134,51 +142,46 @@ class QueueItemsCoordinator @Inject constructor(
      * with the blocked tracks already removed.
      *
      * [queueItems] is left untouched, so screens keep reading the single page they want.
-     *
-     * [total], when the caller knows it, stops the loop without a round trip that comes back
-     * empty. A queue of exactly one page is common here, since several playlists hold the 500
-     * tracks the server caps a listing at.
      */
     @Suppress("TooGenericExceptionCaught")
-    suspend fun allItems(queueId: String, total: Int? = null): List<QueueItem> {
-        val firstPage = (
-            _queueItems.value?.takeIf { it.queueId == queueId } ?: refresh(queueId)
-            )?.items ?: return emptyList()
-        if (firstPage.size < FETCH_LIMIT) return firstPage
-        if (total != null && firstPage.size >= total) return firstPage
-        val all = firstPage.toMutableList()
+    suspend fun itemsAfter(queueId: String, index: Int): List<QueueItem> {
+        val start = index + 1
+        val found = mutableListOf<QueueItem>()
+        var offset = start
+        if (start < FETCH_LIMIT) {
+            val firstPage = (
+                _queueItems.value?.takeIf { it.queueId == queueId } ?: refresh(queueId)
+                )?.items ?: return emptyList()
+            found += firstPage.drop(start)
+            if (firstPage.size < FETCH_LIMIT) return found
+            offset = FETCH_LIMIT
+        }
         try {
-            while (all.size < MAX_PAGED_ITEMS) {
-                if (total != null && all.size >= total) break
+            while (found.size < MAX_PAGED_ITEMS) {
                 val page = musicRepository.get()
-                    .getQueueItems(queueId, limit = FETCH_LIMIT, offset = all.size)
-                if (page.isEmpty()) break
-                all += page
+                    .getQueueItems(queueId, limit = FETCH_LIMIT, offset = offset)
+                found += page
+                offset += page.size
                 if (page.size < FETCH_LIMIT) break
             }
         } catch (e: Exception) {
             // Whatever arrived is still worth acting on, and the caller only ever removes
             // items, so a short read costs a later pass rather than a wrong one.
-            Log.w(TAG, "Paged read of $queueId stopped at ${all.size}: ${e.message}")
+            Log.w(TAG, "Paged read of $queueId stopped at $offset: ${e.message}")
         }
-        Log.d(TAG, "Paged read: $queueId (${all.size} items)")
-        return all
+        Log.d(TAG, "Paged read: $queueId (${found.size} items from $start)")
+        return found
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun fetchSnapshot(queueId: String, reason: String) {
+    private suspend fun fetchSnapshot(queueId: String, reason: String, notBefore: Long) {
         fetchMutex.withLock {
-            // Coalesce within the dedup window: if we already have a
-            // fresh snapshot for the same queueId from a recent fetch
-            // (e.g. the blocked-cleanup path called refresh(), and now
-            // the debounced merge trigger lands for the same queueId
-            // change), skip the second RPC. The first fetch's data is
-            // still authoritative for this window.
-            val now = System.currentTimeMillis()
-            val current = _queueItems.value
-            if (current != null && current.queueId == queueId &&
-                now - current.fetchedAt < DEDUP_WINDOW_MS
-            ) {
+            // Skip the RPC when the snapshot we hold was asked for recently enough, e.g. the
+            // blocked-cleanup path called refresh() and the debounced trigger lands for the
+            // same change of queue. A change of the items is only covered by a request sent
+            // after it: an earlier answer holds the list the change replaced.
+            val askedAt = System.currentTimeMillis()
+            if (_queueItems.value?.queueId == queueId && snapshotAskedAt >= notBefore) {
                 Log.d(TAG, "Snapshot fetch skipped (dedup): $queueId, reason=$reason")
                 return@withLock
             }
@@ -190,6 +193,7 @@ class QueueItemsCoordinator @Inject constructor(
                     items = items,
                     fetchedAt = System.currentTimeMillis(),
                 )
+                snapshotAskedAt = askedAt
                 Log.d(TAG, "Snapshot updated: $queueId (${items.size} items, reason=$reason)")
             } catch (e: Exception) {
                 // Keep the previous snapshot visible. The next server
@@ -206,16 +210,16 @@ class QueueItemsCoordinator @Inject constructor(
         private const val FETCH_LIMIT = 500
 
         /**
-         * A stop for [allItems], so a server that keeps answering with full pages cannot
+         * A stop for [itemsAfter], so a server that keeps answering with full pages cannot
          * hold the cleanup in a loop. Far above any real queue.
          */
         private const val MAX_PAGED_ITEMS = 10_000
         /**
          * Two trigger paths can land on the same `queueId` within
          * milliseconds of each other (forced refresh from
-         * blocked-cleanup + the debounced merge trigger). Skip the
+         * blocked-cleanup + a change of the selected queue). Skip the
          * second fetch when the snapshot we just stored is still this
-         * fresh: server emits a new event for any real change anyway.
+         * fresh.
          */
         private const val DEDUP_WINDOW_MS = 500L
     }

@@ -18,6 +18,7 @@ import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import kotlin.math.abs
 
 enum class SyncState {
@@ -71,6 +72,10 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
         // native ring and leave everything else encoded in frameQueue. Must
         // stay below the native RING_SECONDS so write() never has to drop.
         private const val RING_TARGET_MS = 2_500L
+
+        // The producer's wait while the ring is full. The upper end is a small part of the ring.
+        private const val BACKPRESSURE_MIN_WAIT_MS = 10L
+        private const val BACKPRESSURE_MAX_WAIT_MS = 100L
         /** How long a codec switch waits for the old decoder to hand back its last frames. */
         private const val CODEC_SWITCH_DRAIN_TIMEOUT_MS = 200L
         // After playback has been IDLE this long, stop the real-time Oboe output
@@ -1157,7 +1162,10 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
 
     private fun ensurePlaybackThread() {
         synchronized(playbackThreadLock) {
-            if (playbackThread?.isAlive == true) return
+            if (playbackThread?.isAlive == true) {
+                wakeProducer()
+                return
+            }
             val generation = ++playbackGeneration
             playbackThread = Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -1167,6 +1175,11 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
                 start()
             }
         }
+    }
+
+    /** Ends the producer's backpressure wait, when the ring was emptied or the stream changed. */
+    private fun wakeProducer() {
+        LockSupport.unpark(playbackThread)
     }
 
     private fun playbackLoop(generation: Long) {
@@ -1221,8 +1234,13 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
             // the rest encoded. Prevents draining a multi-second server burst
             // into the (shorter) ring and dropping audio.
             val ringTargetFrames = activeSampleRate.toLong() * RING_TARGET_MS / 1000L
-            if (nativeOutput.bufferedFrames() >= ringTargetFrames) {
-                sleepMs(10)
+            val excessFrames = nativeOutput.bufferedFrames() - ringTargetFrames
+            if (excessFrames >= 0) {
+                // The excess plays out before there is anything to do. A flush or a new format
+                // ends the wait early (wakeProducer), so a seek is refilled at once.
+                val excessMs = excessFrames * 1000L / activeSampleRate.coerceAtLeast(1)
+                val waitMs = excessMs.coerceIn(BACKPRESSURE_MIN_WAIT_MS, BACKPRESSURE_MAX_WAIT_MS)
+                LockSupport.parkNanos(this, TimeUnit.MILLISECONDS.toNanos(waitMs))
                 continue
             }
 
@@ -1771,6 +1789,7 @@ abstract class SendspinPlaybackEngine(context: Context) : SendspinAudioEngine {
             decoderMarks.clear()
             try { codec?.flush() } catch (_: Exception) {}
         }
+        wakeProducer()
     }
 
     /**

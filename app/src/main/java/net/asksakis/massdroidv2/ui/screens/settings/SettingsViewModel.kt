@@ -415,6 +415,7 @@ class SettingsViewModel @Inject constructor(
                 settingsRepository.setRecentMixArtistKeys(emptyList())
                 settingsRepository.setRecentMixGenres(emptyList())
                 settingsRepository.setRecentSeedClusterGenres(emptyList())
+                settingsRepository.clearLibrarySyncedAt()
                 loadRecommendationData()
                 _recommendationMessage.value = "Recommendation data reset"
             } catch (e: Exception) {

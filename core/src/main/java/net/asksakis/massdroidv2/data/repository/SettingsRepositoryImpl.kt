@@ -84,6 +84,9 @@ private val KEY_SENDSPIN_CLIENT_ID = stringPreferencesKey("sendspin_client_id")
 private val KEY_SENDSPIN_LEGACY_CLIENT_ID = stringPreferencesKey("sendspin_legacy_client_id")
 private val KEY_SENDSPIN_MIGRATED_SERVERS = stringSetPreferencesKey("sendspin_migrated_servers")
 // In the backed-up store, because they describe the database, which Android backup copies too.
+private val KEY_LIBRARY_SYNCED_SERVER = stringPreferencesKey("library_synced_server")
+private val KEY_LIBRARY_SYNCED_AT = longPreferencesKey("library_synced_at")
+private val KEY_HISTORY_CLEANED_AT = longPreferencesKey("history_cleaned_at")
 private val KEY_LIBRARY_SYNC_SERVERS = stringSetPreferencesKey("library_sync_servers")
 private val KEY_MA_CACHE_SERVER = stringPreferencesKey("ma_cache_server")
 private val KEY_SENDSPIN_UNPAIRED_SERVERS = stringSetPreferencesKey("sendspin_unpaired_servers")
@@ -499,6 +502,31 @@ class SettingsRepositoryImpl @Inject constructor(
             it[KEY_LIBRARY_SYNC_SERVERS] = (it[KEY_LIBRARY_SYNC_SERVERS] ?: known) + serverId
         }
         return prefs[KEY_LIBRARY_SYNC_SERVERS].orEmpty()
+    }
+
+    override suspend fun librarySyncedAt(serverId: String): Long? =
+        safeData.first().let { prefs ->
+            prefs[KEY_LIBRARY_SYNCED_AT].takeIf { prefs[KEY_LIBRARY_SYNCED_SERVER] == serverId }
+        }
+
+    override suspend fun setLibrarySyncedAt(serverId: String, at: Long) {
+        context.dataStore.edit {
+            it[KEY_LIBRARY_SYNCED_SERVER] = serverId
+            it[KEY_LIBRARY_SYNCED_AT] = at
+        }
+    }
+
+    override suspend fun clearLibrarySyncedAt() {
+        context.dataStore.edit {
+            it.remove(KEY_LIBRARY_SYNCED_SERVER)
+            it.remove(KEY_LIBRARY_SYNCED_AT)
+        }
+    }
+
+    override suspend fun historyCleanedAt(): Long? = safeData.first()[KEY_HISTORY_CLEANED_AT]
+
+    override suspend fun setHistoryCleanedAt(at: Long) {
+        context.dataStore.edit { it[KEY_HISTORY_CLEANED_AT] = at }
     }
 
     override val maCacheServer: Flow<String?> = safeData.map { prefs -> prefs[KEY_MA_CACHE_SERVER] }

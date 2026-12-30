@@ -40,8 +40,12 @@ class TvMiniPlayerViewModel @Inject constructor(
     private val transport: TvTransport,
 ) : ViewModel() {
 
+    /** For the open player picker only: the list changes with every volume step of any player. */
     val players: StateFlow<List<Player>> = playerRepository.players
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val hasPlayers: StateFlow<Boolean> = playerRepository.players
+        .map { it.isNotEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), playerRepository.players.value.isNotEmpty())
 
     val selectedPlayer: StateFlow<Player?> = playerRepository.selectedPlayer
 

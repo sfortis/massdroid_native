@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.data.repository
 
+import kotlinx.coroutines.flow.filterNotNull
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.VisibleForTesting
@@ -339,6 +340,12 @@ class PlayerRepositoryImpl @Inject constructor(
                 smartListeningEnabledSnapshot = enabled
             }
         }
+        // A changed queue is cleaned from its new snapshot, not from the server's event: that
+        // event comes before both the snapshot and the queue's new position, so a cleanup
+        // started by it read the list that had just been replaced.
+        scope.launch {
+            queueItems.filterNotNull().collect { scheduleBlockedQueueCleanup(it.queueId, reason = "queue_items") }
+        }
         scope.launch {
             smartListeningRepository.blockedArtistUris.collect { blocked ->
                 blockedArtistUrisSnapshot = blocked
@@ -659,6 +666,13 @@ class PlayerRepositoryImpl @Inject constructor(
                         // (harmless); updatePosition below re-publishes 0 consistently.
                         if (currentItemChanged) publishPosition(0.0)
                         _queueState.value = domainState
+                        // The cleanup reads the queue after the playing item only. A jump back
+                        // makes items upcoming again that it has not looked at.
+                        if (previousState?.queueId == domainState.queueId &&
+                            domainState.currentIndex < previousState.currentIndex
+                        ) {
+                            scheduleBlockedQueueCleanup(serverQueue.queueId, reason = "queue_moved_back")
+                        }
                         trackDuration = serverQueue.currentItem?.duration ?: 0.0
                         // The server's elapsed is authoritative on a track change too.
                         // A new item does NOT reach us at 0: on a Sendspin group the
@@ -699,7 +713,6 @@ class PlayerRepositoryImpl @Inject constructor(
                     val queueId = event.objectId ?: return@collect
                     if (queueId == effectiveQueueId()) {
                         _queueItemsChanged.tryEmit(queueId)
-                        scheduleBlockedQueueCleanup(queueId, reason = "queue_items_updated")
                     }
                 }
                 EventType.QUEUE_TIME_UPDATED -> {
@@ -780,7 +793,6 @@ class PlayerRepositoryImpl @Inject constructor(
                 artistUris = artists.map { it.first },
                 trigger = "queue_update"
             )
-            scheduleBlockedQueueCleanup(queueId, reason = "queue_update")
 
             // Fetch genres async when the primary artist's are not cached
             if (primaryArtist != null && primaryArtist.uri.isNotBlank() &&
@@ -1056,24 +1068,6 @@ class PlayerRepositoryImpl @Inject constructor(
         if (filteredArtists.isEmpty()) return
 
         try {
-            // Source items from the canonical snapshot when it covers
-            // the queue we're operating on. The coordinator's debounced
-            // fetcher already issues one player_queues/items RPC per
-            // queue change, so cleanup just consumes that data instead
-            // of triggering a parallel RPC. If the snapshot is missing
-            // or stale (different queueId), force a refresh through the
-            // coordinator so we still get a single RPC per attempt and
-            // the result is shared with future readers.
-            // The whole queue, not the page the screens read. A blocked track sitting past
-            // the first page used to survive the cleanup and play, which only became
-            // reachable once a playlist started going to the server as a container with the
-            // blocked tracks still in it.
-            val queueItems = queueItemsCoordinator.allItems(
-                queueId,
-                total = _queueState.value?.takeIf { it.queueId == queueId }?.totalItems
-            )
-            if (queueItems.isEmpty()) return
-
             val currentTrackUri = queueTracking[queueId]?.track?.uri
                 ?: _queueState.value?.currentItem?.track?.uri
             // MA refuses to delete anything the player already holds, and answers with a
@@ -1085,12 +1079,16 @@ class PlayerRepositoryImpl @Inject constructor(
             val committedIndex = queueForBoundary?.let { qs ->
                 qs.indexInBuffer?.let { maxOf(qs.currentIndex, it) } ?: qs.currentIndex
             }
-            val removeQueueItemIds = queueItems.mapIndexedNotNull { index, item ->
-                if (committedIndex != null && index <= committedIndex) return@mapIndexedNotNull null
-                val track = item.track ?: return@mapIndexedNotNull null
+            // The rest of the queue, not only the page the screens read. A blocked track sitting
+            // past the first page used to survive the cleanup and play, which only became
+            // reachable once a playlist started going to the server as a container with the
+            // blocked tracks still in it. The first page comes from the shared snapshot.
+            val queueItems = queueItemsCoordinator.itemsAfter(queueId, index = committedIndex ?: -1)
+            val removeQueueItemIds = queueItems.mapNotNull { item ->
+                val track = item.track ?: return@mapNotNull null
                 val trackUri = track.uri.takeIf { it.isNotBlank() }
                 if (!currentTrackUri.isNullOrBlank() && trackUri == currentTrackUri) {
-                    return@mapIndexedNotNull null
+                    return@mapNotNull null
                 }
                 if (artistFilterKeys(track).any { it in filteredArtists }) item.queueItemId else null
             }

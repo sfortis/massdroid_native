@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.data.genre
 
+import net.asksakis.massdroidv2.util.isDue
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CancellationException
@@ -181,7 +182,7 @@ class LibraryGenreEnricher @Inject constructor(
         }
         enrichJob = scope.launch {
             try {
-                syncLibraryArtists(serverId)
+                syncLibraryArtistsWhenDue(serverId)
                 revalidateNameResolvedIdentities()
                 val allGaps = dao.getArtistsWithoutGenres()
                 // An artist MusicBrainz has already said it does not know is not
@@ -414,6 +415,17 @@ class LibraryGenreEnricher @Inject constructor(
 
     @Suppress("TooGenericExceptionCaught")
     /**
+     * [syncLibraryArtists], unless this server's artists were read in the last [LIBRARY_SYNC_WINDOW_MS].
+     * A phone reconnects many times a day, and each sync reads the whole library. After a
+     * switch to another server it always runs, because the local ids are then checked again.
+     */
+    private suspend fun syncLibraryArtistsWhenDue(serverId: String) {
+        val now = System.currentTimeMillis()
+        if (!isDue(settingsRepository.librarySyncedAt(serverId), now, LIBRARY_SYNC_WINDOW_MS)) return
+        if (syncLibraryArtists(serverId)) settingsRepository.setLibrarySyncedAt(serverId, now)
+    }
+
+    /**
      * Bring the local artist rows in line with the server's library.
      *
      * Music Assistant REUSES library ids: remove an artist and the next one
@@ -442,67 +454,26 @@ class LibraryGenreEnricher @Inject constructor(
      * The listing comes from whichever server is connected, so the sync stops as soon as that
      * is no longer [serverId]: another server's page would otherwise be read with this one's
      * decision.
+     *
+     * Returns whether the whole listing was read and stored.
      */
     @VisibleForTesting
-    internal suspend fun syncLibraryArtists(serverId: String) {
+    internal suspend fun syncLibraryArtists(serverId: String): Boolean {
         try {
             var repointReused: Boolean? = null
             var offset = 0
-            var inserted = 0
-            var repointed = 0
-            var leftAlone = 0
+            var total = LibraryPageResult()
             while (true) {
                 val batch = musicRepository.getArtists(limit = PAGE_SIZE, offset = offset, orderBy = "name")
                 if (!connectedTo(serverId)) {
                     Log.d(TAG, "Library sync stopped: the app is no longer connected to the server it started on")
-                    return
+                    return false
                 }
                 if (batch.isEmpty()) break
                 val repoint = repointReused
                     ?: repointsReusedLibraryIds(settingsRepository.addLibrarySyncServer(serverId), serverId)
                         .also { repointReused = it }
-                val known = dao.getArtistsByUris(batch.map { it.uri }).associateBy { it.uri }
-                for (artist in batch) {
-                    if (artist.name.isBlank()) continue
-                    val local = known[artist.uri]
-                    when {
-                        local == null -> {
-                            // Inserted whether or not the name is already known
-                            // under some other uri. One artist legitimately has
-                            // several - `library://artist/59` and
-                            // `deezer://artist/1201` are the same person - and
-                            // the library one is the one that matters: it is
-                            // what resolves provider uris back to the library,
-                            // and only library items answer `similar_artists`.
-                            // Skipping it on a name collision left the artist
-                            // reachable solely through the weaker
-                            // `similar_tracks` route (measured against a real
-                            // server: 1 of 167 library artists, Rae & Christian,
-                            // known locally only as a Deezer uri).
-                            dao.insertArtist(
-                                ArtistEntity(uri = artist.uri, name = artist.name, mbid = artist.mbid)
-                            )
-                            inserted++
-                        }
-                        else -> when (libraryUriChange(local, artist)) {
-                            LibraryUriChange.SAME -> Unit
-                            LibraryUriChange.RENAMED ->
-                                dao.replaceArtistIdentity(artist.uri, artist.name, artist.mbid)
-                            LibraryUriChange.REUSED -> if (repoint) {
-                                Log.d(TAG, "Library id reused: ${artist.uri} was '${local.name}', now '${artist.name}'")
-                                dao.reassignLibraryArtistUri(artist.uri, local.name, artist.name, artist.mbid)
-                                repointed++
-                            } else {
-                                leftAlone++
-                            }
-                        }
-                    }
-                    if (artist.mbid != null) {
-                        // Fill the id in for artists stored before we read it, and
-                        // for ones first seen through playback (which has none).
-                        dao.setArtistMbidIfMissing(artist.name, artist.mbid)
-                    }
-                }
+                total += transactions.inTransaction { storeLibraryPage(batch, repoint) }
                 offset += batch.size
                 if (batch.size < PAGE_SIZE) break
             }
@@ -514,19 +485,78 @@ class LibraryGenreEnricher @Inject constructor(
             // `get_artist` calls on every launch, because the set of already-confirmed uris
             // only lived as long as the process, and across 93k log lines it never once
             // found a reused id.
-            if (inserted > 0 || repointed > 0) {
-                Log.d(TAG, "Library sync: $inserted new, $repointed uris repointed to a new artist")
+            if (total.inserted > 0 || total.repointed > 0) {
+                Log.d(TAG, "Library sync: ${total.inserted} new, ${total.repointed} uris repointed to a new artist")
             }
-            if (leftAlone > 0) {
+            if (total.leftAlone > 0) {
                 Log.d(
                     TAG,
-                    "Library sync: $leftAlone ids name another artist here, left alone because " +
+                    "Library sync: ${total.leftAlone} ids name another artist here, left alone because " +
                         "the database holds more than one server's ids"
                 )
             }
+            return offset > 0
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Library artist sync failed: ${e.message}")
+            return false
         }
+    }
+
+    /** What one page of the listing changed in the local table. */
+    private data class LibraryPageResult(val inserted: Int = 0, val repointed: Int = 0, val leftAlone: Int = 0) {
+        operator fun plus(other: LibraryPageResult) =
+            LibraryPageResult(inserted + other.inserted, repointed + other.repointed, leftAlone + other.leftAlone)
+    }
+
+    /** Stores one page of the server's artists. Called inside a transaction, one per page. */
+    private suspend fun storeLibraryPage(batch: List<Artist>, repoint: Boolean): LibraryPageResult {
+        val artists = batch.filter { it.name.isNotBlank() }
+        val known = dao.getArtistsByUris(artists.map { it.uri }).associateBy { it.uri }
+        var result = LibraryPageResult()
+        for (artist in artists) {
+            val local = known[artist.uri]
+            if (local == null) {
+                // Inserted whether or not the name is already known
+                // under some other uri. One artist legitimately has
+                // several - `library://artist/59` and
+                // `deezer://artist/1201` are the same person - and
+                // the library one is the one that matters: it is
+                // what resolves provider uris back to the library,
+                // and only library items answer `similar_artists`.
+                // Skipping it on a name collision left the artist
+                // reachable solely through the weaker
+                // `similar_tracks` route (measured against a real
+                // server: 1 of 167 library artists, Rae & Christian,
+                // known locally only as a Deezer uri).
+                dao.insertArtist(ArtistEntity(uri = artist.uri, name = artist.name, mbid = artist.mbid))
+                result += LibraryPageResult(inserted = 1)
+                continue
+            }
+            when (libraryUriChange(local, artist)) {
+                LibraryUriChange.SAME -> Unit
+                LibraryUriChange.RENAMED -> dao.replaceArtistIdentity(artist.uri, artist.name, artist.mbid)
+                LibraryUriChange.REUSED -> if (repoint) {
+                    Log.d(TAG, "Library id reused: ${artist.uri} was '${local.name}', now '${artist.name}'")
+                    dao.reassignLibraryArtistUri(artist.uri, local.name, artist.name, artist.mbid)
+                    result += LibraryPageResult(repointed = 1)
+                } else {
+                    result += LibraryPageResult(leftAlone = 1)
+                }
+            }
+        }
+        // Fill the id in for artists stored before we read it, and for ones first seen through
+        // playback (which has none). Asked for the whole page at once, because nearly every
+        // artist has it already and each update searches the table by name.
+        val identified = artists.filter { it.mbid != null }
+        if (identified.isNotEmpty()) {
+            val unidentified = dao.artistNamesWithoutMbid(identified.map { it.name }.distinct()).toSet()
+            for (artist in identified) {
+                if (artist.name in unidentified) artist.mbid?.let { dao.setArtistMbidIfMissing(artist.name, it) }
+            }
+        }
+        return result
     }
 
     private fun connectedTo(serverId: String): Boolean =
@@ -535,6 +565,7 @@ class LibraryGenreEnricher @Inject constructor(
     companion object {
         private const val TAG = "GenreEnricher"
         private const val PAGE_SIZE = 500
+        private const val LIBRARY_SYNC_WINDOW_MS = 6L * 60 * 60 * 1_000
 
         /**
          * Bump when a change makes previously cached MusicBrainz identities worth

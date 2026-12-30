@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.data.genre
 
+import com.google.common.truth.Truth.assertThat
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -85,5 +86,32 @@ class LibrarySyncAcrossServersTest {
 
         coVerify(exactly = 0) { dao.reassignLibraryArtistUri(any(), any(), any(), any()) }
         coVerify(exactly = 0) { settings.addLibrarySyncServer(any()) }
+    }
+
+    @Test
+    fun `only a sync that read the whole listing counts as done`() = runTest {
+        connectTo("home")
+        assertThat(enricher.syncLibraryArtists("home")).isTrue()
+
+        coEvery { music.getArtists(limit = any(), offset = 0, orderBy = "name") } throws IllegalStateException("lost")
+        assertThat(enricher.syncLibraryArtists("home")).isFalse()
+
+        coEvery { music.getArtists(limit = any(), offset = 0, orderBy = "name") } returns emptyList()
+        assertThat(enricher.syncLibraryArtists("home")).isFalse()
+    }
+
+    @Test
+    fun `a MusicBrainz id is written only where one is missing`() = runTest {
+        connectTo("home")
+        val page = listOf("Known", "New").mapIndexed { i, name ->
+            Artist(itemId = "$i", provider = "library", name = name, uri = "library://artist/$i", mbid = "mbid-$i")
+        }
+        coEvery { music.getArtists(limit = any(), offset = 0, orderBy = "name") } returns page
+        coEvery { dao.artistNamesWithoutMbid(listOf("Known", "New")) } returns listOf("New")
+
+        enricher.syncLibraryArtists("home")
+
+        coVerify(exactly = 1) { dao.setArtistMbidIfMissing(any(), any()) }
+        coVerify(exactly = 1) { dao.setArtistMbidIfMissing("New", "mbid-1") }
     }
 }

@@ -90,6 +90,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import net.asksakis.massdroidv2.ui.components.ExpandingPlayerSheet
 import net.asksakis.massdroidv2.ui.components.LocalIsConnected
 import net.asksakis.massdroidv2.ui.components.LocalMiniPlayerPadding
+import net.asksakis.massdroidv2.ui.components.LocalProviderIcons
 import net.asksakis.massdroidv2.ui.components.LocalProviderManifestCache
 import net.asksakis.massdroidv2.ui.components.MiniPlayer
 import net.asksakis.massdroidv2.ui.components.calibrationTarget
@@ -222,7 +223,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             androidx.compose.runtime.CompositionLocalProvider(
-                LocalProviderManifestCache provides providerManifestCache
+                LocalProviderManifestCache provides providerManifestCache,
+                LocalProviderIcons provides providerManifestCache.icons.collectAsStateWithLifecycle()
             ) {
                 MassDroidTheme(darkTheme = darkTheme) {
                     MassDroidApp(requestedRoute = requestedRoute, onRouteConsumed = { requestedRoute.value = null })

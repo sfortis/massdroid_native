@@ -1,5 +1,10 @@
 package net.asksakis.massdroidv2.data.provider
 
+import net.asksakis.massdroidv2.data.websocket.ServerInfo
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.util.Log
@@ -37,8 +42,17 @@ data class MusicProvider(
 class ProviderManifestCache @Inject constructor() {
 
     private val manifests = ConcurrentHashMap<String, ProviderManifest>()
-    private val iconCacheLight = ConcurrentHashMap<String, ImageBitmap>()
-    private val iconCacheDark = ConcurrentHashMap<String, ImageBitmap>()
+
+    /** The server the manifests came from, as its id and version. They only change with it. */
+    @Volatile private var manifestsOf: Pair<String, String>? = null
+
+    data class IconKey(val domain: String, val dark: Boolean)
+
+    /** The icons rendered so far, read through [iconOf]. */
+    private val _icons = MutableStateFlow<Map<IconKey, ImageBitmap>>(emptyMap())
+    val icons: StateFlow<Map<IconKey, ImageBitmap>> = _icons.asStateFlow()
+    private val requestedIcons = ConcurrentHashMap.newKeySet<IconKey>()
+    private val iconScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val _musicProviders = MutableStateFlow<List<MusicProvider>>(emptyList())
     val musicProviders: List<MusicProvider> get() = _musicProviders.value
@@ -72,7 +86,22 @@ class ProviderManifestCache @Inject constructor() {
     /** The instance id of the loaded provider of [domain], or null when none is loaded. */
     fun instanceIdOf(domain: String): String? = instanceIds[domain]
 
-    suspend fun fetchManifests(wsClient: MaWebSocketClient, json: Json) {
+    /**
+     * Reads the providers of the connected [server]. The manifests are read only when they can
+     * differ from the ones held: another server, another version, or a loaded provider without one.
+     */
+    suspend fun refresh(wsClient: MaWebSocketClient, json: Json, server: ServerInfo) {
+        val source = server.serverId to server.serverVersion
+        val upToDate = manifestsOf == source
+        if (!upToDate) fetchManifests(wsClient, json, source)
+        refreshInstances(wsClient, json)
+        if (upToDate && _loadedDomains.value.any { !manifests.containsKey(it) }) {
+            fetchManifests(wsClient, json, source)
+            requestConfiguredIcons()
+        }
+    }
+
+    private suspend fun fetchManifests(wsClient: MaWebSocketClient, json: Json, source: Pair<String, String>) {
         try {
             val result = wsClient.sendCommand(MaCommands.Providers.MANIFESTS) ?: return
             val list = json.decodeFromJsonElement(
@@ -80,19 +109,16 @@ class ProviderManifestCache @Inject constructor() {
                 result
             )
             manifests.clear()
-            iconCacheLight.clear()
-            iconCacheDark.clear()
-            for (manifest in list) {
-                manifests[manifest.domain] = manifest
-                renderIcon(manifest, dark = false)?.let { iconCacheLight[manifest.domain] = it }
-                renderIcon(manifest, dark = true)?.let { iconCacheDark[manifest.domain] = it }
-            }
-            Log.d(TAG, "Loaded ${manifests.size} provider manifests, " +
-                "${iconCacheLight.size} light icons, ${iconCacheDark.size} dark icons")
+            list.associateByTo(manifests) { it.domain }
+            _icons.value = emptyMap()
+            requestedIcons.clear()
+            manifestsOf = source
+            Log.d(TAG, "Loaded ${manifests.size} provider manifests")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to fetch provider manifests: ${e.message}")
         }
-        refreshInstances(wsClient, json)
     }
 
     /**
@@ -138,6 +164,7 @@ class ProviderManifestCache @Inject constructor() {
             }
 
             _musicProviders.value = refreshedMusicProviders
+            requestConfiguredIcons()
             Log.d(TAG, "Music providers: ${musicProviders.map { it.name }}")
         } catch (e: CancellationException) {
             throw e
@@ -168,19 +195,38 @@ class ProviderManifestCache @Inject constructor() {
         return musicProviders.filter { requiredFeature in it.features }
     }
 
-    fun getIcon(domain: String, dark: Boolean): ImageBitmap? {
-        val cache = if (dark) iconCacheDark else iconCacheLight
-        return cache[domain] ?: resolveAlias(domain)?.let { cache[it] }
+    /** The icon of [domain] in [icons], or null while there is none; see [requestIcons]. */
+    fun iconOf(domain: String, dark: Boolean, icons: Map<IconKey, ImageBitmap>): ImageBitmap? =
+        manifestOf(domain)?.let { icons[IconKey(it.domain, dark)] }
+
+    /** Renders the icons of [domains] that were not rendered yet, off the calling thread. */
+    fun requestIcons(domains: Collection<String>, dark: Boolean) {
+        val wanted = domains.mapNotNull(::manifestOf).filter { requestedIcons.add(IconKey(it.domain, dark)) }
+        if (wanted.isEmpty()) return
+        iconScope.launch {
+            val rendered = wanted.mapNotNull { manifest ->
+                renderIcon(manifest, dark)?.let { IconKey(manifest.domain, dark) to it }
+            }
+            if (rendered.isNotEmpty()) _icons.update { it + rendered }
+        }
+    }
+
+    /** The user's own providers, whose icons nearly every screen shows. A server knows over a hundred. */
+    private fun requestConfiguredIcons() {
+        val domains = musicProviders.map { it.domain }
+        requestIcons(domains, dark = false)
+        requestIcons(domains, dark = true)
     }
 
     fun getName(domain: String): String? =
-        manifests[domain]?.name ?: resolveAlias(domain)?.let { manifests[it]?.name }
+        manifestOf(domain)?.name
 
     fun getFallbackIconName(domain: String): String? =
-        manifests[domain]?.icon ?: resolveAlias(domain)?.let { manifests[it]?.icon }
+        manifestOf(domain)?.icon
 
-    private fun resolveAlias(domain: String): String? =
-        if ("--" in domain) domain.substringBefore("--") else null
+    /** The manifest of [domain], which may be an instance id such as "deezer--x7Yz". */
+    private fun manifestOf(domain: String): ProviderManifest? =
+        manifests[domain] ?: manifests[domain.substringBefore("--")]
 
     private fun renderIcon(manifest: ProviderManifest, dark: Boolean): ImageBitmap? {
         val svgString = (if (dark) manifest.iconSvgDark ?: manifest.iconSvg else manifest.iconSvg)

@@ -309,6 +309,20 @@ interface SettingsRepository : TrustedServerStore {
      */
     suspend fun addLibrarySyncServer(serverId: String): Set<String>
 
+    /**
+     * When the library artists of [serverId] were last read in full, or null when another server
+     * was read since, or none. The local table follows the server that was read last.
+     */
+    suspend fun librarySyncedAt(serverId: String): Long?
+    suspend fun setLibrarySyncedAt(serverId: String, at: Long)
+
+    /** Makes the next connection read the library artists again, after the local table was emptied. */
+    suspend fun clearLibrarySyncedAt()
+
+    /** When the play history cleanup last finished, or null before the first. */
+    suspend fun historyCleanedAt(): Long?
+    suspend fun setHistoryCleanedAt(at: Long)
+
     /** The MA server the cached MA answers in the database belong to, or null before the first. */
     val maCacheServer: Flow<String?>
 

@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.data.repository
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,7 +17,6 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.EventType
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
-import net.asksakis.massdroidv2.data.websocket.ServerQueue
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,6 +25,34 @@ import javax.inject.Singleton
  * name one.
  */
 data class DynamicQueueSource(val name: String?)
+
+/**
+ * The part of a queue that [QueueTogglesCache] reads. An update arrives for every queue on every
+ * change of any of them, and a full queue carries its current and next item with all metadata.
+ */
+@Serializable
+internal data class QueueToggles(
+    @SerialName("queue_id") val queueId: String,
+    /** The key from before MA 2.10, which later versions still send next to `autoplay_enabled`. */
+    @SerialName("dont_stop_the_music_enabled") val autoplayEnabled: Boolean = false,
+    /** Null before MA 2.10, which does not send it: unknown, not off. */
+    @SerialName("crossfade_enabled") val crossfadeEnabled: Boolean? = null,
+    @SerialName("is_dynamic") val isDynamic: Boolean = false,
+    val sources: List<Source> = emptyList(),
+) {
+    @Serializable
+    data class Source(val name: String = "", @SerialName("media_type") val mediaType: String = "")
+
+    // Only a playlist or a radio can feed a queue on demand, and the server does not mark
+    // which of the sources does (`is_dynamic` is absent on them). An album or a plain
+    // playlist added to a dynamic queue becomes a source too, so the feed is named only
+    // while it is the one playlist or radio among them.
+    fun dynamicSource(): DynamicQueueSource? {
+        if (!isDynamic) return null
+        val feed = sources.filter { it.mediaType == "playlist" || it.mediaType == "radio" }.singleOrNull()
+        return DynamicQueueSource(feed?.name?.takeIf { it.isNotBlank() })
+    }
+}
 
 /**
  * Tracks the on/off toggles of every queue, not just the currently selected player's.
@@ -64,7 +93,7 @@ class QueueTogglesCache @Inject constructor(
             wsClient.events.collect { event ->
                 if (event.event != EventType.QUEUE_UPDATED) return@collect
                 val queue = event.data?.let {
-                    runCatching { json.decodeFromJsonElement<ServerQueue>(it) }.getOrNull()
+                    runCatching { json.decodeFromJsonElement<QueueToggles>(it) }.getOrNull()
                 } ?: return@collect
                 _autoplay.update { it + (queue.queueId to queue.autoplayEnabled) }
                 _dynamicSources.update { sources ->
@@ -107,7 +136,7 @@ class QueueTogglesCache @Inject constructor(
         try {
             val result: JsonElement = wsClient.sendCommand("player_queues/all") ?: return
             val queues = runCatching {
-                json.decodeFromJsonElement<List<ServerQueue>>(result)
+                json.decodeFromJsonElement<List<QueueToggles>>(result)
             }.getOrNull() ?: return
             _autoplay.value = queues.associate { it.queueId to it.autoplayEnabled }
             _crossfade.value = queues.mapNotNull { q -> q.crossfadeEnabled?.let { q.queueId to it } }.toMap()
@@ -116,16 +145,6 @@ class QueueTogglesCache @Inject constructor(
         } catch (e: Exception) {
             Log.w(TAG, "refreshAll failed: ${e.message}")
         }
-    }
-
-    // Only a playlist or a radio can feed a queue on demand, and the server does not mark
-    // which of the sources does (`is_dynamic` is absent on them). An album or a plain
-    // playlist added to a dynamic queue becomes a source too, so the feed is named only
-    // while it is the one playlist or radio among them.
-    private fun ServerQueue.dynamicSource(): DynamicQueueSource? {
-        if (!isDynamic) return null
-        val feed = sources.filter { it.mediaType == "playlist" || it.mediaType == "radio" }.singleOrNull()
-        return DynamicQueueSource(feed?.name?.takeIf { it.isNotBlank() })
     }
 
     companion object {
