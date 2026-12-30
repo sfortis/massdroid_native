@@ -89,7 +89,7 @@ sealed interface CarMediaId {
         /** Reads back the [text] of an id, or null when it is not one of ours. */
         fun parse(text: String): CarMediaId? = when {
             text == SmartMix.text -> SmartMix
-            text.startsWith(SERVER_FOLDER) -> ServerFolder(URLDecoder.decode(text.removePrefix(SERVER_FOLDER), "UTF-8"))
+            text.startsWith(SERVER_FOLDER) -> decoded(text.removePrefix(SERVER_FOLDER))?.let(::ServerFolder)
             text.startsWith(GENRE) -> Genre(text.removePrefix(GENRE))
             text.startsWith(GENRE_RADIO) -> GenreRadio(text.removePrefix(GENRE_RADIO))
             text.startsWith(CONTAINER_TRACK) -> twoAddresses(text.removePrefix(CONTAINER_TRACK), ::ContainerTrack)
@@ -97,6 +97,13 @@ sealed interface CarMediaId {
             else -> Folder.entries.firstOrNull { it.text == text }
                 ?: item(text)
                 ?: text.takeIf { SCHEME_SEPARATOR in it }?.let(::Direct)
+        }
+
+        /** Null for a bad escape: the id comes from the car, which can send any text. */
+        private fun decoded(text: String): String? = try {
+            URLDecoder.decode(text, "UTF-8")
+        } catch (_: IllegalArgumentException) {
+            null
         }
 
         private fun twoAddresses(text: String, build: (String, String) -> CarMediaId): CarMediaId? =

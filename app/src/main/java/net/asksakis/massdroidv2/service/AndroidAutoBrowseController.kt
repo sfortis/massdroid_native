@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.service
 
+import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.playback.SendspinAudioController
 
 import android.content.Context
@@ -449,7 +450,7 @@ class AndroidAutoBrowseController(
                     ?: (id as? CarMediaId.Direct)?.uri
                     ?: (id as? CarMediaId.Item)?.uri
                 if (uri == null) {
-                    Log.w(TAG, "onAddMediaItems: could not resolve mediaId=${item.mediaId}")
+                    Log.w(TAG, "onAddMediaItems: could not resolve mediaId=${MediaIdentity.withoutAddressLogins(item.mediaId)}")
                     return
                 }
                 playFromCar(queueId, uri) { musicRepository.playMedia(queueId, uri, option = "replace") }
@@ -458,7 +459,7 @@ class AndroidAutoBrowseController(
     }
 
     private suspend fun playFromCar(queueId: String, what: String, play: suspend () -> Unit) {
-        tryOrElse({ Log.e(TAG, "Playing $what failed", it) }) {
+        tryOrElse({ Log.e(TAG, "Playing ${MediaIdentity.withoutAddressLogins(what)} failed", it) }) {
             playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
             play()
         }

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import net.asksakis.massdroidv2.domain.connection.displayAddressOf
 import net.asksakis.massdroidv2.data.sendspin.noise.NoiseClientSession
 import net.asksakis.massdroidv2.data.sendspin.noise.NoiseProtocolException
 import net.asksakis.massdroidv2.data.sendspin.noise.ResolvedPsk
@@ -382,7 +383,7 @@ class SendspinClient(
         _state.value = SendspinState.CONNECTING
 
         val wsUrl = webSocketUrl(creds.serverUrl, "sendspin")
-        Log.d(TAG, "Connecting to $wsUrl (gen=$gen, attempt=${attempt.get()}, noise=${noise != null})")
+        Log.d(TAG, "Connecting to ${displayAddressOf(wsUrl)} (gen=$gen, attempt=${attempt.get()}, noise=${noise != null})")
 
         val request = Request.Builder().url(wsUrl).build()
         webSocket = httpClientProvider().newWebSocket(request, ConnectionListener(gen, creds.token, noise))

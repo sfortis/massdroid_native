@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import net.asksakis.massdroidv2.domain.connection.displayAddressOf
 import net.asksakis.massdroidv2.data.cache.DiscoverCache
 import net.asksakis.massdroidv2.data.websocket.MaAuthProbe
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
@@ -87,12 +88,12 @@ class MaAuthRepositoryImpl @Inject constructor(
         when (val answer = probe.identify(serverUrl)) {
             is ServerAnswer.MusicAssistant -> {
                 _availableProviders.value = answer.providers
-                Log.d(TAG, "Music Assistant ${answer.version} at $serverUrl: ${answer.providers.map { it.providerId }}")
+                Log.d(TAG, "Music Assistant ${answer.version} at ${displayAddressOf(serverUrl)}: ${answer.providers.map { it.providerId }}")
                 ServerCheck.Found(serverUrl, answer.version, answer.serverId)
             }
             is ServerAnswer.Failed -> {
                 _availableProviders.value = emptyList()
-                Log.d(TAG, "No Music Assistant at $serverUrl: ${answer.error?.message}")
+                Log.d(TAG, "No Music Assistant at ${displayAddressOf(serverUrl)}: ${answer.error?.message}")
                 ServerCheck.Problem(describeServerCheckFailure(answer.error, serverUrl))
             }
         }
@@ -250,7 +251,7 @@ class MaAuthRepositoryImpl @Inject constructor(
         if (!_completedOAuthSignIns.tryEmit(OAuthSignIn(url, token))) {
             _oauthErrors.tryEmit("Sign-in completed but could not be applied. Please try again.")
         }
-        Log.d(TAG, "OAuth completed for $url")
+        Log.d(TAG, "OAuth completed for ${displayAddressOf(url)}")
         _oauthInProgress.value = false
         pendingServerUrl = null
         oauthStartedAtMs = 0L

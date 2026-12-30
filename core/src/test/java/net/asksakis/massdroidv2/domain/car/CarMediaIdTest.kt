@@ -45,7 +45,7 @@ class CarMediaIdTest {
 
     @Test
     fun `anything else is not an id`() {
-        for (text in listOf("", "nothing", "artist|deezer", "album||77", "artist|deezer| ", "ctrack|library://album/77")) {
+        for (text in listOf("", "nothing", "artist|deezer", "album||77", "artist|deezer| ", "ctrack|library://album/77", "browse|%zz")) {
             assertThat(CarMediaId.parse(text)).isNull()
         }
     }

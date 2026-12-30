@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.data.websocket
 
+import net.asksakis.massdroidv2.domain.connection.displayAddressOf
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import android.content.Context
 import android.net.ConnectivityManager
@@ -360,7 +361,7 @@ class MaWebSocketClient(
                 _connectionState.value is ConnectionState.Connecting ||
                 _connectionState.value is ConnectionState.Connected
         if (!userDisconnected && sameEndpoint && (isActiveOrConnecting || hasOngoingReconnect)) {
-            Log.d(TAG, "connect() ignored: connection already active/connecting for $url")
+            Log.d(TAG, "connect() ignored: connection already active/connecting for ${displayAddressOf(url)}")
             return connectionGeneration
         }
         // Set both ways: a successful session turns retries on, and a sign-in to a mistyped
@@ -399,7 +400,7 @@ class MaWebSocketClient(
                 _connectionState.value is ConnectionState.Connecting ||
                 _connectionState.value is ConnectionState.Connected
         if (!userDisconnected && sameEndpoint && (isActiveOrConnecting || hasOngoingReconnect)) {
-            Log.d(TAG, "connectWithLogin() ignored: connection already active/connecting for $url")
+            Log.d(TAG, "connectWithLogin() ignored: connection already active/connecting for ${displayAddressOf(url)}")
             return@synchronized connectionGeneration
         }
         serverUrl = url
@@ -442,7 +443,7 @@ class MaWebSocketClient(
         val request = try {
             Request.Builder().url(wsUrl).build()
         } catch (e: IllegalArgumentException) {
-            Log.e(TAG, "Invalid server URL: $wsUrl", e)
+            Log.e(TAG, "Invalid server URL: ${displayAddressOf(wsUrl)}", e)
             _connectionState.value = errorState("Invalid server URL. Include http:// or https://", gen)
             return gen
         }
@@ -1025,7 +1026,7 @@ class MaWebSocketClient(
                     // foreign network at the same private IP. Neither the token nor the password
                     // goes to it; a retrying client tries again later, and the real server
                     // signs in as usual once the phone is back on its network.
-                    Log.w(TAG, "Server at $serverUrl is not the one signed in to; not sending credentials")
+                    Log.w(TAG, "Server at ${displayAddressOf(serverUrl)} is not the one signed in to; not sending credentials")
                     writeError(DIFFERENT_SERVER_MESSAGE, gen)
                     if (retriesEnabled) socket.close(1000, "different server")
                     return@launch

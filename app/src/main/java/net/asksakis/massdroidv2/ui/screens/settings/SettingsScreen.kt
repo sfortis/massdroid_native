@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.ui.screens.settings
 
+import net.asksakis.massdroidv2.domain.connection.displayAddressOf
 import net.asksakis.massdroidv2.ui.components.centeredMaxWidth
 import net.asksakis.massdroidv2.ui.components.contentMaxWidth
 import net.asksakis.massdroidv2.ui.components.LabeledSlider
@@ -741,7 +742,7 @@ private fun ServerSection(
 
     SettingsSectionHeader("Server")
     // The URL cannot be edited while connected, so it is the status row's second line.
-    ConnectionStatusRow(connectionState = connectionState, detail = serverUrl.takeIf { isConnected })
+    ConnectionStatusRow(connectionState = connectionState, detail = displayAddressOf(serverUrl).takeIf { isConnected })
     if (!isConnected || changingServer) {
         // One place for the form, so a short drop of the connection while the list is open
         // keeps what the list holds (an open Other server sheet, the chosen server).
