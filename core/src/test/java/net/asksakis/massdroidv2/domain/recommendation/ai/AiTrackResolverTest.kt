@@ -80,6 +80,7 @@ class AiTrackResolverTest {
     fun `with no library match the providers are asked, and the answer is stored with every credited artist`() {
         noCache()
         val found = teardrop.copy(
+            uri = "spotify://track/7",
             artistNames = "Massive Attack, Liz Fraser",
             artistUris = listOf("library://artist/9", "library://artist/10"),
             duration = 330.0,
