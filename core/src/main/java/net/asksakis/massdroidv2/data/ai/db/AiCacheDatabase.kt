@@ -38,6 +38,8 @@ data class AiTrackResolutionEntity(
     @ColumnInfo(name = "alt_title_key") val altTitleKey: String? = null,
     /** The versionCode of the app that wrote the row. A not-found row of another version is not used. */
     @ColumnInfo(name = "app_version") val appVersion: Long = 0,
+    /** The length of the track in seconds, for a mix that is asked to play for a given time. */
+    @ColumnInfo(name = "duration") val duration: Double? = null,
 )
 
 /** One AI mix: what was asked of which model and what came back. Feeds the recent-theme list and diagnostics. */
@@ -83,7 +85,7 @@ class AiCacheConverters {
  */
 @Database(
     entities = [AiTrackResolutionEntity::class, AiMixLogEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 @TypeConverters(AiCacheConverters::class)

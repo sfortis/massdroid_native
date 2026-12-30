@@ -239,6 +239,7 @@ class AiTrackResolver @Inject constructor(
             artistUris = found?.artistUris.orEmpty(),
             altTitleKey = pick.altTitleKey,
             appVersion = writerVersion,
+            duration = found?.duration,
         )
         cacheCall("write") { aiCacheDao.putResolution(row) }
     }
@@ -346,10 +347,10 @@ private fun leadNames(track: Track): List<String> =
 private fun cachedTrack(row: AiTrackResolutionEntity): Track? {
     val uri = row.uri ?: return null
     val primary = row.artistName.orEmpty()
-    return namedTrack(uri, primary, row.title.orEmpty(), row.artistUri, row.artistNames ?: primary, row.artistUris)
+    return namedTrack(uri, primary, row.title.orEmpty(), row.artistUri, row.artistNames ?: primary, row.artistUris).copy(duration = row.duration)
 }
 
-/** A track known by its uri and names only, which is all the queue and the local rules need. */
+/** A track known by its uri and names only, which is all the queue needs. */
 private fun namedTrack(
     uri: String,
     primaryArtist: String,

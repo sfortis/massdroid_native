@@ -246,8 +246,9 @@ class AiMixPromptBuilderTest {
 
     @Test
     fun `only a described mix is told how to give the length asked for`() {
-        assertTrue(described("two hours of soul").contains("(an hour is about 16 tracks, and 50 is the most)"))
-        assertFalse(user().contains("\"tracks\""))
+        val text = described("two hours of soul")
+        assertTrue(text.contains("\"minutes\": 120") && text.contains("An hour is about 16 tracks, and 50 is the most."))
+        assertFalse(user().contains("\"tracks\"") || user().contains("\"minutes\""))
     }
 
     @Test

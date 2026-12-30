@@ -82,6 +82,7 @@ class AiTrackResolverTest {
         val found = teardrop.copy(
             artistNames = "Massive Attack, Liz Fraser",
             artistUris = listOf("library://artist/9", "library://artist/10"),
+            duration = 330.0,
         )
         searchGives(SearchScope.LIBRARY, mixTrack("Massive Attack", "Teardrop (Live)"))
         searchGives(SearchScope.ALL, found)
@@ -92,9 +93,11 @@ class AiTrackResolverTest {
             "s1", "massive attack", "teardrop", found.uri, now,
             artistUri = "library://artist/9", artistName = "Massive Attack", title = "Teardrop",
             artistNames = "Massive Attack, Liz Fraser", artistUris = listOf("library://artist/9", "library://artist/10"),
-            appVersion = stamp,
+            appVersion = stamp, duration = 330.0,
         )
         assertEquals(expected, stored.captured)
+        cached(stored.captured)
+        assertEquals("a cached answer has the length too", 330.0, resolve()?.duration)
     }
 
     @Test

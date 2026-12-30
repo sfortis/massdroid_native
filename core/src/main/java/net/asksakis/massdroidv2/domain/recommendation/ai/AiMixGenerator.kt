@@ -181,7 +181,7 @@ class AiMixGenerator @Inject constructor(
         if (!run.declined && !run.refusedLate) {
             val windowLeftMs = request.startWindowMs?.let { it - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - buildNs) }
             for (track in repairTracks(settings, run, described, windowLeftMs)) {
-                if (run.delivered.size >= run.length) break
+                if (run.isFull) break
                 if (!run.selection.accept(track, own = false)) continue
                 run.delivered += track
                 if (run.delivered.size >= START_TRACKS) run.started = true
@@ -247,14 +247,14 @@ class AiMixGenerator @Inject constructor(
                         run.complete = false
                     }
                 }
-                !ended && !run.declined && run.delivered.size < run.length
+                !ended && !run.declined && !run.isFull
             }.collect { emit(it) }
         } finally {
             val callMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
             run.answerMs = callMs
             Log.d(
                 TAG,
-                "answer: ${run.lines} lines (${run.artistLines} artist-only), ${run.delivered.size} of ${run.length} tracks, " +
+                "answer: ${run.lines} lines (${run.artistLines} artist-only), ${run.delivered.size} tracks (${run.playedMinutes} minutes) of ${run.lengthLabel}, " +
                     "${run.refused} refused by the mix rules (${run.selection.refusalSummary()}), in $callMs ms, complete=${run.complete}",
             )
         }
@@ -272,7 +272,7 @@ class AiMixGenerator @Inject constructor(
     private fun shouldAskAgain(run: MixRun, startWindowMs: Long?, buildNs: Long, searched: Boolean): Boolean {
         if (!run.described || run.declined || run.refusedLate || !run.complete) return false
         if (run.library?.used == true) return false
-        if (run.lines >= minOf(MIN_DESCRIBED_LINES, run.length) || run.delivered.size >= run.length) return false
+        if (run.lines >= minOf(MIN_DESCRIBED_LINES, run.length) || run.isFull) return false
         if (run.started || startWindowMs == null) return true
         val neededMs = if (searched) MIN_SEARCH_AGAIN_WINDOW_MS else MIN_ASK_AGAIN_WINDOW_MS
         return startWindowMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - buildNs) >= neededMs
@@ -304,7 +304,7 @@ class AiMixGenerator @Inject constructor(
                             if (refused || picks >= run.maxPicks) break
                             when (parsed) {
                                 is AiMixLine.Header -> {
-                                    parsed.tracks?.let(run::askLength)
+                                    run.askLength(parsed.tracks, parsed.minutes)
                                     emit(CompletableDeferred(Step.Header(parsed.name, parsed.theme)))
                                 }
                                 is AiMixLine.Pick -> {
@@ -457,7 +457,7 @@ class AiMixGenerator @Inject constructor(
      */
     @Suppress("TooGenericExceptionCaught")
     private suspend fun repairTracks(settings: AiMixSettings, run: MixRun, described: String?, windowLeftMs: Long?): List<Track> {
-        val room = run.length - run.delivered.size
+        val room = if (run.isFull) 0 else run.length - run.delivered.size
         if (room <= 0 || (described == null && !run.started)) return emptyList()
         val roundMs = if (run.started || windowLeftMs == null) {
             REPAIR_TIMEOUT_MS
@@ -612,12 +612,27 @@ class AiMixGenerator @Inject constructor(
         val delivered = mutableListOf<Track>()
 
         /**
-         * The mix ends, and the model call is cancelled, at this many tracks. Set while the
-         * answer is read, which runs ahead of the delivery on another thread.
+         * The most tracks of the mix. Set while the answer is read, which runs ahead of the
+         * delivery on another thread.
          */
         @Volatile var length = MIX_LENGTH
             private set
+
+        /** How long the mix plays, for a request that names a time. Its tracks are then counted by their real length. */
+        @Volatile private var minutes: Int? = null
         private var lengthAsked = false
+
+        val playedMinutes: Int get() = delivered.sumOf { it.duration?.takeIf { s -> s > 0 } ?: UNKNOWN_TRACK_S }.toInt() / 60
+        val lengthLabel: String get() = minutes?.let { "$it minutes" } ?: "$length tracks"
+
+        /**
+         * Whether the mix has what it was asked for. It then ends, and the model call is
+         * cancelled. A mix of a given time ends with the track that comes within
+         * [LENGTH_SLACK_MIN] minutes of it, because one more would pass it by more.
+         */
+        val isFull: Boolean
+            get() = delivered.size >= length ||
+                (delivered.size >= START_TRACKS && minutes?.let { playedMinutes >= it - LENGTH_SLACK_MIN } == true)
 
         /**
          * At most this many picks are read from one answer. A model that follows the prompt,
@@ -626,10 +641,12 @@ class AiMixGenerator @Inject constructor(
         val maxPicks: Int get() = maxOf(MAX_PICKS_READ, length * 2)
 
         /** The length the request asks for, as the model read it. Only a described mix has a request, and the first answer counts. */
-        fun askLength(tracks: Int) {
-            if (!described || lengthAsked) return
+        fun askLength(tracks: Int?, minutes: Int?) {
+            if (!described || lengthAsked || (tracks == null && minutes == null)) return
             lengthAsked = true
-            length = tracks.coerceIn(START_TRACKS, MAX_MIX_LENGTH)
+            // The time decides when both are given. The number of tracks is then only a limit, for very short tracks.
+            this.minutes = minutes
+            length = (if (minutes != null) minutes / SHORT_TRACK_MIN else tracks ?: MIX_LENGTH).coerceIn(START_TRACKS, MAX_MIX_LENGTH)
         }
 
         /** True once a header line was seen. A later one is ignored. */
@@ -689,6 +706,13 @@ class AiMixGenerator @Inject constructor(
 
         /** The most a request can ask for: about three hours. The whole answer has to fit in one model call. */
         const val MAX_MIX_LENGTH = 50
+
+        /** A mix of a given time may end this much short of it. */
+        private const val LENGTH_SLACK_MIN = 2
+        private const val SHORT_TRACK_MIN = 2
+
+        /** Counted for a track whose length the server does not know, in seconds. */
+        private const val UNKNOWN_TRACK_S = 240.0
 
         /** Playback starts with this many tracks, and the rest are appended to the queue. */
         const val START_TRACKS = 3

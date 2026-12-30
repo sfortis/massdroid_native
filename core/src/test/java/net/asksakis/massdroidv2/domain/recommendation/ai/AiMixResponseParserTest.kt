@@ -163,5 +163,6 @@ class AiMixResponseParserTest {
         assertEquals(AiMixLine.Header("Dinner", null, 32), parse("""{"name": "Dinner", "tracks": "32"}"""))
         assertEquals(AiMixLine.Header("Dinner", null, null), parse("""{"name": "Dinner", "tracks": "two hours"}"""))
         assertEquals(AiMixLine.Header("Dinner", null, null), parse("""{"name": "Dinner", "tracks": 0}"""))
+        assertEquals(AiMixLine.Header("Dinner", null, minutes = 30), parse("""{"name": "Dinner", "minutes": 30}"""))
     }
 }

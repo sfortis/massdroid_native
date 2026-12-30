@@ -962,6 +962,22 @@ class AiMixGeneratorTest {
         }
     }
 
+    /** Ten tracks of [seconds] each for a request that asks for [minutes], and how many the mix takes. */
+    private fun tracksFor(minutes: Int, seconds: Double?): Int {
+        coEvery { resolver.resolve(any(), any(), any(), any(), any()) } answers { mixTrack(secondArg(), thirdArg()).copy(duration = seconds) }
+        answer(flowOf("""{"name": "Timed", "minutes": $minutes}""", *tenPicks.toTypedArray()))
+        return describedEvents().titles().size
+    }
+
+    @Test
+    fun `a mix of a given time counts the real length of its tracks`() {
+        assertEquals("five minutes each", 6, tracksFor(30, 300.0))
+        assertEquals("ends at 28 of 30 minutes", 7, tracksFor(30, 240.0))
+        assertEquals("a track of unknown length counts as four minutes", 7, tracksFor(30, null))
+        assertEquals("playback needs three tracks", 3, tracksFor(5, 300.0))
+        assertEquals("everything the model named", 10, tracksFor(120, 300.0))
+    }
+
     @Test
     fun `a plain mix keeps its length whatever the model writes`() {
         answer(flow {
