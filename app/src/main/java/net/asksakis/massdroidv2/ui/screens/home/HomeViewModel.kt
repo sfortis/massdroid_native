@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.ui.screens.home
 
+import kotlinx.coroutines.CancellationException
 import net.asksakis.massdroidv2.domain.player.MediaPlaybackActions
 import net.asksakis.massdroidv2.ui.launchPlayback
 import net.asksakis.massdroidv2.presentation.failureMessage
@@ -20,8 +21,6 @@ import net.asksakis.massdroidv2.data.sendspin.OutputFineTune
 import net.asksakis.massdroidv2.data.sendspin.SyncMemberSetup
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import net.asksakis.massdroidv2.data.repository.DynamicQueueSource
-import net.asksakis.massdroidv2.data.repository.QueueTogglesCache
 import net.asksakis.massdroidv2.data.websocket.ConnectionState
 import net.asksakis.massdroidv2.data.websocket.needsConnect
 import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
@@ -32,7 +31,6 @@ import net.asksakis.massdroidv2.domain.model.GroupProviderOption
 import net.asksakis.massdroidv2.domain.model.Player
 import net.asksakis.massdroidv2.domain.player.RowPlayPause
 import net.asksakis.massdroidv2.domain.player.rowPlayPause
-import net.asksakis.massdroidv2.domain.model.PlayerConfig
 import net.asksakis.massdroidv2.domain.player.QueueTransfer
 import net.asksakis.massdroidv2.domain.player.QueueTransferOutcome
 import net.asksakis.massdroidv2.domain.player.userMessage
@@ -40,7 +38,6 @@ import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 import javax.inject.Inject
-import net.asksakis.massdroidv2.data.proximity.withRoomPlayer
 
 private const val TAG = "HomeVM"
 
@@ -56,9 +53,8 @@ class HomeViewModel @Inject constructor(
     private val proximityConfigStore: net.asksakis.massdroidv2.data.proximity.ProximityConfigStore,
     private val roomDetector: RoomDetector,
     private val sendspinManager: net.asksakis.massdroidv2.data.sendspin.SendspinManager,
-    private val queueTogglesCache: QueueTogglesCache,
     private val sleepTimerBridge: SleepTimerBridge,
-    val acoustic: net.asksakis.massdroidv2.data.sendspin.AcousticCalibrationCoordinator,
+    private val acoustic: net.asksakis.massdroidv2.data.sendspin.AcousticCalibrationCoordinator,
     private val groupAutoSync: net.asksakis.massdroidv2.data.sendspin.GroupAutoSync,
 ) : ViewModel() {
 
@@ -81,14 +77,7 @@ class HomeViewModel @Inject constructor(
     val connectionState = wsClient.connectionState
     val elapsedTime = playerRepository.elapsedTime
     val queueState = playerRepository.queueState
-    val queueAutoplayStates: StateFlow<Map<String, Boolean>> = queueTogglesCache.autoplayStates
-    val queueDynamicSources: StateFlow<Map<String, DynamicQueueSource>> = queueTogglesCache.dynamicSources
-
-    /** Whether crossfade is on, per queue. Empty on a server before MA 2.10. */
-    val queueCrossfadeStates: StateFlow<Map<String, Boolean>> = queueTogglesCache.crossfadeStates
     val sendspinClientId = settingsRepository.sendspinClientId
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    val sendspinAudioFormat = settingsRepository.sendspinAudioFormat
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     /** The fine-tune of the output the phone plays on; null when that output cannot be named. */
     val localOutputFineTune: StateFlow<OutputFineTune?> =
@@ -240,70 +229,19 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    suspend fun getPlayerConfig(playerId: String): PlayerConfig? {
-        return try {
-            playerRepository.getPlayerConfig(playerId)
-        } catch (e: Exception) {
-            Log.w(TAG, "getPlayerConfig failed: ${e.message}")
-            null
-        }
-    }
-
-    fun setAutoplayEnabled(queueId: String, enabled: Boolean) {
-        queueTogglesCache.setOptimistic(queueId, enabled)
-        viewModelScope.launch {
-            try {
-                musicRepository.setAutoplayEnabled(queueId, enabled)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Shown before the server answered, so a refused or lost command must put the
-                // switch back: otherwise it claims Autoplay is on and the queue just ends.
-                Log.w(TAG, "setAutoplayEnabled failed: ${e.message}")
-                queueTogglesCache.setOptimistic(queueId, !enabled)
-                _error.tryEmit(e.failureMessage(if (enabled) "Couldn't turn Autoplay on" else "Couldn't turn Autoplay off"))
-            }
-        }
-    }
-
-    /**
-     * Configuration of one queue: Autoplay, crossfade type, volume normalization, smart
-     * shuffle. Null on a server without queue config (MA 2.10 added it) or for an account
-     * that may not read it.
-     */
-    suspend fun getQueueSettings(queueId: String): net.asksakis.massdroidv2.domain.model.QueueSettings? =
-        musicRepository.getQueueSettings(queueId)
-
-    /** Change how Autoplay refills the queue, reporting whether the server accepted it. */
-    suspend fun setAutoplayConfig(queueId: String, mode: String, playlistUri: String?): Boolean =
-        musicRepository.setAutoplayConfig(queueId, mode, playlistUri)
-
-    /** Change one queue config value, reporting whether the server accepted it. */
-    suspend fun setQueueConfigValue(queueId: String, key: String, value: String): Boolean =
-        musicRepository.setQueueConfigValue(queueId, key, value)
-
-    /** Turn crossfade on or off for the queue, showing the change before the server echo. */
-    fun setCrossfadeEnabled(queueId: String, enabled: Boolean) {
-        queueTogglesCache.setCrossfadeOptimistic(queueId, enabled)
-        viewModelScope.launch {
-            try {
-                musicRepository.setCrossfadeEnabled(queueId, enabled)
-            } catch (e: Exception) {
-                // An RPC error here used to escape the scope and take the process with it,
-                // from a switch tap. The command can genuinely be refused (an older server
-                // does not have it at all), so put the switch back and say nothing louder.
-                Log.w(TAG, "crossfade toggle refused for $queueId: ${e.message}")
-                queueTogglesCache.setCrossfadeOptimistic(queueId, !enabled)
-            }
-        }
-    }
-
     /**
      * A member of a sync group for the Sync speakers sheet: its config and the setting that
      * moves it in time, resolved from the member's outputs as they are now.
      */
     suspend fun loadSyncMember(playerId: String): SyncMemberSetup {
-        val config = getPlayerConfig(playerId)
+        val config = try {
+            playerRepository.getPlayerConfig(playerId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "getPlayerConfig failed: ${e.message}")
+            null
+        }
         val player = players.value.firstOrNull { it.playerId == playerId }
         val delay = player?.let { MemberDelayResolver.resolve(it, config) } ?: MemberDelay.OnDevice
         return SyncMemberSetup(config, delay)
@@ -319,7 +257,7 @@ class HomeViewModel @Inject constructor(
             try {
                 playerRepository.savePlayerConfig(playerId, values)
                 true
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "savePlayerConfig failed: ${e.message}")
@@ -328,38 +266,7 @@ class HomeViewModel @Inject constructor(
         }.await()
 
     fun savePlayerConfig(playerId: String, values: Map<String, Any>) {
-        viewModelScope.launch {
-            try {
-                playerRepository.savePlayerConfig(playerId, values)
-                // Update local display name if changed
-                val newName = values["name"] as? String
-                if (newName != null) {
-                    playerRepository.renamePlayer(playerId, newName)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "savePlayerConfig failed: ${e.message}")
-            }
-        }
-    }
-
-    /**
-     * Point a Follow Me room at this player. Written to the proximity config immediately, the
-     * way the room setup screen writes it, so the Save button of the player settings dialog has
-     * nothing to do with it. The room keeps its calibration and the rooms this player already
-     * served are left alone (see withRoomPlayer).
-     */
-    fun assignPlayerToRoom(roomId: String, player: net.asksakis.massdroidv2.domain.model.Player) {
-        viewModelScope.launch {
-            proximityConfigStore.update {
-                it.withRoomPlayer(roomId, player.playerId, player.displayName)
-            }
-        }
-    }
-
-    fun setAudioFormat(format: net.asksakis.massdroidv2.domain.model.SendspinAudioFormat) {
-        viewModelScope.launch {
-            settingsRepository.setSendspinAudioFormat(format.name)
-        }
+        viewModelScope.launch { savePlayerConfigAndWait(playerId, values) }
     }
 
     /** Auto sync of a sync group's delays (debug builds only, see GroupAutoSync). */

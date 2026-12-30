@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.nowplaying
 
+import net.asksakis.massdroidv2.presentation.autoplayFailureMessage
+import net.asksakis.massdroidv2.domain.player.QueueToggleActions
 import net.asksakis.massdroidv2.domain.model.QueueState
 import kotlinx.coroutines.flow.update
 import net.asksakis.massdroidv2.data.lyrics.LyricsState
@@ -58,7 +60,6 @@ import net.asksakis.massdroidv2.domain.player.QueueTransfer
 import net.asksakis.massdroidv2.domain.player.QueueTransferOutcome
 import net.asksakis.massdroidv2.domain.player.userMessage
 import net.asksakis.massdroidv2.playback.OfflinePlayPausePolicy
-import net.asksakis.massdroidv2.domain.model.PlayerConfig
 import net.asksakis.massdroidv2.domain.model.QueueItem
 import net.asksakis.massdroidv2.domain.model.SendspinAudioFormat
 import net.asksakis.massdroidv2.domain.model.Track
@@ -70,7 +71,6 @@ import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
 import net.asksakis.massdroidv2.domain.repository.PartyRepository
 import net.asksakis.massdroidv2.domain.repository.SmartPlaylistRepository
 import javax.inject.Inject
-import net.asksakis.massdroidv2.data.proximity.withRoomPlayer
 import net.asksakis.massdroidv2.data.repository.DynamicQueueSource
 import net.asksakis.massdroidv2.ui.components.autoplayRefillText
 import net.asksakis.massdroidv2.ui.components.message
@@ -184,17 +184,15 @@ class NowPlayingViewModel @Inject constructor(
     private val queueModes: QueueModeActions,
     private val sendspinManager: net.asksakis.massdroidv2.data.sendspin.SendspinManager,
     private val volumeCoordinator: net.asksakis.massdroidv2.data.sendspin.SendspinVolumeCoordinator,
-    val acoustic: net.asksakis.massdroidv2.data.sendspin.AcousticCalibrationCoordinator,
+    private val acoustic: net.asksakis.massdroidv2.data.sendspin.AcousticCalibrationCoordinator,
     val sleepTimerBridge: SleepTimerBridge,
     private val queueTogglesCache: net.asksakis.massdroidv2.data.repository.QueueTogglesCache,
-    private val proximityConfigStore: net.asksakis.massdroidv2.data.proximity.ProximityConfigStore
+    private val queueToggles: QueueToggleActions
 ) : ViewModel() {
 
     val selectedPlayer = playerRepository.selectedPlayer
     val allPlayers: StateFlow<List<net.asksakis.massdroidv2.domain.model.Player>> = playerRepository.players
     val queueState = playerRepository.queueState
-    val queueAutoplayStates: StateFlow<Map<String, Boolean>> = queueTogglesCache.autoplayStates
-    val queueDynamicSources: StateFlow<Map<String, DynamicQueueSource>> = queueTogglesCache.dynamicSources
 
     /** The Autoplay button of the playing queue; null while there is no queue. */
     val autoplayButton: StateFlow<AutoplayButtonState?> = combine(
@@ -214,8 +212,6 @@ class NowPlayingViewModel @Inject constructor(
         }
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** Whether crossfade is on, per queue. Empty on a server before MA 2.10. */
-    val queueCrossfadeStates: StateFlow<Map<String, Boolean>> = queueTogglesCache.crossfadeStates
     val elapsedTime = playerRepository.elapsedTime
     val sendspinClientId = settingsRepository.sendspinClientId
 
@@ -231,22 +227,6 @@ class NowPlayingViewModel @Inject constructor(
     )
     val sendspinAudioFormat = settingsRepository.sendspinAudioFormat
     val sendspinSyncHistory = sendspinManager.syncHistory
-
-    /** Follow Me rooms, so the player settings dialog can show which room this player serves. */
-    val proximityConfig = proximityConfigStore.config
-
-    /**
-     * Point a Follow Me room at this player. Written to the proximity config immediately, the
-     * way the room setup screen writes it. The room keeps its calibration and the rooms this
-     * player already served are left alone (see withRoomPlayer).
-     */
-    fun assignPlayerToRoom(roomId: String, player: net.asksakis.massdroidv2.domain.model.Player) {
-        viewModelScope.launch {
-            proximityConfigStore.update {
-                it.withRoomPlayer(roomId, player.playerId, player.displayName)
-            }
-        }
-    }
 
     private val _blockedArtistUris = MutableStateFlow<Set<String>>(emptySet())
     val blockedArtistUris: StateFlow<Set<String>> = _blockedArtistUris.asStateFlow()
@@ -1227,15 +1207,6 @@ class NowPlayingViewModel @Inject constructor(
         }
     }
 
-    suspend fun getPlayerConfig(playerId: String): PlayerConfig? {
-        return try {
-            playerRepository.getPlayerConfig(playerId)
-        } catch (e: Exception) {
-            Log.w(TAG, "getPlayerConfig failed: ${e.message}")
-            null
-        }
-    }
-
     fun startSongRadio(trackUri: String) =
         launchPlayback(playerRepository.requireSelectedPlayerId(), _error, "Couldn't start the radio") { playback.startRadio(it, trackUri) }
 
@@ -1252,89 +1223,12 @@ class NowPlayingViewModel @Inject constructor(
         val enabled = !state.enabled
         viewModelScope.launch {
             // The button is small and its two states are close in colour, so say what it did.
-            if (applyAutoplay(state.queueId, enabled)) {
-                _error.tryEmit(if (enabled) "Autoplay on" else "Autoplay off")
-            }
-        }
-    }
-
-    fun setAutoplayEnabled(queueId: String, enabled: Boolean) {
-        viewModelScope.launch { applyAutoplay(queueId, enabled) }
-    }
-
-    /** Turns Autoplay on or off, showing it at once; returns whether the server took it. */
-    private suspend fun applyAutoplay(queueId: String, enabled: Boolean): Boolean {
-        queueTogglesCache.setOptimistic(queueId, enabled)
-        return try {
-            musicRepository.setAutoplayEnabled(queueId, enabled)
-            true
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Shown before the server answered, so a refused or lost command must put the
-            // switch back: otherwise it claims Autoplay is on and the queue just ends.
-            Log.w(TAG, "setAutoplayEnabled failed: ${e.message}")
-            queueTogglesCache.setOptimistic(queueId, !enabled)
-            _error.tryEmit(e.failureMessage(if (enabled) "Couldn't turn Autoplay on" else "Couldn't turn Autoplay off"))
-            false
-        }
-    }
-
-    fun setAudioFormat(format: net.asksakis.massdroidv2.domain.model.SendspinAudioFormat) {
-        viewModelScope.launch {
-            settingsRepository.setSendspinAudioFormat(format.name)
-        }
-    }
-
-    /**
-     * Configuration of one queue, loaded on demand when the settings dialog opens:
-     * Autoplay, crossfade type, volume normalization, smart shuffle.
-     *
-     * Null covers both "this server predates MA 2.10" and "this account may not read
-     * queue config", and the dialog leaves those settings out in either case.
-     */
-    suspend fun getQueueSettings(queueId: String): net.asksakis.massdroidv2.domain.model.QueueSettings? =
-        musicRepository.getQueueSettings(queueId)
-
-    /** Change one queue config value, reporting whether the server accepted it. */
-    suspend fun setQueueConfigValue(queueId: String, key: String, value: String): Boolean =
-        musicRepository.setQueueConfigValue(queueId, key, value)
-
-    /** Turn crossfade on or off for the queue, showing the change before the server echo. */
-    fun setCrossfadeEnabled(queueId: String, enabled: Boolean) {
-        queueTogglesCache.setCrossfadeOptimistic(queueId, enabled)
-        viewModelScope.launch {
-            try {
-                musicRepository.setCrossfadeEnabled(queueId, enabled)
-            } catch (e: Exception) {
-                // An RPC error here used to escape the scope and take the process with it,
-                // from a switch tap. The command can genuinely be refused (an older server
-                // does not have it at all), so put the switch back and say nothing louder.
-                Log.w(TAG, "crossfade toggle refused for $queueId: ${e.message}")
-                queueTogglesCache.setCrossfadeOptimistic(queueId, !enabled)
-            }
-        }
-    }
-
-    /**
-     * Save a new Autoplay strategy and report whether the server took it, so the dialog
-     * can put the selector back if a non-admin account was refused.
-     */
-    suspend fun setAutoplayConfig(queueId: String, mode: String, playlistUri: String?): Boolean =
-        musicRepository.setAutoplayConfig(queueId, mode, playlistUri)
-
-    fun savePlayerConfig(playerId: String, values: Map<String, Any>) {
-        viewModelScope.launch {
-            try {
-                playerRepository.savePlayerConfig(playerId, values)
-                val newName = values["name"] as? String
-                if (newName != null) {
-                    playerRepository.renamePlayer(playerId, newName)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "savePlayerConfig failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't save the settings"))
-            }
+            _error.tryEmit(
+                queueToggles.setAutoplay(state.queueId, enabled).fold(
+                    onSuccess = { if (enabled) "Autoplay on" else "Autoplay off" },
+                    onFailure = { it.autoplayFailureMessage(enabled) },
+                )
+            )
         }
     }
 

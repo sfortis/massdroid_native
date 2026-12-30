@@ -156,6 +156,10 @@ data class QueueSettings(
     val volumeNormalization: QueueChoice? = null,
     val smartShuffle: QueueChoice? = null
 ) {
+    /** The settings that are a plain choice, the ones this queue has. */
+    val choices: List<QueueChoice>
+        get() = listOfNotNull(crossfadeMode, volumeNormalization, smartShuffle)
+
     /**
      * The same settings with [choice] in place of the entry it belongs to, so a caller
      * showing a new selection does not have to know which field holds it.

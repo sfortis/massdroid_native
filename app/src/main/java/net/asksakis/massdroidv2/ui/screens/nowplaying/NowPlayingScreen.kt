@@ -1,5 +1,8 @@
 package net.asksakis.massdroidv2.ui.screens.nowplaying
 
+import net.asksakis.massdroidv2.ui.components.PlayerSettingsViewModel
+import net.asksakis.massdroidv2.ui.components.PlayerSettingsDialog
+import kotlinx.coroutines.flow.merge
 import net.asksakis.massdroidv2.ui.components.TransferQueueSheet
 import net.asksakis.massdroidv2.domain.player.transferTargets
 import androidx.compose.animation.AnimatedVisibility
@@ -118,7 +121,8 @@ fun NowPlayingScreen(
      * navigation destination (Players screen, a widget tap), where nothing else pads it.
      */
     topBarInsets: WindowInsets = WindowInsets(0, 0, 0, 0),
-    viewModel: NowPlayingViewModel = hiltViewModel()
+    viewModel: NowPlayingViewModel = hiltViewModel(),
+    playerSettings: PlayerSettingsViewModel = hiltViewModel()
 ) {
     var showQueueSheet by rememberSaveable { mutableStateOf(false) }
     var showParty by rememberSaveable { mutableStateOf(false) }
@@ -264,7 +268,7 @@ fun NowPlayingScreen(
     }
 
     LaunchedEffect(Unit) {
-        viewModel.error.collectLatest { message ->
+        merge(viewModel.error, playerSettings.messages).collectLatest { message ->
             snackbarHostState.showSnackbar(message)
         }
     }
@@ -572,40 +576,9 @@ fun NowPlayingScreen(
 
     player?.let { currentPlayer ->
         if (showPlayerSettingsDialog) {
-            val ssClientId by viewModel.sendspinClientId.collectAsStateWithLifecycle(initialValue = viewModel.cachedSendspinClientId)
-            val audioFormat by viewModel.sendspinAudioFormat.collectAsStateWithLifecycle(initialValue = viewModel.cachedSendspinAudioFormat)
-            val autoplayStates by viewModel.queueAutoplayStates.collectAsStateWithLifecycle()
-            val dynamicSources by viewModel.queueDynamicSources.collectAsStateWithLifecycle()
-            val crossfadeStates by viewModel.queueCrossfadeStates.collectAsStateWithLifecycle()
-            val proximityConfig by viewModel.proximityConfig.collectAsStateWithLifecycle()
-
-            net.asksakis.massdroidv2.ui.components.PlayerSettingsDialog(
+            PlayerSettingsDialog(
                 player = currentPlayer,
-                initialAutoplayEnabled = autoplayStates[currentPlayer.playerId] ?: false,
-                dynamicSource = dynamicSources[currentPlayer.playerId],
-                isSendspinPlayer = currentPlayer.provider == "sendspin",
-                isLocalPlayer = ssClientId != null && currentPlayer.playerId == ssClientId,
-                initialAudioFormat = net.asksakis.massdroidv2.domain.model.SendspinAudioFormat.fromStored(audioFormat),
-                onLoadConfig = { viewModel.getPlayerConfig(it) },
-                onSave = { id, values -> viewModel.savePlayerConfig(id, values) },
-                onAutoplayEnabledChanged = { viewModel.setAutoplayEnabled(currentPlayer.playerId, it) },
-                onLoadQueueSettings = { queueId -> viewModel.getQueueSettings(queueId) },
-                onAutoplayChanged = { mode, playlistUri ->
-                    viewModel.setAutoplayConfig(currentPlayer.playerId, mode, playlistUri)
-                },
-                initialCrossfadeEnabled = crossfadeStates[currentPlayer.playerId],
-                onCrossfadeEnabledChanged = {
-                    viewModel.setCrossfadeEnabled(currentPlayer.playerId, it)
-                },
-                onQueueConfigChanged = { key, value ->
-                    viewModel.setQueueConfigValue(currentPlayer.playerId, key, value)
-                },
-                onAudioFormatChanged = { viewModel.setAudioFormat(it) },
-                acoustic = viewModel.acoustic,
-                rooms = proximityConfig.rooms,
-                onAssignRoom = { roomId ->
-                    viewModel.assignPlayerToRoom(roomId, currentPlayer)
-                },
+                viewModel = playerSettings,
                 onDismiss = { showPlayerSettingsDialog = false }
             )
         }

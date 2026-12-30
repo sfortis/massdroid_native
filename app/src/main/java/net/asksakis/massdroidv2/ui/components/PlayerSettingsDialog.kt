@@ -1,6 +1,8 @@
 package net.asksakis.massdroidv2.ui.components
 
-import android.util.Log
+import net.asksakis.massdroidv2.presentation.playersettings.QueueSwitches
+import net.asksakis.massdroidv2.presentation.playersettings.PlayerSettingsState
+import net.asksakis.massdroidv2.presentation.playersettings.PlayerSettingsEditor
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,7 +51,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.data.proximity.RoomConfig
 import net.asksakis.massdroidv2.data.repository.DynamicQueueSource
 import net.asksakis.massdroidv2.data.sendspin.AcousticCalibrationCoordinator
@@ -72,7 +72,6 @@ import net.asksakis.massdroidv2.domain.model.AutoplayConfig
 import net.asksakis.massdroidv2.domain.model.CrossfadeMode
 import net.asksakis.massdroidv2.domain.model.FormatOption
 import net.asksakis.massdroidv2.domain.model.Player
-import net.asksakis.massdroidv2.domain.model.PlayerConfig
 import net.asksakis.massdroidv2.domain.model.QueueChoice
 import net.asksakis.massdroidv2.domain.model.QueueConfigOption
 import net.asksakis.massdroidv2.domain.model.QueueSettings
@@ -83,216 +82,15 @@ import net.asksakis.massdroidv2.domain.repository.SettingsRepository
 @Composable
 fun PlayerSettingsDialog(
     player: Player,
-    initialAutoplayEnabled: Boolean?,
-    isSendspinPlayer: Boolean = false,
-    isLocalPlayer: Boolean = false,
-    initialAudioFormat: SendspinAudioFormat = SendspinAudioFormat.AUTOMATIC,
-    onLoadConfig: suspend (playerId: String) -> PlayerConfig?,
-    onSave: (playerId: String, values: Map<String, Any>) -> Unit,
-    onAutoplayEnabledChanged: ((enabled: Boolean) -> Unit)?,
-    /** Set while the queue is dynamic: the server refills it, so Autoplay is shown locked. */
-    dynamicSource: DynamicQueueSource? = null,
-    /**
-     * Whether crossfade is on for this player's queue, or null on a server that keeps
-     * crossfade in the player config (before MA 2.10), where the mode carries the off.
-     */
-    initialCrossfadeEnabled: Boolean? = null,
-    /** Turn crossfade on or off. Needs no admin rights: it is queue state, not config. */
-    onCrossfadeEnabledChanged: ((enabled: Boolean) -> Unit)? = null,
-    /**
-     * Configuration of this player's queue, or null to leave those settings out (a server
-     * before MA 2.10, or an account that may not read queue config).
-     */
-    onLoadQueueSettings: (suspend (queueId: String) -> QueueSettings?)? = null,
-    /**
-     * Apply one queue config value. Returns false when the server refused it, which is
-     * what a non-admin account gets, and the control then goes back to what it was.
-     */
-    onQueueConfigChanged: (suspend (key: String, value: String) -> Boolean)? = null,
-    /**
-     * Apply a new Autoplay strategy. Returns false when the server refused it, which is
-     * what a non-admin account gets, and the selector then goes back to what it was.
-     */
-    onAutoplayChanged: (suspend (mode: String, playlistUri: String?) -> Boolean)? = null,
-    onAudioFormatChanged: ((SendspinAudioFormat) -> Unit)? = null,
-    acoustic: AcousticCalibrationCoordinator? = null,
-    /**
-     * Follow Me rooms as they are configured now. While it is empty, which is the case until
-     * the first room has been set up, the room control is left out of the dialog.
-     */
-    rooms: List<RoomConfig> = emptyList(),
-    /**
-     * Point one of [rooms] at this player. The assignment is written when it is picked, not on
-     * Save, because it is app state rather than player config.
-     */
-    onAssignRoom: ((roomId: String) -> Unit)? = null,
+    viewModel: PlayerSettingsViewModel,
     onDismiss: () -> Unit
 ) {
-    // Key all remembered state on player.playerId so swapping the dialog
-    // target player (without dismissing first) clears everything instead of
-    // carrying over name/format/load-state from the previous player.
-    var isLoading by remember(player.playerId) { mutableStateOf(true) }
-    var name by remember(player.playerId) { mutableStateOf(player.displayName) }
-    var crossfadeMode by remember(player.playerId) { mutableStateOf(CrossfadeMode.DISABLED) }
-    var volumeNormalization by remember(player.playerId) { mutableStateOf(false) }
-    var crossfadeOn by remember(player.playerId, initialCrossfadeEnabled) {
-        mutableStateOf(initialCrossfadeEnabled ?: false)
-    }
-    var autoplayOn by remember(player.playerId, initialAutoplayEnabled) {
-        mutableStateOf(initialAutoplayEnabled ?: false)
-    }
-    var selectedFormatValue by remember(player.playerId) { mutableStateOf<String?>(null) }
-    var formatOptions by remember(player.playerId) {
-        mutableStateOf<List<net.asksakis.massdroidv2.domain.model.FormatOption>>(emptyList())
-    }
-    // Exact config key for the format (plain or protocol-wrapped), carried from the load
-    // so the save lands on universal players too.
-    var formatKey by remember(player.playerId) { mutableStateOf<String?>(null) }
-    var audioFormat by remember(player.playerId, initialAudioFormat) { mutableStateOf(initialAudioFormat) }
-    // Generic per-provider output codec (MA `output_codec`, e.g. Sonos flac/mp3/aac/wav).
-    var outputCodec by remember(player.playerId) { mutableStateOf<String?>(null) }
-    var outputCodecOptions by remember(player.playerId) {
-        mutableStateOf<List<net.asksakis.massdroidv2.domain.model.FormatOption>>(emptyList())
-    }
-    // Output channel mix (MA `output_channels`: stereo/left/right/mono), shown for any
-    // player whose config exposes it. The key is carried from the load because a
-    // universal player wraps it per output protocol; the loaded value is kept so Save
-    // only writes it when it changed (the server reloads the player on that write).
-    var outputChannels by remember(player.playerId) { mutableStateOf<String?>(null) }
-    var loadedOutputChannels by remember(player.playerId) { mutableStateOf<String?>(null) }
-    var outputChannelsKey by remember(player.playerId) { mutableStateOf<String?>(null) }
-    var outputChannelsOptions by remember(player.playerId) {
-        mutableStateOf<List<net.asksakis.massdroidv2.domain.model.FormatOption>>(emptyList())
-    }
-    // Server-side spec field sendspin_static_delay (per-player config).
-    // Range 0..5000, positive compensates for known external delay (spec
-    // sign). Only available on MA servers with PR #3689 deployed; otherwise
-    // the load returns null and the row stays hidden.
-    var staticDelayMs by remember(player.playerId) { mutableIntStateOf(0) }
-    var hasServerStaticDelay by remember(player.playerId) { mutableStateOf(false) }
-    // Exact config key for the static delay (plain or protocol-wrapped), carried
-    // from the loaded config so the save lands on wrapped players too.
-    var staticDelayKey by remember(player.playerId) { mutableStateOf<String?>(null) }
-    // Server-side per-player Sendspin sync delay (MA "Sync delay (ms)", range
-    // -1000..1000, positive = play later). Tunable on REMOTE sendspin receivers
-    // for acoustic alignment; the exact config key varies per player so it is
-    // carried from the loaded config. Hidden when the player does not expose it.
-    var syncDelayServerMs by remember(player.playerId) { mutableIntStateOf(0) }
-    var syncDelayKey by remember(player.playerId) { mutableStateOf<String?>(null) }
-    var syncDelayDefault by remember(player.playerId) { mutableIntStateOf(0) }
-    var hasServerSyncDelay by remember(player.playerId) { mutableStateOf(false) }
-    var queueSettings by remember(player.playerId) { mutableStateOf<QueueSettings?>(null) }
-    val scope = rememberCoroutineScope()
-
-    // Loaded separately from the player config: from MA 2.10 these are queue
-    // configuration, and a server that does not have them (or an account that may not
-    // read them) simply leaves this null while the rest of the dialog still works.
-    LaunchedEffect(player.playerId, onLoadQueueSettings) {
-        queueSettings = onLoadQueueSettings?.invoke(player.playerId)
-    }
-
-    /**
-     * Show a new queue setting at once, then keep it only if the server accepted it.
-     * Writing queue config needs an admin account, so a refusal is a normal outcome and
-     * must not leave the dialog claiming a change that did not happen.
-     *
-     * These apply immediately rather than on Save, like the Autoplay source does and
-     * unlike the player config below, because they are not part of the batch the Save
-     * button sends.
-     */
-    fun applyQueueChoice(choice: QueueChoice, value: String) {
-        if (value == choice.value) return
-        queueSettings = queueSettings?.with(choice.copy(value = value))
-        scope.launch {
-            if (onQueueConfigChanged?.invoke(choice.key, value) != true) {
-                // Only this one setting goes back. Restoring a whole snapshot would also
-                // undo a different chip the listener tapped while this call was in flight,
-                // leaving the screen disagreeing with the server about that one.
-                queueSettings = queueSettings?.with(choice)
-            }
-        }
-    }
-
-    LaunchedEffect(player.playerId) {
-        val loaded = onLoadConfig(player.playerId)
-        if (loaded != null) {
-            name = loaded.name.ifBlank { player.displayName }
-            crossfadeMode = loaded.crossfadeMode
-            volumeNormalization = loaded.volumeNormalization
-            formatOptions = loaded.sendspinFormatOptions
-            formatKey = loaded.sendspinFormatKey
-            selectedFormatValue = loaded.sendspinFormat
-            outputCodecOptions = loaded.outputCodecOptions
-            // Fall back to the first option so the shown selection always matches what Save persists,
-            // even if the server didn't report a current value.
-            outputCodec = loaded.outputCodec ?: loaded.outputCodecOptions.firstOrNull()?.value
-            outputChannelsOptions = loaded.outputChannelsOptions
-            outputChannelsKey = loaded.outputChannelsKey
-            loadedOutputChannels = loaded.outputChannels
-            outputChannels = loaded.outputChannels ?: loaded.outputChannelsOptions.firstOrNull()?.value
-            val loadedStaticDelay = loaded.sendspinStaticDelayMs
-            if (!isLocalPlayer && loadedStaticDelay != null) {
-                hasServerStaticDelay = true
-                staticDelayMs = loadedStaticDelay
-                staticDelayKey = loaded.sendspinStaticDelayKey
-            }
-            if (!isLocalPlayer && loaded.sendspinSyncDelayKey != null) {
-                hasServerSyncDelay = true
-                syncDelayKey = loaded.sendspinSyncDelayKey
-                syncDelayServerMs = loaded.sendspinSyncDelayMs ?: 0
-                syncDelayDefault = loaded.sendspinSyncDelayDefault ?: 0
-            }
-            Log.d("PlayerSettings", "Loaded: provider=${player.provider} format=${loaded.sendspinFormat} options=${loaded.sendspinFormatOptions.map { it.value }}")
-        }
-        isLoading = false
-    }
-
-    // Debounced server push for remote sendspin players. Triggered only when
-    // the server advertises the config key so we don't fire into v2.8.6
-    // servers that silently ignore the key.
-    if (hasServerStaticDelay) {
-        LaunchedEffect(player.playerId, isLoading) {
-            if (isLoading) return@LaunchedEffect
-            @OptIn(kotlinx.coroutines.FlowPreview::class)
-            androidx.compose.runtime.snapshotFlow { staticDelayMs }
-                .drop(1)
-                .debounce(250L)
-                .collect { v ->
-                    // Use the discovered key so the save lands on protocol-wrapped
-                    // players too; fall back to the plain key for safety.
-                    onSave(player.playerId, mapOf((staticDelayKey ?: "sendspin_static_delay") to v))
-                }
-        }
-    }
-
-    // Debounced server push of the per-player Sendspin sync delay. Writes the
-    // exact discovered key so it lands on plain and protocol-wrapped players
-    // alike; MA applies it to the running sync group for live tuning.
-    if (hasServerSyncDelay) {
-        LaunchedEffect(player.playerId, isLoading) {
-            if (isLoading) return@LaunchedEffect
-            @OptIn(kotlinx.coroutines.FlowPreview::class)
-            androidx.compose.runtime.snapshotFlow { syncDelayServerMs }
-                .drop(1)
-                .debounce(250L)
-                .collect { v ->
-                    syncDelayKey?.let { onSave(player.playerId, mapOf(it to v)) }
-                }
-        }
-    }
-
-    /**
-     * Show a new Autoplay source at once, then keep it only if the server accepted it.
-     * Writing queue config needs an admin account, so a refusal is a normal outcome and
-     * must not leave the UI claiming a change that did not happen.
-     */
-    suspend fun applyAutoplaySource(config: AutoplayConfig, mode: String, playlistUri: String?) {
-        val previous = queueSettings
-        queueSettings = previous?.copy(autoplay = config.copy(mode = mode, playlistUri = playlistUri))
-        if (onAutoplayChanged?.invoke(mode, playlistUri) != true) {
-            queueSettings = previous
-        }
-    }
+    val editor = remember(player.playerId) { viewModel.editorFor(player) }
+    LaunchedEffect(editor) { editor.load() }
+    val settings by editor.state.collectAsStateWithLifecycle()
+    // Null until the first answer, so no switch is drawn "off" before it is known.
+    val switches by editor.queueSwitches.collectAsStateWithLifecycle(initialValue = null)
+    val rooms by viewModel.rooms.collectAsStateWithLifecycle()
 
     // BasicAlertDialog + custom layout so the action buttons don't eat the
     // vertical space that the Material3 AlertDialog reserves for its default
@@ -335,7 +133,7 @@ fun PlayerSettingsDialog(
                         .padding(horizontal = SETTINGS_ROW_INSET)
                         .padding(bottom = 16.dp)
                 )
-                if (isLoading) {
+                if (settings.loading) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -370,150 +168,38 @@ fun PlayerSettingsDialog(
                     // appeared to undo changes that had already been written. The player
                     // group comes first: it is what the dialog is named after, and the
                     // name field that heads it is always there.
-                    val queue = queueSettings
-                    val queueCrossfade = queue?.crossfadeMode
-                    val hasQueueSection = initialAutoplayEnabled != null ||
-                        queueCrossfade != null ||
-                        queue?.volumeNormalization != null ||
-                        queue?.smartShuffle != null
-
                     SettingsSectionHeader("Player", caption = "Saved with the Save button")
-
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Player name") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = SETTINGS_ROW_INSET, vertical = 4.dp)
-                    )
-
-                    // Where this server still keeps them: before MA 2.10 both are player
-                    // config, saved with the button below rather than on selection, so
-                    // they belong in this group and not the queue one.
-                    if (queueCrossfade == null) {
-                        SettingsChoiceRow(
-                            title = "Crossfade",
-                            icon = Icons.Default.GraphicEq,
-                            options = CrossfadeMode.entries.map {
-                                QueueConfigOption(value = it.apiValue, title = it.label)
-                            },
-                            selectedValue = crossfadeMode.apiValue,
-                            onSelect = { value -> crossfadeMode = CrossfadeMode.fromApi(value) }
-                        )
-                    }
-
-                    if (queue?.volumeNormalization == null) {
-                        SettingsSwitchRow(
-                            title = "Volume normalization",
-                            icon = Icons.AutoMirrored.Filled.VolumeUp,
-                            checked = volumeNormalization,
-                            onCheckedChange = { volumeNormalization = it }
-                        )
-                    }
-
-                    // Which source channels this player renders. It is a setting of the
-                    // player and stays with it in and out of groups, which is how two
-                    // speakers become a stereo pair: one set to left, the other to right.
-                    if (outputChannelsOptions.isNotEmpty()) {
-                        SettingsChoiceRow(
-                            title = "Output channels",
-                            icon = Icons.Default.SurroundSound,
-                            options = outputChannelsOptions.map {
-                                QueueConfigOption(
-                                    value = it.value,
-                                    title = outputChannelsShortTitle(it.value, outputChannelsOptions)
-                                )
-                            },
-                            selectedValue = outputChannels,
-                            onSelect = { outputChannels = it }
-                        )
-                    }
-
-                    // Offered wherever the config has it: a universal player carries the
-                    // Sendspin format under its protocol entry and is not provider "sendspin".
-                    if (formatOptions.isNotEmpty()) {
-                        AudioFormatRow(
-                            formatOptions = formatOptions,
-                            selectedValue = selectedFormatValue ?: SendspinAudioFormat.SERVER_AUTOMATIC,
-                            isLocalPlayer = isLocalPlayer,
-                            onSelect = { selectedFormatValue = it }
-                        )
-                    }
-
-                    // Generic per-provider output codec (e.g. Sonos: flac/mp3/aac/wav).
-                    // Shown for any non-Sendspin player whose MA config exposes it.
-                    if (!isSendspinPlayer && outputCodecOptions.isNotEmpty()) {
-                        SettingsChoiceRow(
-                            title = "Output codec",
-                            icon = Icons.Default.AudioFile,
-                            options = outputCodecOptions.map {
-                                QueueConfigOption(value = it.value, title = it.title)
-                            },
-                            selectedValue = outputCodec ?: outputCodecOptions.firstOrNull()?.value,
-                            onSelect = { outputCodec = it }
-                        )
-                    }
-
+                    PlayerSection(settings, editor)
                     // Delays and calibration are for the rare occasion when a room is out
                     // of step, so they stay folded away rather than filling the dialog
                     // every time someone opens it to rename a player. The phone's own
                     // player gets the Sync row for the output it plays on; a remote
                     // player gets the delays its server config offers.
-                    if (isLocalPlayer && acoustic != null) {
-                        LocalSyncRow(acoustic)
-                    } else if (hasServerStaticDelay || hasServerSyncDelay) {
+                    if (settings.isLocalPlayer) {
+                        LocalSyncRow(viewModel.acoustic)
+                    } else if (settings.staticDelayMs != null || settings.syncDelayMs != null) {
                         RemoteTimingRow(
-                            staticDelayMs = staticDelayMs.takeIf { hasServerStaticDelay },
-                            onStaticDelayChange = { staticDelayMs = it },
-                            syncDelayMs = syncDelayServerMs.takeIf { hasServerSyncDelay },
-                            syncDelayDefaultMs = syncDelayDefault,
-                            onSyncDelayChange = { syncDelayServerMs = it }
+                            staticDelayMs = settings.staticDelayMs,
+                            onStaticDelayChange = editor::setStaticDelay,
+                            syncDelayMs = settings.syncDelayMs,
+                            syncDelayDefaultMs = settings.syncDelayDefaultMs,
+                            onSyncDelayChange = editor::setSyncDelay
                         )
                     }
 
-                    if (hasQueueSection) {
+                    switches?.let {
                         SettingsSectionDivider()
                         SettingsSectionHeader("Queue", caption = "Changes apply immediately")
-                        QueueChoiceRows(
-                            queue = queue,
-                            // initialCrossfadeEnabled stays null until the queue toggles are
-                            // seeded. Drawing the switch then would show "off" over a
-                            // crossfade that may be on, so the row waits for a real answer.
-                            // The player-config pair does NOT step in meanwhile: on a server
-                            // that keeps crossfade on the queue, that key is dead.
-                            crossfadeOn = crossfadeOn.takeIf {
-                                onCrossfadeEnabledChanged != null && initialCrossfadeEnabled != null
-                            },
-                            onCrossfadeToggle = {
-                                crossfadeOn = it
-                                onCrossfadeEnabledChanged?.invoke(it)
-                            },
-                            onChoice = { choice, value -> applyQueueChoice(choice, value) }
-                        )
-                        if (initialAutoplayEnabled != null) {
-                            AutoplayRow(
-                                autoplayOn = autoplayOn,
-                                dynamicSource = dynamicSource,
-                                sourceConfig = queue?.autoplay
-                                    ?.takeIf { autoplayOn && onAutoplayChanged != null },
-                                onToggle = {
-                                    autoplayOn = it
-                                    // Sent now rather than on Save, so the whole group
-                                    // behaves the one way its heading promises.
-                                    onAutoplayEnabledChanged?.invoke(it)
-                                },
-                                onSourceChanged = { config, mode, playlistUri ->
-                                    applyAutoplaySource(config, mode, playlistUri)
-                                }
-                            )
-                        }
+                        QueueSection(settings.queue, it, editor)
                     }
 
-                    if (rooms.isNotEmpty() && onAssignRoom != null) {
+                    if (rooms.isNotEmpty()) {
                         SettingsSectionDivider()
-                        FollowMeRoomSection(player = player, rooms = rooms, onAssignRoom = onAssignRoom)
+                        FollowMeRoomSection(
+                            player = player,
+                            rooms = rooms,
+                            onAssignRoom = { roomId -> viewModel.assignRoom(roomId, player) }
+                        )
                     }
                     }
                 }
@@ -527,57 +213,107 @@ fun PlayerSettingsDialog(
                     MdTextButton(onClick = onDismiss) { Text("Cancel") }
                     MdTextButton(
                         onClick = {
-                            val values = mutableMapOf<String, Any>()
-                            // Only where they still live on the player. From MA 2.10 both
-                            // are queue config, already applied on selection, and sending
-                            // them here would write keys the server no longer knows.
-                            if (queueSettings?.crossfadeMode == null) {
-                                values["smart_fades_mode"] = crossfadeMode.apiValue
-                            }
-                            if (queueSettings?.volumeNormalization == null) {
-                                values["volume_normalization"] = volumeNormalization
-                            }
-                            if (name.isNotBlank() && name.trim() != player.displayName) {
-                                values["name"] = name.trim()
-                            }
-                            val newFormat = selectedFormatValue
-                            val newFormatKey = formatKey
-                            if (newFormatKey != null && newFormat != null) {
-                                values[newFormatKey] = newFormat
-                                if (isLocalPlayer) {
-                                    val localFormat = when {
-                                        newFormat == SendspinAudioFormat.SERVER_AUTOMATIC -> SendspinAudioFormat.AUTOMATIC
-                                        newFormat.startsWith("opus") -> SendspinAudioFormat.OPUS
-                                        newFormat.startsWith("flac") -> SendspinAudioFormat.FLAC
-                                        newFormat.startsWith("pcm") -> SendspinAudioFormat.PCM
-                                        else -> null
-                                    }
-                                    if (localFormat != null) onAudioFormatChanged?.invoke(localFormat)
-                                }
-                            }
-                            if (!isSendspinPlayer && outputCodecOptions.isNotEmpty()) {
-                                outputCodec?.let { values["output_codec"] = it }
-                            }
-                            // Writing this entry makes the server reload the player, so it
-                            // goes out only when the listener actually changed it.
-                            val channelsKey = outputChannelsKey
-                            val newChannels = outputChannels
-                            if (channelsKey != null && newChannels != null && newChannels != loadedOutputChannels) {
-                                values[channelsKey] = newChannels
-                            }
-                            // On MA 2.10 crossfade and volume normalization are queue config
-                            // and already applied, so this map can be empty. Sending it would
-                            // fire an admin-gated command for nothing, and a non-admin would
-                            // get the permission notice for a write they never made.
-                            if (values.isNotEmpty()) onSave(player.playerId, values)
+                            editor.save()
                             onDismiss()
                         },
-                        enabled = !isLoading
+                        enabled = !settings.loading
                     ) { Text("Save") }
                 }
             }
         }
     }
+}
+
+/** The player settings that wait for the Save button. One the server does not offer is left out. */
+@Composable
+private fun PlayerSection(settings: PlayerSettingsState, editor: PlayerSettingsEditor) {
+    // The typed text stays here: a field fed back through a flow lags behind the keyboard and
+    // loses characters.
+    var name by remember(editor) { mutableStateOf(settings.name) }
+    OutlinedTextField(
+        value = name,
+        onValueChange = {
+            name = it
+            editor.setName(it)
+        },
+        label = { Text("Player name") },
+        singleLine = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = SETTINGS_ROW_INSET, vertical = 4.dp)
+    )
+
+    settings.crossfadeMode?.let { mode ->
+        SettingsChoiceRow(
+            title = "Crossfade",
+            icon = Icons.Default.GraphicEq,
+            options = CrossfadeMode.entries.map { QueueConfigOption(value = it.apiValue, title = it.label) },
+            selectedValue = mode.apiValue,
+            onSelect = { value -> editor.setCrossfadeMode(CrossfadeMode.fromApi(value)) }
+        )
+    }
+
+    settings.volumeNormalization?.let { on ->
+        SettingsSwitchRow(
+            title = "Volume normalization",
+            icon = Icons.AutoMirrored.Filled.VolumeUp,
+            checked = on,
+            onCheckedChange = editor::setVolumeNormalization
+        )
+    }
+
+    // Which source channels this player renders. It is a setting of the player and stays with
+    // it in and out of groups, which is how two speakers become a stereo pair: one set to left,
+    // the other to right.
+    settings.outputChannels?.let { channels ->
+        SettingsChoiceRow(
+            title = "Output channels",
+            icon = Icons.Default.SurroundSound,
+            options = channels.options.map {
+                QueueConfigOption(value = it.value, title = outputChannelsShortTitle(it.value, channels.options))
+            },
+            selectedValue = channels.value,
+            onSelect = editor::setOutputChannels
+        )
+    }
+
+    settings.sendspinFormat?.let { format ->
+        AudioFormatRow(
+            formatOptions = format.options,
+            selectedValue = format.value,
+            isLocalPlayer = settings.isLocalPlayer,
+            onSelect = editor::setSendspinFormat
+        )
+    }
+
+    // The codec MA streams to a player of another protocol, such as Sonos.
+    settings.outputCodec?.let { codec ->
+        SettingsChoiceRow(
+            title = "Output codec",
+            icon = Icons.Default.AudioFile,
+            options = codec.options.map { QueueConfigOption(value = it.value, title = it.title) },
+            selectedValue = codec.value,
+            onSelect = editor::setOutputCodec
+        )
+    }
+}
+
+/** What belongs to the player's queue. Each change is sent the moment it is made. */
+@Composable
+private fun QueueSection(queue: QueueSettings?, switches: QueueSwitches, editor: PlayerSettingsEditor) {
+    QueueChoiceRows(
+        queue = queue,
+        crossfadeOn = switches.crossfadeOn,
+        onCrossfadeToggle = editor::setCrossfade,
+        onChoice = editor::setQueueChoice
+    )
+    AutoplayRow(
+        autoplayOn = switches.autoplayOn,
+        dynamicSource = switches.dynamicSource,
+        sourceConfig = queue?.autoplay?.takeIf { switches.autoplayOn },
+        onToggle = editor::setAutoplay,
+        onSourceChanged = editor::setAutoplaySource
+    )
 }
 
 /**
@@ -678,7 +414,7 @@ private fun AutoplayRow(
     dynamicSource: DynamicQueueSource?,
     sourceConfig: AutoplayConfig?,
     onToggle: (Boolean) -> Unit,
-    onSourceChanged: suspend (config: AutoplayConfig, mode: String, playlistUri: String?) -> Unit
+    onSourceChanged: (config: AutoplayConfig, mode: String, playlistUri: String?) -> Unit
 ) {
     val title = "Autoplay"
     // The icon Now Playing gives Autoplay, so the setting is recognisable in both places.

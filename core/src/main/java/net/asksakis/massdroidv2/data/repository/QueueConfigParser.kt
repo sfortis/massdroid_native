@@ -40,7 +40,7 @@ object QueueConfigParser {
     /** One plain select entry, or null when the server did not send it. */
     fun parseChoice(values: JsonObject?, key: String): QueueChoice? {
         val entry = values?.get(key) as? JsonObject ?: return null
-        val value = entry.currentOrDefault() ?: return null
+        val value = entry.configValue() ?: return null
         return QueueChoice(key = key, value = value, options = entry.options())
     }
 
@@ -50,11 +50,11 @@ object QueueConfigParser {
         } ?: return null
         val playlistEntry = values[AutoplayConfig.KEY_PLAYLIST] as? JsonObject
 
-        val mode = modeEntry.currentOrDefault() ?: return null
+        val mode = modeEntry.configValue() ?: return null
         return AutoplayConfig(
             mode = mode,
             modeOptions = modeEntry.options(),
-            playlistUri = playlistEntry?.currentOrDefault(),
+            playlistUri = playlistEntry?.configValue(),
             playlistOptions = playlistEntry?.options() ?: emptyList(),
             playlistDependsOnMode = playlistEntry?.dependsOnValueOf(AutoplayConfig.KEY_MODE)
         )
@@ -65,18 +65,12 @@ object QueueConfigParser {
      * what a queue set to `global` follows. Entries have the same shape as a queue's, so
      * the same "set value, else default" rule applies.
      */
-    fun coreValue(values: JsonObject?, key: String): String? =
-        (values?.get(key) as? JsonObject)?.currentOrDefault()
-
-    /** What is set, falling back to what applies while nothing is set. */
-    private fun JsonObject.currentOrDefault(): String? =
-        (this["value"] as? JsonPrimitive)?.contentOrNull
-            ?: (this["default_value"] as? JsonPrimitive)?.contentOrNull
+    fun coreValue(values: JsonObject?, key: String): String? = values?.get(key).configValue()
 
     /** The value of [key] that makes this entry apply, if it declares that dependency. */
     private fun JsonObject.dependsOnValueOf(key: String): String? =
-        (this["depends_on_value"] as? JsonPrimitive)?.contentOrNull
-            ?.takeIf { (this["depends_on"] as? JsonPrimitive)?.contentOrNull == key }
+        configField("depends_on_value")
+            ?.takeIf { configField("depends_on") == key }
 
     /** The options of one config entry, in the order the server gives them. */
     fun entryOptions(entry: JsonObject): List<QueueConfigOption> = entry.options()
@@ -85,14 +79,14 @@ object QueueConfigParser {
         (this["options"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { opt ->
             when (opt) {
                 is JsonObject -> {
-                    val value = (opt["value"] as? JsonPrimitive)?.contentOrNull
+                    val value = opt.configField("value")
                         ?: return@mapNotNull null
                     QueueConfigOption(
                         value = value,
-                        title = (opt["title"] as? JsonPrimitive)?.contentOrNull ?: value,
+                        title = opt.configField("title") ?: value,
                         disabled = (opt["disabled"] as? JsonPrimitive)?.booleanOrNull ?: false,
-                        disabledReason = (opt["disabled_reason"] as? JsonPrimitive)?.contentOrNull,
-                        description = (opt["description"] as? JsonPrimitive)?.contentOrNull
+                        disabledReason = opt.configField("disabled_reason"),
+                        description = opt.configField("description")
                     )
                 }
                 is JsonPrimitive -> opt.contentOrNull?.let { QueueConfigOption(it, it) }

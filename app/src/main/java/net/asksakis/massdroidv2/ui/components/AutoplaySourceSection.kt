@@ -9,10 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.domain.model.AutoplayConfig
 
 /**
@@ -37,10 +35,9 @@ import net.asksakis.massdroidv2.domain.model.AutoplayConfig
 @Composable
 fun AutoplaySourceSection(
     config: AutoplayConfig,
-    onChanged: suspend (mode: String, playlistUri: String?) -> Unit,
+    onChanged: (mode: String, playlistUri: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
     val playlistMode = config.playlistDependsOnMode
     // The playlist source chosen while no playlist is set yet. It is held here and not
     // saved, because the server refills from nothing in that state and the queue simply
@@ -72,7 +69,7 @@ fun AutoplaySourceSection(
                         choosingPlaylist = false
                         // Carry the existing playlist through a mode change, so switching
                         // away and back does not silently forget it.
-                        scope.launch { onChanged(option.value, config.playlistUri) }
+                        onChanged(option.value, config.playlistUri)
                     }
                 }
             )
@@ -92,7 +89,7 @@ fun AutoplaySourceSection(
                 supporting = if (selectedPlaylist == null) "Choose a playlist" else null,
                 onSelect = { uri ->
                     choosingPlaylist = false
-                    scope.launch { onChanged(playlistMode, uri) }
+                    onChanged(playlistMode, uri)
                 }
             )
             if (config.playlistUri == null) {

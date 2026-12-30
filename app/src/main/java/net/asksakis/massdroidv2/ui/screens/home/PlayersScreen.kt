@@ -1,5 +1,8 @@
 package net.asksakis.massdroidv2.ui.screens.home
 
+import net.asksakis.massdroidv2.ui.components.PlayerSettingsViewModel
+import net.asksakis.massdroidv2.ui.components.PlayerSettingsDialog
+import kotlinx.coroutines.flow.merge
 import net.asksakis.massdroidv2.ui.components.TransferQueueList
 import net.asksakis.massdroidv2.domain.player.transferTargets
 import net.asksakis.massdroidv2.ui.components.centeredMaxWidth
@@ -70,7 +73,8 @@ fun PlayersScreen(
     onNavigateToNowPlaying: () -> Unit,
     onNavigateToSettings: () -> Unit,
     onNavigateToRoomSetup: (roomId: String) -> Unit = {},
-    viewModel: HomeViewModel = hiltViewModel()
+    viewModel: HomeViewModel = hiltViewModel(),
+    playerSettings: PlayerSettingsViewModel = hiltViewModel()
 ) {
     val players by viewModel.players.collectAsStateWithLifecycle()
     val selectedPlayer by viewModel.selectedPlayer.collectAsStateWithLifecycle()
@@ -80,9 +84,6 @@ fun PlayersScreen(
     val sendspinClientId by viewModel.sendspinClientId.collectAsStateWithLifecycle()
     val isAaProjecting by viewModel.isAaProjecting.collectAsStateWithLifecycle()
     val sleepTimerTargetPlayerId by viewModel.sleepTimerTargetPlayerId.collectAsStateWithLifecycle()
-    val autoplayStates by viewModel.queueAutoplayStates.collectAsStateWithLifecycle()
-    val dynamicSources by viewModel.queueDynamicSources.collectAsStateWithLifecycle()
-    val crossfadeStates by viewModel.queueCrossfadeStates.collectAsStateWithLifecycle()
     val proximityConfig by viewModel.proximityConfig.collectAsStateWithLifecycle(
         initialValue = net.asksakis.massdroidv2.data.proximity.ProximityConfig()
     )
@@ -152,7 +153,7 @@ fun PlayersScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
-        viewModel.error.collect { message ->
+        merge(viewModel.error, playerSettings.messages).collect { message ->
             snackbarHostState.showSnackbar(message, duration = SnackbarDuration.Short)
         }
     }
@@ -378,39 +379,9 @@ fun PlayersScreen(
                     }
 
                     settingsPlayer?.let { player ->
-                        val audioFormat by viewModel.sendspinAudioFormat.collectAsStateWithLifecycle()
-                        // Output calibration shares the coordinator that backs the
-                        // NowPlaying player-settings sheet, so both screens show the
-                        // same rows and see each other's saves immediately.
-                        val isLocal = sendspinClientId != null && player.playerId == sendspinClientId
-                        if (audioFormat == null) return@let // wait for DataStore
-                        net.asksakis.massdroidv2.ui.components.PlayerSettingsDialog(
+                        PlayerSettingsDialog(
                             player = player,
-                            initialAutoplayEnabled = autoplayStates[player.playerId] ?: false,
-                            dynamicSource = dynamicSources[player.playerId],
-                            isSendspinPlayer = player.provider == "sendspin",
-                            isLocalPlayer = isLocal,
-                            initialAudioFormat = net.asksakis.massdroidv2.domain.model.SendspinAudioFormat.fromStored(audioFormat!!),
-                            onLoadConfig = { viewModel.getPlayerConfig(it) },
-                            onSave = { id, values -> viewModel.savePlayerConfig(id, values) },
-                            onAutoplayEnabledChanged = { viewModel.setAutoplayEnabled(player.playerId, it) },
-                            onLoadQueueSettings = { queueId -> viewModel.getQueueSettings(queueId) },
-                            onAutoplayChanged = { mode, playlistUri ->
-                                viewModel.setAutoplayConfig(player.playerId, mode, playlistUri)
-                            },
-                            initialCrossfadeEnabled = crossfadeStates[player.playerId],
-                            onCrossfadeEnabledChanged = {
-                                viewModel.setCrossfadeEnabled(player.playerId, it)
-                            },
-                            onQueueConfigChanged = { key, value ->
-                                viewModel.setQueueConfigValue(player.playerId, key, value)
-                            },
-                            onAudioFormatChanged = { viewModel.setAudioFormat(it) },
-                            acoustic = viewModel.acoustic,
-                            rooms = proximityConfig.rooms,
-                            onAssignRoom = { roomId ->
-                                viewModel.assignPlayerToRoom(roomId, player)
-                            },
+                            viewModel = playerSettings,
                             onDismiss = { settingsPlayerId = null }
                         )
                     }

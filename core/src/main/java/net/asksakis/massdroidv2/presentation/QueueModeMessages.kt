@@ -19,3 +19,7 @@ fun QueueModeOutcome.userMessage(): String? = when (this) {
     }
     is QueueModeOutcome.Failed -> cause.failureMessage("Couldn't change ${mode.label}")
 }
+
+/** The message for an Autoplay switch the server did not take. */
+fun Throwable.autoplayFailureMessage(enabled: Boolean): String =
+    failureMessage(if (enabled) "Couldn't turn Autoplay on" else "Couldn't turn Autoplay off")

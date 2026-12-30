@@ -54,8 +54,10 @@ data class FormatOption(val title: String, val value: String)
 
 data class PlayerConfig(
     val name: String = "",
-    val crossfadeMode: CrossfadeMode = CrossfadeMode.DISABLED,
-    val volumeNormalization: Boolean = false,
+    /** Null from MA 2.10, which moved it to the queue ([QueueSettings]). */
+    val crossfadeMode: CrossfadeMode? = null,
+    /** Null from MA 2.10, for the same reason. */
+    val volumeNormalization: Boolean? = null,
     val sendspinFormat: String? = null,
     val sendspinFormatOptions: List<FormatOption> = emptyList(),
     /**
@@ -153,6 +155,10 @@ enum class SendspinAudioFormat(val label: String, val serverValue: String) {
 
         fun fromStored(value: String): SendspinAudioFormat =
             entries.find { it.name.equals(value, ignoreCase = true) } ?: AUTOMATIC
+
+        /** The format of a server value, whatever its rate and depth; null for a codec the app has no format for. */
+        fun fromServerValue(value: String): SendspinAudioFormat? =
+            entries.find { it.serverValue.substringBefore(':') == value.substringBefore(':') }
     }
 }
 

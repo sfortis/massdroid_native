@@ -845,8 +845,7 @@ class MusicRepositoryImpl @Inject constructor(
      */
     private suspend fun withGlobalValues(settings: QueueSettings): QueueSettings {
         val needsGlobal = settings.autoplay?.mode == AutoplayConfig.MODE_GLOBAL ||
-            listOf(settings.crossfadeMode, settings.volumeNormalization, settings.smartShuffle)
-                .any { it?.followsGlobal == true }
+            settings.choices.any { it.followsGlobal }
         if (!needsGlobal) return settings
         val core = serverQueueDefaults() ?: return settings
         return settings.copy(

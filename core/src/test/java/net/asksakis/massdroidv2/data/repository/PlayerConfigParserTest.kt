@@ -1,24 +1,13 @@
 package net.asksakis.massdroidv2.data.repository
 
-import io.mockk.coEvery
-import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
-import net.asksakis.massdroidv2.data.image.ImageUrlResolver
-import net.asksakis.massdroidv2.data.websocket.ConnectionState
-import net.asksakis.massdroidv2.data.websocket.MaWebSocketClient
 import net.asksakis.massdroidv2.data.websocket.ServerPlayer
-import net.asksakis.massdroidv2.data.websocket.SessionEventBus
+import net.asksakis.massdroidv2.domain.model.CrossfadeMode
 import net.asksakis.massdroidv2.domain.model.IntSetting
 import net.asksakis.massdroidv2.domain.model.OutputProtocol
-import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
-import net.asksakis.massdroidv2.domain.repository.SettingsRepository
-import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -26,56 +15,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * How the output channel setting (`output_channels`: stereo/left/right/mono) is read out
- * of a player's MA config.
+ * How a player's settings are read out of its MA config.
  *
- * A plain player carries it under the bare key. A universal player carries one copy per
- * output protocol, wrapped as `<protocol>||protocol||output_channels`, and only the copy
- * of the protocol the player actually outputs through is the one to show and to write:
- * a stereo-pair speaker whose left/right setting landed on a disabled protocol would keep
- * playing both channels while the app claimed otherwise.
+ * A plain player carries an entry under its bare key. A universal player carries one copy per
+ * output protocol, wrapped as `<protocol>||protocol||<entry>`, and only the copy of the protocol
+ * the player actually outputs through is the one to show and to write: a stereo-pair speaker
+ * whose left/right setting landed on a disabled protocol would keep playing both channels while
+ * the app claimed otherwise.
  */
-class PlayerConfigOutputChannelsTest {
+class PlayerConfigParserTest {
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val wsClient = mockk<MaWebSocketClient>(relaxed = true)
-
-    private fun repository(): PlayerRepositoryImpl {
-        every { wsClient.events } returns MutableSharedFlow()
-        every { wsClient.connectionState } returns MutableStateFlow(ConnectionState.Disconnected)
-        val settings = mockk<SettingsRepository>(relaxed = true) {
-            every { smartListeningEnabled } returns MutableStateFlow(false)
-        }
-        val smartListening = mockk<SmartListeningRepository>(relaxed = true) {
-            every { blockedArtistUris } returns MutableStateFlow(emptySet())
-        }
-        val eventBus = mockk<SessionEventBus>(relaxed = true) {
-            every { resets } returns MutableSharedFlow()
-        }
-        return PlayerRepositoryImpl(
-            wsClient = wsClient,
-            imageResolver = mockk<ImageUrlResolver>(relaxed = true),
-            json = json,
-            playHistoryRepository = mockk<PlayHistoryRepository>(relaxed = true),
-            settingsRepository = settings,
-            smartListeningRepository = smartListening,
-            musicBrainzGenreResolver = mockk(relaxed = true) {
-                every { identityChanges } returns kotlinx.coroutines.flow.MutableSharedFlow()
-            },
-            sessionEventBus = eventBus,
-            queueItemsCoordinator = mockk(relaxed = true),
-        )
-    }
 
     private fun values(raw: String): JsonObject = json.parseToJsonElement(raw).jsonObject
 
-    /** A `config/players/get` answer whose `values` are the given entries. */
-    private fun serverConfig(valuesRaw: String) {
-        val answer = json.parseToJsonElement(
-            """{"player_id":"p1","name":"Kitchen","values":$valuesRaw}"""
-        )
-        coEvery { wsClient.sendCommand("config/players/get", any<JsonObject>(), any(), any()) } returns answer
-    }
+    /** Parses a `config/players/get` answer whose `values` are the given entries. */
+    private fun parse(valuesRaw: String) =
+        PlayerConfigParser.parse(values("""{"player_id":"p1","name":"Kitchen","values":$valuesRaw}"""))
 
     private val channelEntry = """
         {"type":"string","value":"%s","default_value":"stereo","options":[
@@ -87,10 +43,8 @@ class PlayerConfigOutputChannelsTest {
     """.trimIndent()
 
     @Test
-    fun `a plain player reads the bare key with its options`() = runBlocking {
-        serverConfig("""{"output_channels": ${channelEntry.format("left")}}""")
-
-        val config = repository().getPlayerConfig("p1")!!
+    fun `a plain player reads the bare key with its options`() {
+        val config = parse("""{"output_channels": ${channelEntry.format("left")}}""")
 
         assertEquals("output_channels", config.outputChannelsKey)
         assertEquals("left", config.outputChannels)
@@ -99,8 +53,8 @@ class PlayerConfigOutputChannelsTest {
     }
 
     @Test
-    fun `a universal player's Sendspin format is read from its protocol entry`() = runBlocking {
-        serverConfig(
+    fun `a universal player's Sendspin format is read from its protocol entry`() {
+        val config = parse(
             """{
               "preferred_output_protocol": {"value": "auto"},
               "sp_a||protocol||enabled": {"value": true},
@@ -111,18 +65,14 @@ class PlayerConfigOutputChannelsTest {
             }"""
         )
 
-        val config = repository().getPlayerConfig("p1")!!
-
         assertEquals("sp_a||protocol||preferred_sendspin_format", config.sendspinFormatKey)
         assertEquals("flac:48000:16:2", config.sendspinFormat)
         assertEquals(listOf("automatic", "flac:48000:16:2"), config.sendspinFormatOptions.map { it.value })
     }
 
     @Test
-    fun `a player without the entry reports none`() = runBlocking {
-        serverConfig("""{"volume_control":{"value":"native"}}""")
-
-        val config = repository().getPlayerConfig("p1")!!
+    fun `a player without the entry reports none`() {
+        val config = parse("""{"volume_control":{"value":"native"}}""")
 
         assertNull(config.outputChannelsKey)
         assertNull(config.outputChannels)
@@ -143,7 +93,7 @@ class PlayerConfigOutputChannelsTest {
             }"""
         )
 
-        val key = repository().resolveProtocolConfigKey(values, "output_channels")
+        val key = PlayerConfigParser.resolveProtocolConfigKey(values, "output_channels")
 
         assertEquals("sp_b||protocol||output_channels", key)
     }
@@ -160,7 +110,7 @@ class PlayerConfigOutputChannelsTest {
             }"""
         )
 
-        val key = repository().resolveProtocolConfigKey(values, "output_channels")
+        val key = PlayerConfigParser.resolveProtocolConfigKey(values, "output_channels")
 
         assertEquals("sp_b||protocol||output_channels", key)
     }
@@ -177,7 +127,7 @@ class PlayerConfigOutputChannelsTest {
             }"""
         )
 
-        assertEquals("output_channels", repository().resolveProtocolConfigKey(values, "output_channels"))
+        assertEquals("output_channels", PlayerConfigParser.resolveProtocolConfigKey(values, "output_channels"))
     }
 
     @Test
@@ -194,7 +144,7 @@ class PlayerConfigOutputChannelsTest {
 
         assertEquals(
             "sp_a||protocol||output_channels",
-            repository().resolveProtocolConfigKey(values, "output_channels")
+            PlayerConfigParser.resolveProtocolConfigKey(values, "output_channels")
         )
     }
 
@@ -212,7 +162,7 @@ class PlayerConfigOutputChannelsTest {
 
         assertEquals(
             "sp_b||protocol||output_channels",
-            repository().resolveProtocolConfigKey(values, "output_channels")
+            PlayerConfigParser.resolveProtocolConfigKey(values, "output_channels")
         )
     }
 
@@ -222,7 +172,7 @@ class PlayerConfigOutputChannelsTest {
 
         assertEquals(
             "sp_a||protocol||output_channels",
-            repository().resolveProtocolConfigKey(values, "output_channels")
+            PlayerConfigParser.resolveProtocolConfigKey(values, "output_channels")
         )
     }
 
@@ -233,24 +183,20 @@ class PlayerConfigOutputChannelsTest {
     """.trimIndent()
 
     @Test
-    fun `an idle Sendspin over Cast output waits for playback to show its delay`() = runBlocking {
-        serverConfig("""{"output_channels": ${channelEntry.format("left")}, $idleCastSendspin}""")
-
-        val config = repository().getPlayerConfig("p1")!!
+    fun `an idle Sendspin over Cast output waits for playback to show its delay`() {
+        val config = parse("""{"output_channels": ${channelEntry.format("left")}, $idleCastSendspin}""")
 
         assertNull(config.sendspinStaticDelayKey)
         assertTrue(config.sendspinDelayWaitsForPlayback)
     }
 
     @Test
-    fun `a playing Sendspin over Cast output has its delay`() = runBlocking {
-        serverConfig(
+    fun `a playing Sendspin over Cast output has its delay`() {
+        val config = parse(
             """{$idleCastSendspin,
               "spb_a||protocol||sendspin_static_delay": {"type": "integer", "category": "protocol_sendspin", "value": 415}
             }"""
         )
-
-        val config = repository().getPlayerConfig("p1")!!
 
         assertEquals("spb_a||protocol||sendspin_static_delay", config.sendspinStaticDelayKey)
         assertEquals(415, config.sendspinStaticDelayMs)
@@ -258,37 +204,35 @@ class PlayerConfigOutputChannelsTest {
     }
 
     @Test
-    fun `a registered Sendspin output without a delay entry does not wait for playback`() = runBlocking {
-        serverConfig(
+    fun `a registered Sendspin output without a delay entry does not wait for playback`() {
+        val config = parse(
             """{
               "sp_a||protocol||enabled": {"type": "boolean", "category": "protocol_sendspin", "value": true},
               "sp_a||protocol||preferred_sendspin_format": {"type": "string", "category": "protocol_sendspin", "value": "automatic"}
             }"""
         )
 
-        assertFalse(repository().getPlayerConfig("p1")!!.sendspinDelayWaitsForPlayback)
+        assertFalse(config.sendspinDelayWaitsForPlayback)
     }
 
     @Test
-    fun `a disabled Sendspin output does not wait for playback`() = runBlocking {
-        serverConfig(
+    fun `a disabled Sendspin output does not wait for playback`() {
+        val config = parse(
             """{"spb_a||protocol||enabled": {"type": "boolean", "category": "protocol_sendspin", "value": false}}"""
         )
 
-        assertFalse(repository().getPlayerConfig("p1")!!.sendspinDelayWaitsForPlayback)
+        assertFalse(config.sendspinDelayWaitsForPlayback)
     }
 
     @Test
-    fun `sync adjust is read for every output that has one`() = runBlocking {
-        serverConfig(
+    fun `sync adjust is read for every output that has one`() {
+        val config = parse(
             """{
               "sync_adjust": {"type": "integer", "value": -10},
               "apf0||protocol||sync_adjust": {"type": "integer", "value": 40},
               "apf0||protocol||enabled": {"type": "boolean", "category": "protocol_airplay", "value": true}
             }"""
         )
-
-        val config = repository().getPlayerConfig("p1")!!
 
         assertEquals(
             mapOf(
@@ -297,6 +241,73 @@ class PlayerConfigOutputChannelsTest {
             ),
             config.syncAdjust
         )
+    }
+
+    @Test
+    fun `crossfade and normalization of a server before 2_10 are read from the player`() {
+        val config = parse(
+            """{
+              "smart_fades_mode": {"type": "string", "value": "smart_crossfade", "default_value": "disabled"},
+              "volume_normalization": {"type": "boolean", "value": null, "default_value": true}
+            }"""
+        )
+
+        assertEquals(CrossfadeMode.SMART, config.crossfadeMode)
+        assertEquals(true, config.volumeNormalization)
+    }
+
+    @Test
+    fun `a server that moved them to the queue reports none on the player`() {
+        val config = parse("""{"crossfade_different_sample_rates": {"type": "boolean", "value": true}}""")
+
+        assertNull(config.crossfadeMode)
+        assertNull(config.volumeNormalization)
+    }
+
+    @Test
+    fun `a Sonos with an override on every protocol writes the enabled one`() {
+        // The answer of a Sonos S1 on MA 2.11: it plays natively, and AirPlay and UPnP carry a
+        // stored channel of their own.
+        val config = parse(
+            """{
+              "preferred_output_protocol": {"value": "native", "default_value": "native"},
+              "output_codec": {"value": "flac", "options": ["flac", "mp3"]},
+              "output_channels": ${channelEntry.format("stereo")},
+              "apf0||protocol||enabled": {"category": "protocol_airplay", "value": true},
+              "apf0||protocol||sync_adjust": {"type": "integer", "value": -45, "default_value": 0},
+              "apf0||protocol||output_channels": ${channelEntry.format("right")},
+              "uui0||protocol||enabled": {"category": "protocol_dlna", "value": true},
+              "uui0||protocol||output_channels": ${channelEntry.format("right")}
+            }"""
+        )
+
+        assertEquals("apf0||protocol||output_channels", config.outputChannelsKey)
+        assertEquals("right", config.outputChannels)
+        assertEquals("FLAC", config.outputCodecOptions.first().title)
+        assertNull(config.sendspinStaticDelayKey)
+    }
+
+    @Test
+    fun `a value that was never stored reads as its default`() {
+        val config = parse(
+            """{
+              "spb_a||protocol||sendspin_static_delay": {"type": "integer", "value": null, "default_value": 130},
+              "spb_a||protocol||sendspin_sync_delay": {"type": "integer", "value": -20, "default_value": 15}
+            }"""
+        )
+
+        assertEquals(130, config.sendspinStaticDelayMs)
+        assertEquals("spb_a||protocol||sendspin_sync_delay", config.sendspinSyncDelayKey)
+        assertEquals(-20, config.sendspinSyncDelayMs)
+        assertEquals(15, config.sendspinSyncDelayDefault)
+    }
+
+    @Test
+    fun `an answer with no settings or with odd ones still has the name`() {
+        val odd = """{"name": null, "default_name": "Hall", "values": {"output_channels": [1], "output_codec": {"options": 3}}}"""
+
+        assertEquals("Hall", PlayerConfigParser.parse(values(odd)).name)
+        assertEquals("Hall", PlayerConfigParser.parse(values("""{"default_name": "Hall"}""")).name)
     }
 
     @Test
