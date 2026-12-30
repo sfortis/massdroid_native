@@ -30,6 +30,7 @@ import net.asksakis.massdroidv2.domain.recommendation.genreNamesMatching
 import net.asksakis.massdroidv2.domain.recommendation.isTrackScoreForgotten
 import net.asksakis.massdroidv2.domain.recommendation.normalizeGenre
 import net.asksakis.massdroidv2.domain.recommendation.storedTrackScoreFloor
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.ArtistScore
 import net.asksakis.massdroidv2.domain.repository.CachedSimilarArtist
 import net.asksakis.massdroidv2.domain.repository.DecadeScore
@@ -111,12 +112,7 @@ class PlayHistoryRepositoryImpl @Inject constructor(
             MediaIdentity.canonicalArtistKey(uri = uri)?.let { it to name }
         }.distinctBy { it.first }
         val fallbackArtistKey = MediaIdentity.canonicalArtistKey(track.artistItemId, track.artistUri)
-        val fallbackArtistName = track.artistNames
-            .split(",")
-            .firstOrNull()
-            ?.trim()
-            .orEmpty()
-            .ifBlank { "Artist" }
+        val fallbackArtistName = trackFirstArtistName(track).ifBlank { "Artist" }
         val artistsToPersist = if (normalizedArtists.isNotEmpty()) {
             normalizedArtists
         } else {

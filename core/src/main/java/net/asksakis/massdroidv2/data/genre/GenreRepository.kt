@@ -1,6 +1,7 @@
 package net.asksakis.massdroidv2.data.genre
 
 import net.asksakis.massdroidv2.data.database.PlayHistoryDao
+import net.asksakis.massdroidv2.domain.recommendation.MediaUri
 import net.asksakis.massdroidv2.domain.repository.DecadeScore
 import net.asksakis.massdroidv2.domain.repository.GenreScore
 import net.asksakis.massdroidv2.domain.repository.InsightsGenre
@@ -54,10 +55,12 @@ class GenreRepository @Inject constructor(
         playHistoryRepository.searchArtistUrisByGenre(query)
 
     private fun net.asksakis.massdroidv2.data.database.ArtistNameUri.toResolved(): ResolvedArtist {
-        val parts = uri.split("://", limit = 2)
-        val provider = parts.getOrElse(0) { "library" }
-        val path = parts.getOrElse(1) { "" }
-        val itemId = path.substringAfter("/", "")
-        return ResolvedArtist(name = name, uri = uri, itemId = itemId, provider = provider)
+        val ref = MediaUri.parse(uri)
+        return ResolvedArtist(
+            name = name,
+            uri = uri,
+            itemId = ref?.itemId.orEmpty(),
+            provider = ref?.provider ?: "library"
+        )
     }
 }

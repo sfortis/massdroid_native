@@ -24,19 +24,21 @@ class MediaIdentityTest {
     }
 
     @Test
-    fun `canonicalMediaKey strips fragment and query from the uri`() {
-        assertThat(MediaIdentity.canonicalMediaKey(uri = "library://artist/5#frag"))
-            .isEqualTo("library://artist/5")
-        assertThat(MediaIdentity.canonicalMediaKey(uri = "spotify://x?q=1"))
-            .isEqualTo("spotify://x")
+    fun `canonicalMediaKey keeps every character of the id`() {
+        // Two files of one folder used to share the key "filesystem_smb://track/Album ".
+        val first = MediaIdentity.canonicalMediaKey(uri = "filesystem_smb://track/Album #1/01.flac")
+        val second = MediaIdentity.canonicalMediaKey(uri = "filesystem_smb://track/Album #1/02.flac")
+        assertThat(first).isEqualTo("filesystem_smb://track/Album #1/01.flac")
+        assertThat(first).isNotEqualTo(second)
+        assertThat(MediaIdentity.canonicalMediaKey(uri = "builtin://radio/http://host/stream?id=7"))
+            .isEqualTo("builtin://radio/http://host/stream?id=7")
     }
 
     @Test
     fun `canonicalMediaKey falls back to itemId when the uri is blank or unusable`() {
         assertThat(MediaIdentity.canonicalMediaKey(itemId = "id7", uri = "")).isEqualTo("id7")
         assertThat(MediaIdentity.canonicalMediaKey(itemId = "id7", uri = null)).isEqualTo("id7")
-        // uri "#frag" normalizes to empty -> itemId path; itemId blank -> null
-        assertThat(MediaIdentity.canonicalMediaKey(itemId = "  ", uri = "#frag")).isNull()
+        assertThat(MediaIdentity.canonicalMediaKey(itemId = "  ", uri = " ")).isNull()
     }
 
     @Test

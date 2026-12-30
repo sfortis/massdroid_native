@@ -40,21 +40,27 @@ class GenreSearchAndFamilyTest {
 
     @Test
     fun `glued, spaced and hyphenated spellings land in the same family`() {
-        assertThat(genreFamily("synthpop")).isEqualTo("pop")
-        assertThat(genreFamily("synth pop")).isEqualTo("pop")
-        assertThat(genreFamily("synth-pop")).isEqualTo("pop")
-        assertThat(genreFamily("postrock")).isEqualTo("rock")
-        assertThat(genreFamily("post-rock")).isEqualTo("rock")
-        assertThat(genreFamily("nu metal")).isEqualTo("metal")
+        assertThat(listOf("synthpop", "synth pop", "synth-pop").map(::familyOrGenreKey).distinct())
+            .containsExactly("electronic")
+        assertThat(listOf("postrock", "post rock", "post-rock").map(::familyOrGenreKey).distinct())
+            .containsExactly("rock")
+        assertThat(listOf("postpunk", "post punk", "post-punk").map(::familyOrGenreKey).distinct())
+            .containsExactly("rock")
+        assertThat(familyOrGenreKey("nu metal")).isEqualTo("metal")
     }
 
     @Test
-    fun `the curated sets and the fallback keep their families`() {
-        assertThat(genreFamily("hip hop")).isEqualTo("hip-hop")
-        assertThat(genreFamily("drum and bass")).isEqualTo("electronic")
-        assertThat(genreFamily("singer-songwriter")).isEqualTo("folk")
-        assertThat(genreFamily("bebop")).isEqualTo("jazz")
-        assertThat(genreFamily("indie")).isEqualTo("indie")
-        assertThat(genreFamily("post-punk")).isEqualTo(genreFamily("post punk"))
+    fun `Discover groups genres by the families of the mixes`() {
+        for (genre in listOf("hip hop", "drum and bass", "singer-songwriter", "indie", "deep house")) {
+            assertThat(familyOrGenreKey(genre)).isEqualTo(dominantFamily(listOf(genre)))
+        }
+    }
+
+    @Test
+    fun `a genre outside every family is a group of its own under any spelling`() {
+        assertThat(dominantFamily(listOf("spoken word"))).isNull()
+        assertThat(familyOrGenreKey("Spoken Word")).isEqualTo(familyOrGenreKey("spoken-word"))
+        assertThat(familyOrGenreKey("Spoken Word")).isNotEqualTo(familyOrGenreKey("audiobook"))
+        assertThat(familyOrGenreKey(" ")).isEmpty()
     }
 }

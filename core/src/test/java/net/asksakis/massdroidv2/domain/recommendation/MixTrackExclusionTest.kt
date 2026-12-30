@@ -24,7 +24,15 @@ class MixTrackExclusionTest {
 
     @Test
     fun `the uri is compared in its canonical form`() {
-        assertThat(recency.excludesTrack("library://track/1?version=2", "Anyone", "Anything")).isTrue()
+        assertThat(recency.excludesTrack(" library://track/1 ", "Anyone", "Anything")).isTrue()
+    }
+
+    @Test
+    fun `another file of the same folder is not matched`() {
+        val files = recency.copy(excludedTrackUris = setOf("filesystem_smb://track/Album #1/01.flac"))
+
+        assertThat(files.excludesTrack("filesystem_smb://track/Album #1/01.flac", "Anyone", "Anything")).isTrue()
+        assertThat(files.excludesTrack("filesystem_smb://track/Album #1/02.flac", "Anyone", "Anything")).isFalse()
     }
 
     @Test

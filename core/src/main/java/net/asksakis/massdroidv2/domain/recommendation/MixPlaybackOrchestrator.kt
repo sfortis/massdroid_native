@@ -1639,10 +1639,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         val refs = seedArtistUris
             .filter { it.startsWith(LIBRARY_ARTIST_PREFIX) }
             .take(SMART_MIX_EXPANSION_SEED_LIMIT)
-            .mapNotNull { uri ->
-                val itemId = uri.substringAfterLast('/').takeIf { it.isNotBlank() }
-                itemId?.let { it to "library" }
-            }
+            .mapNotNull { uri -> MediaUri.parse(uri)?.let { it.itemId to it.provider } }
         if (refs.isEmpty()) return emptyList()
 
         val seenKeys = seedArtistUris
@@ -1717,7 +1714,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         val refs = libraryUris
             .filter { it.startsWith(LIBRARY_ARTIST_PREFIX) }
             .take(GENRE_RADIO_SIMILAR_RESOLVE_LIMIT)
-            .mapNotNull { uri -> uri.substringAfterLast('/').takeIf { it.isNotBlank() } }
+            .mapNotNull { uri -> MediaUri.parse(uri)?.itemId }
         if (refs.isEmpty()) return emptyList()
 
         val known = libraryUris.mapNotNullTo(mutableSetOf()) { MediaIdentity.artistKeyFromUri(it) ?: it }
@@ -1949,8 +1946,7 @@ class MixPlaybackOrchestrator @Inject constructor(
                     )
                 },
                 isOffGenre = { track ->
-                    val artistName = track.artistNames.split(",").firstOrNull()?.trim()
-                    val artistGenres = artistName?.let { artistGenreMap[it.lowercase()] }
+                    val artistGenres = artistGenreMap[trackFirstArtistName(track).lowercase()]
                     !artistGenres.isNullOrEmpty() && artistGenres.none { isGenreRelated(it, genre) }
                 }
             )
@@ -1971,14 +1967,14 @@ class MixPlaybackOrchestrator @Inject constructor(
         items: List<QueueItem>
     ): Map<String, List<String>> {
         val artistNames = items.mapNotNull { item ->
-            item.track?.artistNames?.split(",")?.firstOrNull()?.trim()
+            item.track?.let(::trackFirstArtistName)?.takeIf { it.isNotEmpty() }
         }.distinct()
         if (artistNames.isEmpty()) return emptyMap()
 
         val trackGenresByArtist = mutableMapOf<String, List<String>>()
         for (item in items) {
             val track = item.track ?: continue
-            val name = track.artistNames.split(",").firstOrNull()?.trim() ?: continue
+            val name = trackFirstArtistName(track).takeIf { it.isNotEmpty() } ?: continue
             val genres = track.genres
             if (genres.isNotEmpty() && name.lowercase() !in trackGenresByArtist) {
                 trackGenresByArtist[name.lowercase()] = genres
@@ -2086,7 +2082,7 @@ class MixPlaybackOrchestrator @Inject constructor(
     private suspend fun enrichTracksWithArtistGenres(tracks: List<Track>): List<Track> {
         if (tracks.isEmpty()) return tracks
         if (tracks.all { it.genres.isNotEmpty() }) return tracks
-        val artistName = tracks.first().artistNames.split(",").firstOrNull()?.trim().orEmpty()
+        val artistName = trackFirstArtistName(tracks.first())
         val genres = artistGenres(artistName)
         if (genres.isEmpty()) return tracks
         return tracks.map { if (it.genres.isEmpty()) it.copy(genres = genres) else it }
@@ -2101,21 +2097,13 @@ class MixPlaybackOrchestrator @Inject constructor(
             refs += cached.provider to cached.itemId
         }
 
-        parseMediaUri(artistIdentity)?.let { refs += it }
+        MediaUri.parse(artistIdentity)?.let { refs += it.provider to it.itemId }
 
         if (canonical.isNotBlank()) {
             refs += "library" to canonical
         }
 
         return refs.toList()
-    }
-
-    private fun parseMediaUri(uri: String): Pair<String, String>? {
-        val sep = uri.indexOf("://")
-        if (sep < 0) return null
-        val provider = uri.substring(0, sep)
-        val itemId = uri.substringAfterLast("/")
-        return if (provider.isNotBlank() && itemId.isNotBlank()) provider to itemId else null
     }
 
     // ---------------------------------------------------------------------------
@@ -2130,11 +2118,11 @@ class MixPlaybackOrchestrator @Inject constructor(
         if (origins.isEmpty()) return { null }
         val byRecording = tracks.mapNotNull { t ->
             val origin = origins[t.uri] ?: return@mapNotNull null
-            trackIdentityKey(t.artistNames.substringBefore(","), t.name).takeIf { it.isNotBlank() }?.let { it to origin }
+            trackIdentityKey(trackFirstArtistName(t), t.name).takeIf { it.isNotBlank() }?.let { it to origin }
         }.toMap()
         return { t ->
             origins[t.uri]
-                ?: byRecording[trackIdentityKey(t.artistNames.substringBefore(","), t.name)]
+                ?: byRecording[trackIdentityKey(trackFirstArtistName(t), t.name)]
                 ?: "origin unknown"
         }
     }

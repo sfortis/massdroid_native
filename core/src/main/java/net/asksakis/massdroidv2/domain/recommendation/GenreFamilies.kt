@@ -150,6 +150,9 @@ private fun familyOf(normalized: String): String? {
 /** [familyOf] for a raw genre name: lowercased, with hyphens read as spaces. */
 private fun familyOfGenre(genre: String): String? = familyOf(normalizeGenre(genre).replace('-', ' '))
 
+/** The family of [genre] for grouping; a genre outside every family forms a group of its own. */
+internal fun familyOrGenreKey(genre: String): String = familyOfGenre(genre) ?: genreKey(genre)
+
 /** Families of the mapped tags in [genres]; unmapped tags contribute nothing. */
 @VisibleForTesting
 internal fun genreFamilies(genres: Iterable<String>): Set<String> =

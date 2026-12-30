@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
+import net.asksakis.massdroidv2.domain.recommendation.MediaUri
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.components.MdSearchField
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -648,9 +650,10 @@ fun LibraryScreen(
                 }
                 MediaType.TRACK -> target.primaryArtistUri?.let { artistUri ->
                     {
+                        val ref = MediaUri.parse(artistUri)
                         onArtistClick(Artist(
-                            itemId = artistUri.substringAfterLast("/"),
-                            provider = artistUri.substringBefore("://"),
+                            itemId = ref?.itemId.orEmpty(),
+                            provider = ref?.provider.orEmpty(),
                             name = target.primaryArtistName.orEmpty(),
                             uri = artistUri
                         ))
@@ -1524,7 +1527,7 @@ private fun Track.toActionSheetItem() = ActionSheetItem(
     mediaType = MediaType.TRACK,
     itemId = itemId,
     primaryArtistUri = artistUri,
-    primaryArtistName = artistNames.split(",").firstOrNull()?.trim()
+    primaryArtistName = trackFirstArtistName(this)
 )
 
 private fun Track.toAudiobookSheetItem() = ActionSheetItem(

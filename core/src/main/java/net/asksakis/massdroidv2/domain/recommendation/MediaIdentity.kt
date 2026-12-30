@@ -154,6 +154,34 @@ fun trackIdentityKey(artist: String?, title: String?): String {
 fun flattenTrackText(value: String): String =
     lowercaseWithoutAccents(value).replace(NON_TEXT_CHARS, " ").trim()
 
+/**
+ * The name of the first artist credited on [track], blank when it credits none.
+ *
+ * The comma split of the joined credits is only the fallback for tracks stored without the
+ * name, because it cuts a name such as "Tyler, The Creator" in two.
+ */
+fun trackFirstArtistName(track: Track): String =
+    track.primaryArtistName.ifBlank { track.artistNames.substringBefore(",") }.trim()
+
+/** The name of the first artist of [album], by the rule of [trackFirstArtistName]. */
+fun albumFirstArtistName(album: Album): String =
+    album.artists.firstOrNull()?.name.orEmpty().ifBlank { album.artistNames.substringBefore(",") }.trim()
+
+private val ARTIST_KEY_BRACKETS = Regex("\\(.*?\\)|\\[.*?]")
+
+/**
+ * Artist identity for blocking and de-duplication: case, accents, bracketed suffixes
+ * and punctuation removed, so `Röyksopp (Live)` and `royksopp` are the same artist.
+ *
+ * Letters outside the Latin alphabet are kept. Only `[a-z0-9]` used to survive, which
+ * turned the blocked "Étienne Daho" into "tienne daho" (never equal to the "Etienne
+ * Daho" a provider sends) and a Greek or Cyrillic name into nothing at all.
+ */
+internal fun normalizeArtistKey(raw: String): String =
+    Normalizer.normalize(raw.lowercase().replace(ARTIST_KEY_BRACKETS, " "), Normalizer.Form.NFD)
+        .replace(COMBINING_MARKS, "")
+        .replace(NON_TEXT_CHARS, " ")
+        .trim()
 
 /**
  * Affinity of a set of genres against a (possibly log-domain) genre score map.
@@ -192,6 +220,27 @@ fun genreAffinity(
 
 private const val GENRE_AFFINITY_TOP_N = 2
 
+/**
+ * The parts of a Music Assistant item uri, `provider://type/itemId`.
+ *
+ * It mirrors the server's own `parse_uri`: the item id is everything after the type, exactly as
+ * it is. A filesystem provider's id is a path ("Pop/Album #1/01 What?.flac") and a radio station
+ * of the builtin provider has its stream address as id, so slashes, "#" and "?" belong to it.
+ */
+data class MediaUri(val provider: String, val type: String, val itemId: String) {
+    companion object {
+        /** Null when [uri] is not a complete item uri. */
+        fun parse(uri: String?): MediaUri? {
+            val raw = uri?.trim().orEmpty()
+            val provider = raw.substringBefore("://", "")
+            val path = raw.substringAfter("://", "")
+            val type = path.substringBefore('/', "")
+            val itemId = path.substringAfter('/', "")
+            return if (provider.isBlank() || type.isBlank() || itemId.isBlank()) null else MediaUri(provider, type, itemId)
+        }
+    }
+}
+
 object MediaIdentity {
 
     fun canonicalArtistKey(itemId: String? = null, uri: String? = null): String? =
@@ -205,21 +254,12 @@ object MediaIdentity {
 
     fun artistKeyFromUri(uri: String?): String? = canonicalArtistKey(uri = uri)
 
+    /** The item's uri as Music Assistant wrote it (see [MediaUri]), else its id. */
     fun canonicalMediaKey(itemId: String? = null, uri: String? = null): String? {
         val raw = uri?.trim().orEmpty()
-        if (raw.isNotEmpty()) {
-            val normalizedUri = normalizeUri(raw)
-            if (normalizedUri.isNotEmpty()) return normalizedUri
-        }
+        if (raw.isNotEmpty()) return raw
 
         val direct = itemId?.trim().orEmpty()
         return direct.ifEmpty { null }
-    }
-
-    private fun normalizeUri(raw: String): String {
-        return raw
-            .substringBefore('#')
-            .substringBefore('?')
-            .trim()
     }
 }

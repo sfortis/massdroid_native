@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.ui.screens.settings
 
+import net.asksakis.massdroidv2.domain.recommendation.MediaUri
 import net.asksakis.massdroidv2.ui.components.MdIconButton
 import net.asksakis.massdroidv2.ui.components.MdTextButton
 import net.asksakis.massdroidv2.ui.components.SETTINGS_ROW_INSET
@@ -450,8 +451,8 @@ private data class InsightsScores(
 private fun InsightsArtist.toRankedEntry() = RankedEntry(
     name = name,
     value = playCountLabel(plays),
-    target = parseMediaRef(uri, "artist")?.let { (provider, itemId) ->
-        InsightsTarget.Artist(itemId, provider, name)
+    target = mediaRef(uri, "artist")?.let {
+        InsightsTarget.Artist(it.itemId, it.provider, name)
     }
 )
 
@@ -464,8 +465,8 @@ private fun InsightsGenre.toRankedEntry() = RankedEntry(
 private fun InsightsTrack.toRankedEntry() = RankedEntry(
     name = name,
     value = playCountLabel(plays),
-    target = albumUri?.let { parseMediaRef(it, "album") }?.let { (provider, itemId) ->
-        InsightsTarget.Album(itemId, provider, albumName.orEmpty())
+    target = mediaRef(albumUri, "album")?.let {
+        InsightsTarget.Album(it.itemId, it.provider, albumName.orEmpty())
     },
     artist = artistName
 )
@@ -473,27 +474,16 @@ private fun InsightsTrack.toRankedEntry() = RankedEntry(
 private fun InsightsAlbum.toRankedEntry() = RankedEntry(
     name = name,
     value = playCountLabel(plays),
-    target = parseMediaRef(uri, "album")?.let { (provider, itemId) ->
-        InsightsTarget.Album(itemId, provider, name)
+    target = mediaRef(uri, "album")?.let {
+        InsightsTarget.Album(it.itemId, it.provider, name)
     },
     artist = artistName
 )
 
 private fun playCountLabel(plays: Int): String = if (plays == 1) "1 play" else "$plays plays"
 
-/**
- * The provider and item id of a stored `provider://type/itemId` URI, or null when the URI
- * has another shape or names another media type. The item id is everything after the
- * type, not the last segment, because a filesystem provider's item id is a path that can
- * hold slashes of its own.
- */
-private fun parseMediaRef(uri: String, type: String): Pair<String, String>? {
-    val provider = uri.substringBefore("://", missingDelimiterValue = "")
-    val itemId = uri.substringAfter("://", missingDelimiterValue = "")
-        .takeIf { it.startsWith("$type/") }
-        ?.removePrefix("$type/")
-    return if (provider.isNotBlank() && !itemId.isNullOrBlank()) provider to itemId else null
-}
+/** The parts of a stored [uri] of the given [type], or null when it names something else. */
+private fun mediaRef(uri: String?, type: String): MediaUri? = MediaUri.parse(uri)?.takeIf { it.type == type }
 
 /** How many entries a ranked list shows before "Show all". */
 private const val RANKED_PREVIEW_COUNT = 5

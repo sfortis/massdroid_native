@@ -17,6 +17,7 @@ import net.asksakis.massdroidv2.data.database.PlayOrigin
 import net.asksakis.massdroidv2.data.database.TrackArtistEntity
 import net.asksakis.massdroidv2.data.database.TrackEntity
 import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.ArtistLearningMetrics
 import net.asksakis.massdroidv2.domain.repository.ArtistAliasLookup
 import net.asksakis.massdroidv2.domain.repository.ArtistAliasResolver
@@ -571,12 +572,7 @@ class SmartListeningRepositoryImpl @Inject constructor(
         }.distinctBy { it.first }
         if (normalized.isNotEmpty()) return normalized
         val primaryUri = MediaIdentity.canonicalArtistKey(track.artistItemId, track.artistUri) ?: return emptyList()
-        val primaryName = track.artistNames
-            .split(",")
-            .firstOrNull()
-            ?.trim()
-            .orEmpty()
-            .ifBlank { "Artist" }
+        val primaryName = trackFirstArtistName(track).ifBlank { "Artist" }
         return listOf(primaryUri to primaryName)
     }
 

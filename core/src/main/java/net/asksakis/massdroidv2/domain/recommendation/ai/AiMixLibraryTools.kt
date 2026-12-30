@@ -16,6 +16,7 @@ import net.asksakis.massdroidv2.data.ai.AiToolbox
 import net.asksakis.massdroidv2.domain.model.Album
 import net.asksakis.massdroidv2.domain.model.SortOption
 import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.albumFirstArtistName
 import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.recommendation.trackIdentityKey
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
@@ -188,7 +189,7 @@ internal class AiMixLibrary(
 
     private suspend fun libraryAlbums(args: JsonObject): String {
         val genre = genreFilter(args)
-        val albums = inOrder(args.limitArgument(DEFAULT_ALBUMS, MAX_ALBUMS), genre, { it.artistNames.substringBefore(",").trim() }, args.yearsArgument(), { it.year }) { limit, offset ->
+        val albums = inOrder(args.limitArgument(DEFAULT_ALBUMS, MAX_ALBUMS), genre, ::albumFirstArtistName, args.yearsArgument(), { it.year }) { limit, offset ->
             musicRepository.getAlbums(
                 search = args.textArgument("search"),
                 limit = limit,

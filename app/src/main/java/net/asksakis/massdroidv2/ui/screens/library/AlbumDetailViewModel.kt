@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
+import net.asksakis.massdroidv2.domain.recommendation.albumFirstArtistName
 import net.asksakis.massdroidv2.ui.failureMessage
 import net.asksakis.massdroidv2.ui.isUnanswered
 import android.util.Log
@@ -144,7 +145,7 @@ class AlbumDetailViewModel @Inject constructor(
         }
 
         val album = _album.value ?: return
-        val artistName = album.artistNames.split(",").firstOrNull()?.trim().orEmpty()
+        val artistName = albumFirstArtistName(album)
         if (artistName.isNotBlank()) {
             // Album descriptions used to come from Last.fm when Music Assistant
             // had none. They are the one thing dropping the API key genuinely

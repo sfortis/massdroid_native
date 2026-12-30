@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
+import net.asksakis.massdroidv2.domain.recommendation.MediaUri
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.failureMessage
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
@@ -191,11 +193,7 @@ class ArtistDetailViewModel @Inject constructor(
                 itemId to provider
             } else {
                 val artist = musicRepository.getArtist(itemId, provider) ?: return
-                val uri = artist.uri
-                val p = uri.substringBefore("://", "").ifBlank { artist.provider }
-                val id = uri.substringAfter("://", "").trim('/').substringAfterLast('/')
-                    .ifBlank { artist.itemId }
-                id to p
+                MediaUri.parse(artist.uri)?.let { it.itemId to it.provider } ?: (artist.itemId to artist.provider)
             }
             val similar = musicRepository
                 .getSimilarArtists(resolved.first, resolved.second, limit = SIMILAR_ARTIST_LIMIT)
@@ -317,7 +315,7 @@ class ArtistDetailViewModel @Inject constructor(
         val uris = _tracks.value
             .filter { t ->
                 val uri = t.artistUri ?: return@filter true
-                val name = t.artistNames.split(",").firstOrNull()?.trim().orEmpty()
+                val name = trackFirstArtistName(t)
                 !playerRepository.isArtistBlocked(name, uri)
             }
             .map { it.uri }

@@ -1,6 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.components.TABLET_DETAIL_ART_FRACTION
 import net.asksakis.massdroidv2.ui.components.TabletDetailArtMaxWidth
 import net.asksakis.massdroidv2.ui.components.isTablet
@@ -600,7 +601,7 @@ private fun Track.toActionSheetItem(artist: Artist?, artistName: String) = Actio
     itemId = itemId,
     inLibrary = uri.startsWith("library://"),
     primaryArtistUri = artistUri ?: artist?.uri,
-    primaryArtistName = artistNames.split(",").firstOrNull()?.trim().orEmpty().ifBlank { artistName }
+    primaryArtistName = trackFirstArtistName(this).ifBlank { artistName }
 )
 
 private fun Album.toActionSheetItem(artist: Artist?, artistName: String) = ActionSheetItem(

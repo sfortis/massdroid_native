@@ -5,6 +5,7 @@ import kotlinx.coroutines.withContext
 import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
@@ -48,6 +49,6 @@ class TrackLiker @Inject constructor(
 /** The track's first artist as its canonical uri and name, or nothing when the uri is unknown. */
 internal fun Track.primaryArtist(): List<Pair<String, String>> {
     val uri = MediaIdentity.canonicalArtistKey(itemId = artistItemId, uri = artistUri) ?: return emptyList()
-    val name = artistNames.substringBefore(",").trim().ifBlank { "Artist" }
+    val name = trackFirstArtistName(this).ifBlank { "Artist" }
     return listOf(uri to name)
 }

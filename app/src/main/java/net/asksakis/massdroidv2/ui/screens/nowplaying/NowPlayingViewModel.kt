@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.ui.screens.nowplaying
 
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.failureMessage
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -1241,12 +1242,7 @@ class NowPlayingViewModel @Inject constructor(
     fun toggleCurrentArtistBlocked() {
         val track = queueState.value?.currentItem?.track ?: return
         val artistUri = MediaIdentity.canonicalArtistKey(track.artistItemId, track.artistUri) ?: return
-        val artistName = track.artistNames
-            .split(",")
-            .firstOrNull()
-            ?.trim()
-            .orEmpty()
-            .ifBlank { "Artist" }
+        val artistName = trackFirstArtistName(track).ifBlank { "Artist" }
 
         viewModelScope.launch {
             val wasBlocked = _blockedArtistUris.value.contains(artistUri)

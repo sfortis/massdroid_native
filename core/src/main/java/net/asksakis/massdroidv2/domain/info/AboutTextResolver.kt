@@ -12,6 +12,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import net.asksakis.massdroidv2.data.musicbrainz.AlbumInfoResolver
 import net.asksakis.massdroidv2.data.musicbrainz.ArtistBioResolver
 import net.asksakis.massdroidv2.domain.model.Track
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -52,9 +53,8 @@ class AboutTextResolver @Inject constructor(
             val provider = track.artistProvider
             if (id != null && provider != null) musicRepository.getArtist(id, provider) else null
         }
-        // The track's own artist line joins several names with ", "; the first is the
-        // primary artist, the one an album is filed under.
-        val artistName = artist?.name ?: track.artistNames.substringBefore(", ").trim()
+        // The first artist is the one an album is filed under.
+        val artistName = artist?.name ?: trackFirstArtistName(track)
         if (artistName.isEmpty()) return null
 
         if (albumName.isNotBlank()) {

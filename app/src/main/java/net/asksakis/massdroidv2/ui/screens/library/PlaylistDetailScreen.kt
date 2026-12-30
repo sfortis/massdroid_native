@@ -1,6 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.components.MdIconButton
 import net.asksakis.massdroidv2.ui.components.MdTextButton
 
@@ -414,7 +415,7 @@ private fun Track.toActionSheetItem(position: Int) = ActionSheetItem(
     inLibrary = uri.startsWith("library://"),
     position = position,
     primaryArtistUri = artistUri,
-    primaryArtistName = artistNames.split(",").firstOrNull()?.trim().orEmpty().ifBlank { "Artist" }
+    primaryArtistName = trackFirstArtistName(this).ifBlank { "Artist" }
 )
 
 @OptIn(ExperimentalMaterial3Api::class)

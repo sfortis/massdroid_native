@@ -16,7 +16,6 @@ import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayHistoryRepository
 import net.asksakis.massdroidv2.domain.repository.CachedSimilarArtist
 import net.asksakis.massdroidv2.domain.repository.SeedTrack
-import java.text.Normalizer
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.pow
@@ -663,25 +662,6 @@ internal fun productiveFirst(seeds: List<SeedTrack>): List<SeedTrack> {
     return productive + rest
 }
 
-private val ARTIST_KEY_BRACKETS = Regex("\\(.*?\\)|\\[.*?]")
-private val ARTIST_KEY_MARKS = Regex("\\p{M}+")
-private val ARTIST_KEY_SEPARATORS = Regex("[^\\p{L}\\p{N}]+")
-
-/**
- * Artist identity for blocking and de-duplication: case, accents, bracketed suffixes
- * and punctuation removed, so `Röyksopp (Live)` and `royksopp` are the same artist.
- *
- * Letters outside the Latin alphabet are kept. Only `[a-z0-9]` used to survive, which
- * turned the blocked "Étienne Daho" into "tienne daho" (never equal to the "Etienne
- * Daho" a provider sends) and a Greek or Cyrillic name into nothing at all.
- */
-@VisibleForTesting
-internal fun normalizeArtistKey(raw: String): String =
-    Normalizer.normalize(raw.lowercase().replace(ARTIST_KEY_BRACKETS, " "), Normalizer.Form.NFD)
-        .replace(ARTIST_KEY_MARKS, "")
-        .replace(ARTIST_KEY_SEPARATORS, " ")
-        .trim()
-
 @VisibleForTesting
 internal fun genreTokens(genres: Iterable<String>): Set<String> =
     genres.flatMap { normalizeGenre(it).split(' ', '-') }
@@ -814,13 +794,6 @@ internal fun trackArtistCooldownKeys(track: Track): Set<String> =
 /** [artistCooldownLookupKeys] of a track's first artist. */
 internal fun trackArtistCooldownLookupKeys(track: Track): Set<String> =
     artistCooldownLookupKeys(track.artistItemId, track.artistUri, trackFirstArtistName(track))
-
-/**
- * The first artist's own name. The comma split of the joined credits is only
- * the fallback, because it cuts a name such as "Tyler, The Creator" in two.
- */
-internal fun trackFirstArtistName(track: Track): String =
-    track.primaryArtistName.ifBlank { track.artistNames.substringBefore(",") }
 
 /**
  * True when the track of [uri], or the same recording by [leadArtist] and [title]
@@ -973,10 +946,10 @@ private fun isLibraryArtistKey(uriKey: String?): Boolean = uriKey?.startsWith(LI
  */
 internal fun lovedInjectionTrack(seed: SeedTrack): Track {
     val uri = seed.trackUri
-    val sep = uri.indexOf("://")
+    val ref = MediaUri.parse(uri)
     return Track(
-        itemId = uri.substringAfterLast("/").ifBlank { uri },
-        provider = if (sep > 0) uri.substring(0, sep) else "",
+        itemId = ref?.itemId ?: uri,
+        provider = ref?.provider.orEmpty(),
         name = seed.trackName,
         uri = uri,
         artistNames = seed.artistName,
@@ -1363,7 +1336,7 @@ class SeedTrackMixGenerator @Inject constructor(
     ): List<CandidateTrack> {
         val seedRefs = activeSeeds
             .filter { it.artistUri.startsWith(LIBRARY_URI_PREFIX) }
-            .mapNotNull { seed -> parseArtistRef(seed.artistUri)?.let { seed to it } }
+            .mapNotNull { seed -> MediaUri.parse(seed.artistUri)?.let { seed to it } }
         if (seedRefs.isEmpty()) {
             Log.d(TAG, "no library seed in this cluster, the track route carries it alone")
             return emptyList()
@@ -1548,7 +1521,7 @@ class SeedTrackMixGenerator @Inject constructor(
                 chosen.forEach { art ->
                     launch {
                         gate.withPermit {
-                    val ref = parseArtistRef(art.uri) ?: return@launch
+                    val ref = MediaUri.parse(art.uri) ?: return@launch
                     // top_tracks ONLY. The unbounded artist_tracks listing was
                     // tried as a fallback and cost ~1.5s per artist (27+ tracks
                     // over the wire each), which alone made a build take 70s.
@@ -1666,7 +1639,7 @@ class SeedTrackMixGenerator @Inject constructor(
         creditCounts: CreditFilterCounts
     ): List<CandidateTrack> {
         val refs = seeds.take(SIMILAR_TRACK_SEED_LIMIT)
-            .mapNotNull { seed -> parseArtistRef(seed.trackUri)?.let { seed to it } }
+            .mapNotNull { seed -> MediaUri.parse(seed.trackUri)?.let { seed to it } }
         if (refs.isEmpty()) return emptyList()
         val seedRecordings = SeedRecordings(seeds)
         // Bounded by the same build budget as the artist route, and collected AS
@@ -1864,19 +1837,6 @@ class SeedTrackMixGenerator @Inject constructor(
         dbGenres[art.uri]?.takeIf { it.isNotEmpty() }?.let { return orderByFamilyFrequency(it) }
         return byName[art.name.trim()].orEmpty()
     }
-
-    private data class ArtistRef(val itemId: String, val provider: String)
-
-    /** `library://artist/59` -> (59, library). Null when the uri is unusable. */
-    private fun parseArtistRef(uri: String?): ArtistRef? {
-        val raw = uri?.trim().orEmpty()
-        if (raw.isEmpty()) return null
-        val provider = raw.substringBefore("://", "").trim()
-        val itemId = raw.substringAfter("://", "").trim('/').substringAfterLast('/').trim()
-        if (provider.isEmpty() || itemId.isEmpty()) return null
-        return ArtistRef(itemId, provider)
-    }
-
 
     // The user's OWN loved tracks (score at least the Strictness floor) that are
     // genre-coherent with the mix, sampled and capped to [count]. These are real

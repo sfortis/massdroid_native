@@ -16,8 +16,9 @@ import net.asksakis.massdroidv2.domain.info.decodeTextEntities
 import net.asksakis.massdroidv2.domain.model.*
 import net.asksakis.massdroidv2.domain.model.RecommendationFolder
 import net.asksakis.massdroidv2.domain.model.RecommendationItems
-import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
+import net.asksakis.massdroidv2.domain.recommendation.MediaUri
 import net.asksakis.massdroidv2.domain.recommendation.genresMatching
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.domain.repository.EverythingBlockedException
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
@@ -640,7 +641,7 @@ class MusicRepositoryImpl @Inject constructor(
 
     private fun Track.hasBlockedArtist(repo: PlayerRepository): Boolean {
         val primaryUri = artistUri ?: return false
-        val primaryName = artistNames.split(",").firstOrNull()?.trim().orEmpty()
+        val primaryName = trackFirstArtistName(this)
         return repo.isArtistBlocked(primaryName, primaryUri)
     }
 
@@ -658,13 +659,7 @@ class MusicRepositoryImpl @Inject constructor(
         val repo = playerRepository.get()
         if (!repo.hasBlockedArtists()) return BlockedPlan.PlayWhole
 
-        // Parse URI: {provider}://{type}/{id}
-        val schemeEnd = uri.indexOf("://")
-        if (schemeEnd < 0) return BlockedPlan.PlayWhole
-        val provider = uri.substring(0, schemeEnd)
-        val parts = uri.substring(schemeEnd + 3).split("/", limit = 2)
-        if (parts.size != 2) return BlockedPlan.PlayWhole
-        val (type, itemId) = parts
+        val (provider, type, itemId) = MediaUri.parse(uri) ?: return BlockedPlan.PlayWhole
 
         return when (type) {
             "artist" ->
@@ -1328,9 +1323,6 @@ class MusicRepositoryImpl @Inject constructor(
         }
     }
 
-    private fun ServerMediaItem.extractProviderDomains(): List<String> =
-        providerMappings.filter { it.available }.map { it.providerDomain }.distinct()
-
     private fun ServerMediaItem.toArtist(): Artist? {
         if (mediaType.isNotEmpty() && mediaType != "artist") return null
         return Artist(
@@ -1397,60 +1389,7 @@ class MusicRepositoryImpl @Inject constructor(
             Log.w(TAG, "Dropping unplayable track '$name' uri=$uri path=$path")
             return null
         }
-        return Track(
-            itemId = itemId,
-            provider = provider,
-            name = name,
-            uri = uri,
-            duration = duration,
-            artistNames = artists?.joinToString(", ") { it.name } ?: "",
-            albumName = album?.name ?: "",
-            imageUrl = imageResolver.resolveItemWithUriFallback(this),
-            favorite = favorite,
-            position = position,
-            trackNumber = trackNumber,
-            discNumber = discNumber,
-            artistItemId = artists?.firstOrNull()?.itemId,
-            artistProvider = artists?.firstOrNull()?.provider,
-            albumItemId = album?.itemId,
-            albumProvider = album?.provider,
-            artistUri = MediaIdentity.canonicalArtistKey(
-                itemId = artists?.firstOrNull()?.itemId,
-                uri = artists?.firstOrNull()?.uri
-            ),
-            artistUris = artists
-                ?.mapNotNull { artist ->
-                    MediaIdentity.canonicalArtistKey(itemId = artist.itemId, uri = artist.uri)
-                }
-                ?.distinct()
-                ?: emptyList(),
-            albumUri = MediaIdentity.canonicalAlbumKey(
-                itemId = album?.itemId,
-                uri = album?.uri
-            ),
-            genres = metadata?.genres ?: emptyList(),
-            year = sanitizeYear(album?.year ?: year),
-            providerDomains = extractProviderDomains(),
-            lyrics = metadata?.lyrics,
-            lrcLyrics = metadata?.lrcLyrics,
-            dateAdded = dateAdded,
-            mediaType = MediaType.fromApi(mediaType) ?: MediaType.TRACK,
-            chapters = toChapters(),
-            authors = authors ?: emptyList(),
-            narrators = narrators ?: emptyList(),
-            version = version?.trim()?.takeIf { it.isNotEmpty() },
-            // Resolved here, not at the call site, so nothing downstream has to remember
-            // that the server falls back to the plain name when it has no sort name.
-            // No provider can serve it. The server leaves these out of a queue it builds
-            // itself, so anything choosing a track for the server has to leave them out too.
-            available = providerMappings.isEmpty() || providerMappings.any { it.available },
-            sortName = sort_name.orEmpty().ifBlank { name },
-            primaryArtistSortName = artists?.firstOrNull()
-                ?.let { it.sort_name.orEmpty().ifBlank { it.name } }
-                .orEmpty(),
-            primaryArtistName = artists?.firstOrNull()?.name.orEmpty(),
-            albumSortName = album?.let { it.sort_name.orEmpty().ifBlank { it.name } }.orEmpty()
-        )
+        return toDomainTrack(imageResolver.resolveItemWithUriFallback(this))
     }
 
     private fun ServerMediaItem.toPlaylist(): Playlist? {

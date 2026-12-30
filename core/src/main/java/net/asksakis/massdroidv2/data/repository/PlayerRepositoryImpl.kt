@@ -20,6 +20,7 @@ import net.asksakis.massdroidv2.domain.player.clampSeekPosition
 import net.asksakis.massdroidv2.domain.player.ExternalSkipAction
 import net.asksakis.massdroidv2.domain.player.externalSkipAction
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
+import net.asksakis.massdroidv2.domain.recommendation.MediaUri
 import net.asksakis.massdroidv2.domain.recommendation.suppressedArtistUris
 import net.asksakis.massdroidv2.domain.recommendation.distinctGenres
 import net.asksakis.massdroidv2.domain.recommendation.genreKey
@@ -769,17 +770,14 @@ class PlayerRepositoryImpl @Inject constructor(
 
         if (prev == null || prev.track.uri != trackUri) {
             Log.d(TAG, "New track: $trackUri")
-            val artists = mediaItem.artists
-                ?.mapNotNull { a ->
-                    val rawKey = MediaIdentity.canonicalArtistKey(itemId = a.itemId, uri = a.uri)
-                        ?: return@mapNotNull null
-                    val key = if (!rawKey.startsWith("library://")) {
-                        resolveLibraryArtistUri(a.name, rawKey)
-                    } else {
-                        rawKey
-                    }
-                    key to a.name
-                } ?: emptyList()
+            // Each artist's uri is resolved once: an async library lookup that lands in between
+            // must not give the same artist two uris on one track.
+            val artistKeys = mediaItem.artists.orEmpty().map { a ->
+                val rawKey = MediaIdentity.canonicalArtistKey(itemId = a.itemId, uri = a.uri)
+                if (rawKey == null || rawKey.startsWith(LIBRARY_URI_PREFIX)) rawKey else resolveLibraryArtistUri(a.name, rawKey)
+            }
+            val artists = mediaItem.artists.orEmpty().zip(artistKeys)
+                .mapNotNull { (artist, key) -> key?.let { it to artist.name } }
 
             // Start with track-level metadata genres when present, then enrich from artist cache.
             val trackMetadataGenres = normalizeGenres(mediaItem.metadata?.genres)
@@ -790,43 +788,10 @@ class PlayerRepositoryImpl @Inject constructor(
             val cachedGenres = primaryArtist?.let { artistGenreCache[it.uri] }.orEmpty()
             val initialGenres = distinctGenres(trackMetadataGenres + cachedGenres)
 
-            val track = Track(
-                itemId = mediaItem.itemId,
-                provider = mediaItem.provider,
-                name = mediaItem.name,
-                uri = mediaItem.uri,
-                duration = mediaItem.duration,
-                artistNames = mediaItem.artists?.joinToString(", ") { it.name } ?: "",
-                albumName = mediaItem.album?.name ?: "",
-                imageUrl = imageResolver.resolveItemWithAlbumFallback(mediaItem),
-                artistItemId = mediaItem.artists?.firstOrNull()?.itemId,
-                artistProvider = mediaItem.artists?.firstOrNull()?.provider,
-                albumItemId = mediaItem.album?.itemId,
-                albumProvider = mediaItem.album?.provider,
-                artistUri = mediaItem.artists?.firstOrNull()?.let { a ->
-                    val rawKey = MediaIdentity.canonicalArtistKey(itemId = a.itemId, uri = a.uri)
-                    if (rawKey != null && !rawKey.startsWith("library://")) {
-                        resolveLibraryArtistUri(a.name, rawKey)
-                    } else rawKey
-                },
-                artistUris = mediaItem.artists
-                    ?.mapNotNull { artist ->
-                        val rawKey = MediaIdentity.canonicalArtistKey(itemId = artist.itemId, uri = artist.uri)
-                            ?: return@mapNotNull null
-                        if (!rawKey.startsWith("library://")) {
-                            resolveLibraryArtistUri(artist.name, rawKey)
-                        } else rawKey
-                    }
-                    ?.distinct()
-                    ?: emptyList(),
-                albumUri = MediaIdentity.canonicalAlbumKey(
-                    itemId = mediaItem.album?.itemId,
-                    uri = mediaItem.album?.uri
-                ),
-                genres = initialGenres,
-                year = sanitizeYear(mediaItem.album?.year ?: mediaItem.year),
-                lyrics = mediaItem.metadata?.lyrics,
-                lrcLyrics = mediaItem.metadata?.lrcLyrics
+            val track = mediaItem.toDomainTrack(imageResolver.resolveItemWithAlbumFallback(mediaItem)).copy(
+                artistUri = artistKeys.firstOrNull(),
+                artistUris = artistKeys.filterNotNull().distinct(),
+                genres = initialGenres
             )
             queueTracking[queueId] = QueueTrackingState(track, artists, now, playOriginForQueue(queueId))
             maybeAutoSkipBlockedTrack(
@@ -1002,20 +967,8 @@ class PlayerRepositoryImpl @Inject constructor(
         return refs.take(HISTORY_ARTIST_LOOKUP_LIMIT)
     }
 
-    private fun parseMaItemRef(uri: String?): MaItemRef? {
-        val raw = uri?.trim().orEmpty()
-        if (raw.isEmpty()) return null
-        val provider = raw.substringBefore("://", "").trim()
-        if (provider.isEmpty()) return null
-        val path = raw.substringAfter("://", "")
-            .substringBefore('?')
-            .substringBefore('#')
-            .trim('/')
-        if (path.isEmpty()) return null
-        val itemId = path.substringAfterLast('/').trim()
-        if (itemId.isEmpty()) return null
-        return MaItemRef(itemId = itemId, provider = provider)
-    }
+    private fun parseMaItemRef(uri: String?): MaItemRef? =
+        MediaUri.parse(uri)?.let { MaItemRef(itemId = it.itemId, provider = it.provider) }
 
     private fun resolveLibraryArtistUri(name: String, fallback: String): String {
         libraryArtistUriCache[name]?.let { return it }
@@ -1045,8 +998,6 @@ class PlayerRepositoryImpl @Inject constructor(
         }
         return result
     }
-
-    private fun sanitizeYear(year: Int?): Int? = year?.takeIf { it > 0 }
 
     private fun maybeAutoSkipBlockedTrack(
         queueId: String,
@@ -2801,43 +2752,7 @@ fun ServerQueue.toDomain(imageResolver: ImageUrlResolver): QueueState = QueueSta
             name = item.name,
             duration = item.duration,
             track = item.mediaItem?.let { mi ->
-                Track(
-                    itemId = mi.itemId,
-                    provider = mi.provider,
-                    name = mi.name,
-                    uri = mi.uri,
-                    duration = mi.duration,
-                    artistNames = mi.artists?.joinToString(", ") { it.name } ?: "",
-                    albumName = mi.album?.name ?: "",
-                    imageUrl = imageResolver.resolveItemWithAlbumFallback(mi),
-                    favorite = mi.favorite,
-                    artistItemId = mi.artists?.firstOrNull()?.itemId,
-                    artistProvider = mi.artists?.firstOrNull()?.provider,
-                    albumItemId = mi.album?.itemId,
-                    albumProvider = mi.album?.provider,
-                    artistUri = MediaIdentity.canonicalArtistKey(
-                        itemId = mi.artists?.firstOrNull()?.itemId,
-                        uri = mi.artists?.firstOrNull()?.uri
-                    ),
-                    artistUris = mi.artists
-                        ?.mapNotNull { artist ->
-                            MediaIdentity.canonicalArtistKey(itemId = artist.itemId, uri = artist.uri)
-                        }
-                        ?.distinct()
-                        ?: emptyList(),
-                    albumUri = MediaIdentity.canonicalAlbumKey(
-                        itemId = mi.album?.itemId,
-                        uri = mi.album?.uri
-                    ),
-                    genres = mi.metadata?.genres ?: emptyList(),
-                    year = (mi.album?.year ?: mi.year)?.takeIf { it > 0 },
-                    lyrics = mi.metadata?.lyrics,
-                    lrcLyrics = mi.metadata?.lrcLyrics,
-                    mediaType = MediaType.fromApi(mi.mediaType) ?: MediaType.TRACK,
-                    chapters = mi.toChapters(),
-                    authors = mi.authors ?: emptyList(),
-                    narrators = mi.narrators ?: emptyList()
-                )
+                mi.toDomainTrack(imageResolver.resolveItemWithAlbumFallback(mi))
             },
             imageUrl = item.mediaItem?.let { imageResolver.resolveItem(it) }
                 ?: item.image?.let { img -> imageResolver.resolve(img) },

@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import net.asksakis.massdroidv2.data.provider.MusicProvider
 import net.asksakis.massdroidv2.data.websocket.MaApiException
+import net.asksakis.massdroidv2.domain.recommendation.MediaUri
 import net.asksakis.massdroidv2.domain.repository.ArtistAliasLookup
 import net.asksakis.massdroidv2.domain.repository.ArtistAliasResolver
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
@@ -34,7 +35,7 @@ class MaArtistAliasResolver(
 
     @Suppress("TooGenericExceptionCaught")
     override suspend fun lookup(artistUri: String): ArtistAliasLookup {
-        val ref = parse(artistUri) ?: return ArtistAliasLookup.Unresolvable
+        val ref = MediaUri.parse(artistUri) ?: return ArtistAliasLookup.Unresolvable
         if (!isServedHere(ref.provider)) return ArtistAliasLookup.Unresolvable
         return try {
             val artist = musicRepository.getArtist(ref.itemId, ref.provider, lazy = true)
@@ -74,21 +75,6 @@ class MaArtistAliasResolver(
         val providers = musicProviders()
         return providers.isEmpty() ||
             providers.any { it.instanceId == provider || it.domain == provider }
-    }
-
-    private data class Ref(val provider: String, val itemId: String)
-
-    private fun parse(uri: String): Ref? {
-        val provider = uri.substringBefore("://", "").trim()
-        if (provider.isEmpty()) return null
-        val itemId = uri.substringAfter("://", "")
-            .substringBefore('?')
-            .substringBefore('#')
-            .trim('/')
-            .substringAfterLast('/')
-            .trim()
-        if (itemId.isEmpty()) return null
-        return Ref(provider, itemId)
     }
 
     private companion object {

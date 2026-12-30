@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.ui.screens.search
 
+import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.components.MdSearchField
 import net.asksakis.massdroidv2.ui.components.MdIconButton
 import net.asksakis.massdroidv2.ui.components.MdTextButton
@@ -1056,7 +1057,7 @@ private fun Track.toActionSheetItem() = ActionSheetItem(
     favorite = favorite, mediaType = MediaType.TRACK, itemId = itemId,
     inLibrary = uri.startsWith("library://"),
     primaryArtistUri = artistUri,
-    primaryArtistName = artistNames.split(",").firstOrNull()?.trim()
+    primaryArtistName = trackFirstArtistName(this)
 )
 
 /**

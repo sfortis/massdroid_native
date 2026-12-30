@@ -282,7 +282,7 @@ class DiscoverRecommendationOrchestrator(
         val seen = mutableSetOf<String>()
         return similar.mapNotNull { track ->
             val uri = track.artistUri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val name = track.artistNames.split(",").firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            val name = trackFirstArtistName(track).takeIf { it.isNotEmpty() }
                 ?: return@mapNotNull null
             val image = track.imageUrl?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val ref = maItemRef(uri) ?: return@mapNotNull null
@@ -298,11 +298,8 @@ class DiscoverRecommendationOrchestrator(
     }
 
     /** `provider://artist/id` -> (id, provider). Provider-agnostic. */
-    private fun maItemRef(uri: String): Pair<String, String>? {
-        val provider = uri.substringBefore("://", "").trim()
-        val itemId = uri.substringAfter("://", "").trim('/').substringAfterLast('/').trim()
-        return if (provider.isEmpty() || itemId.isEmpty()) null else itemId to provider
-    }
+    private fun maItemRef(uri: String): Pair<String, String>? =
+        MediaUri.parse(uri)?.let { it.itemId to it.provider }
 
     private fun rankArtistsFromPool(
         pool: List<Pair<DiscoveryCandidate, Artist>>
@@ -457,7 +454,7 @@ class DiscoverRecommendationOrchestrator(
         for (pair in candidates.sortedByDescending { it.first.compositeScore() }) {
             val (_, artist) = pair
             val primary = artist.genres.firstOrNull()
-            val family = primary?.let { genreFamily(it) }
+            val family = primary?.let { familyOrGenreKey(it) }
             if (family.isNullOrBlank()) {
                 kept.add(pair)
                 continue
@@ -566,7 +563,7 @@ class DiscoverRecommendationOrchestrator(
         // Group user's top genres by family, then pick 1 seed per family from the
         // pooled top-BLL artists across all genres in that family. This prevents
         // 5 rock-flavored genres from contributing 5 rock seeds.
-        val genresByFamily = topGenres.groupBy { genreFamily(it.genre) }
+        val genresByFamily = topGenres.groupBy { familyOrGenreKey(it.genre) }
             .filter { it.key.isNotBlank() }
 
         val perFamilySeeds = genresByFamily.entries.mapNotNull { (_, genres) ->
@@ -710,49 +707,3 @@ class DiscoverRecommendationOrchestrator(
         }
     }
 }
-
-/**
- * A coarse family for grouping. The family words are matched on [genreKey], so "synth pop",
- * "synth-pop" and "synthpop" are all pop, and "post punk" groups with "post-punk". The
- * curated sets and the fallback compare by [genreKey] too.
- */
-internal fun genreFamily(genre: String): String {
-    val key = genreKey(normalizeGenre(genre))
-    return when {
-        key.isBlank() -> ""
-        key.endsWith("metal") -> "metal"
-        key.endsWith("rock") -> "rock"
-        key.endsWith("pop") -> "pop"
-        key in ELECTRONIC_GENRES -> "electronic"
-        key in SOUL_BLUES_GENRES -> "soul-blues"
-        key in JAZZ_GENRES -> "jazz"
-        key in FOLK_GENRES -> "folk"
-        key in HIP_HOP_GENRES -> "hip-hop"
-        key in CLASSICAL_GENRES -> "classical"
-        key in REGGAE_GENRES -> "reggae"
-        key == "indie" -> "indie"
-        else -> key
-    }
-}
-
-/** Matched by [genreKey], like the genre they are tested against. */
-private fun genreKeySet(vararg names: String): Set<String> = names.mapTo(mutableSetOf()) { genreKey(it) }
-
-private val ELECTRONIC_GENRES = genreKeySet(
-    "electronic", "ambient", "new age", "synthwave", "trance", "house",
-    "techno", "edm", "downtempo", "dance", "electronica", "idm", "drum and bass"
-)
-private val SOUL_BLUES_GENRES = genreKeySet(
-    "blues", "soul", "rhythm and blues", "r&b", "rnb", "funk", "motown", "neo soul"
-)
-private val JAZZ_GENRES = genreKeySet(
-    "jazz", "fusion", "smooth jazz", "swing", "bebop", "free jazz", "jazz fusion"
-)
-private val FOLK_GENRES = genreKeySet(
-    "folk", "singer songwriter", "country", "americana", "bluegrass", "celtic"
-)
-private val HIP_HOP_GENRES = genreKeySet("hip hop", "rap", "trap")
-private val CLASSICAL_GENRES = genreKeySet(
-    "classical", "symphony", "orchestral", "opera", "baroque", "romantic"
-)
-private val REGGAE_GENRES = genreKeySet("reggae", "ska", "dub", "dancehall")
