@@ -79,19 +79,22 @@ class AiMixOrchestrationTest {
         val eventBus = mockk<SessionEventBus>(relaxed = true) {
             every { resets } returns MutableSharedFlow()
         }
+        val inputs = MixInputs(mockk(relaxed = true), settings, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
         return MixPlaybackOrchestrator(
-            musicRepository = mockk(relaxed = true),
-            musicBrainzGenreResolver = mockk(relaxed = true),
             playerRepository = mockk(relaxed = true),
-            settingsRepository = settings,
-            playHistoryRepository = mockk(relaxed = true),
-            smartListeningRepository = mockk(relaxed = true),
             seedTrackMixGenerator = seedGenerator,
-            mixEngine = mockk(relaxed = true),
-            genreRepository = mockk(relaxed = true),
             sessionEventBus = eventBus,
             aiMixSettingsStore = aiSettings,
             aiMixDelivery = delivery,
+            inputs = inputs,
+            cooldowns = MixCooldowns(settings),
+            delivery = MixQueueDelivery(mockk(relaxed = true), mockk(relaxed = true)),
+            genreMixBuilder = mockk(relaxed = true) {
+                coEvery { buildGenreSmartMixTracks() } returns SmartMixResult(emptyList(), null)
+            },
+            serverRadio = mockk(relaxed = true) {
+                every { candidates(any()) } returns ServerGenreRadio.Candidates(emptyList(), strictCount = 0, broadCount = 0)
+            },
         )
     }
 
