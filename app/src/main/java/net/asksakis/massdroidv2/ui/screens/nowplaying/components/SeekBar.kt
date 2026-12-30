@@ -42,6 +42,8 @@ internal fun SeekBar(
     size: NowPlayingSize = NowPlayingSize.Regular
 ) {
     val elapsed = elapsedProvider()
+    // A radio station has no length: there is nothing to seek in and no total to show.
+    val hasLength = duration > 0.0
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     var seeking by remember { mutableStateOf(false) }
@@ -79,7 +81,7 @@ internal fun SeekBar(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Slider(
-            value = displayValue,
+            value = if (hasLength) displayValue else 0f,
             onValueChange = {
                 seeking = true
                 seekValue = it
@@ -91,7 +93,7 @@ internal fun SeekBar(
                 seeking = false
             },
             valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
-            enabled = enabled,
+            enabled = enabled && hasLength,
             modifier = Modifier.height(sliderHeight),
             interactionSource = interactionSource,
             thumb = {
@@ -109,18 +111,24 @@ internal fun SeekBar(
             }
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            val timeStyle = when (size) {
-                NowPlayingSize.Compact -> MaterialTheme.typography.labelSmall
-                NowPlayingSize.Regular -> MaterialTheme.typography.bodySmall
-                NowPlayingSize.Large -> MaterialTheme.typography.bodyMedium
-            }
-            val longForm = isLongFormDuration(duration)
-            Text(formatPlaybackTime(displayValue.toDouble(), padToHours = longForm), style = timeStyle)
-            Text(formatPlaybackTime(duration, padToHours = longForm), style = timeStyle)
+        SeekTimes(position = displayValue.toDouble(), duration = duration, size = size)
+    }
+}
+
+/** The position on the left and, when there is one, the total on the right. */
+@Composable
+private fun SeekTimes(position: Double, duration: Double, size: NowPlayingSize) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        val timeStyle = when (size) {
+            NowPlayingSize.Compact -> MaterialTheme.typography.labelSmall
+            NowPlayingSize.Regular -> MaterialTheme.typography.bodySmall
+            NowPlayingSize.Large -> MaterialTheme.typography.bodyMedium
         }
+        val longForm = isLongFormDuration(duration)
+        Text(formatPlaybackTime(position, padToHours = longForm), style = timeStyle)
+        if (duration > 0.0) Text(formatPlaybackTime(duration, padToHours = longForm), style = timeStyle)
     }
 }
