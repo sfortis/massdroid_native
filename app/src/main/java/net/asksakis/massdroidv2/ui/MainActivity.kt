@@ -90,6 +90,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import net.asksakis.massdroidv2.ui.components.ExpandingPlayerSheet
 import net.asksakis.massdroidv2.ui.components.LocalIsConnected
 import net.asksakis.massdroidv2.ui.components.LocalMiniPlayerPadding
+import net.asksakis.massdroidv2.ui.components.LocalPageCovered
 import net.asksakis.massdroidv2.ui.components.LocalProviderIcons
 import net.asksakis.massdroidv2.ui.components.LocalProviderManifestCache
 import net.asksakis.massdroidv2.ui.components.MiniPlayer
@@ -578,6 +579,7 @@ private fun MassDroidApp(
     var bottomBarHeight by remember { mutableStateOf(0.dp) }
     // Zero in portrait, where there is no rail; the player then centres on the whole width.
     var railWidth by remember { mutableStateOf(0.dp) }
+    val pageCovered = remember { mutableStateOf(false) }
     val miniPlayerUiState by miniPlayerViewModel.miniPlayerUiState.collectAsStateWithLifecycle()
     val isConnected = miniPlayerUiState.connected
     // Mirror the visibility predicate used by MiniPlayerContainer so any FAB or
@@ -608,31 +610,33 @@ private fun MassDroidApp(
         LocalIsConnected provides isConnected
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        if (isLandscape) {
-            LandscapeLayout(
-                navController = navController,
-                currentRoute = currentRoute,
-                showNav = showNav,
-                showMiniPlayer = false,
-                miniPlayerViewModel = miniPlayerViewModel,
-                snackbarHostState = snackbarHostState,
-                extraBottomPadding = 0.dp,
-                onBottomBarHeightChanged = { bottomBarHeight = it },
-                onRailWidthChanged = { railWidth = it },
-                navHost = navHostContent
-            )
-        } else {
-            PortraitLayout(
-                navController = navController,
-                currentRoute = currentRoute,
-                showNav = showNav,
-                showMiniPlayer = false,
-                miniPlayerViewModel = miniPlayerViewModel,
-                snackbarHostState = snackbarHostState,
-                extraBottomPadding = 0.dp,
-                onBottomBarHeightChanged = { bottomBarHeight = it },
-                navHost = navHostContent
-            )
+        CompositionLocalProvider(LocalPageCovered provides pageCovered) {
+            if (isLandscape) {
+                LandscapeLayout(
+                    navController = navController,
+                    currentRoute = currentRoute,
+                    showNav = showNav,
+                    showMiniPlayer = false,
+                    miniPlayerViewModel = miniPlayerViewModel,
+                    snackbarHostState = snackbarHostState,
+                    extraBottomPadding = 0.dp,
+                    onBottomBarHeightChanged = { bottomBarHeight = it },
+                    onRailWidthChanged = { railWidth = it },
+                    navHost = navHostContent
+                )
+            } else {
+                PortraitLayout(
+                    navController = navController,
+                    currentRoute = currentRoute,
+                    showNav = showNav,
+                    showMiniPlayer = false,
+                    miniPlayerViewModel = miniPlayerViewModel,
+                    snackbarHostState = snackbarHostState,
+                    extraBottomPadding = 0.dp,
+                    onBottomBarHeightChanged = { bottomBarHeight = it },
+                    navHost = navHostContent
+                )
+            }
         }
 
         // Floating expanding player overlay (on top of everything, both orientations)
@@ -641,7 +645,8 @@ private fun MassDroidApp(
             navController = navController,
             showMiniPlayer = showMiniPlayer,
             bottomBarHeight = if (showNav) bottomBarHeight else 0.dp,
-            leadingInset = if (showNav && isLandscape) railWidth else 0.dp
+            leadingInset = if (showNav && isLandscape) railWidth else 0.dp,
+            pageCovered = pageCovered
         )
     }
     } // CompositionLocalProvider

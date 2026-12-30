@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,7 +71,9 @@ fun ExpandingPlayerSheet(
     showMiniPlayer: Boolean,
     bottomBarHeight: Dp = 0.dp,
     /** Width of the side rail in landscape, so the collapsed player centres beside it. */
-    leadingInset: Dp = 0.dp
+    leadingInset: Dp = 0.dp,
+    /** Set to true while the opened player hides the whole page under it. */
+    pageCovered: MutableState<Boolean>
 ) {
     val miniPlayerUiState by miniPlayerViewModel.miniPlayerUiState.collectAsStateWithLifecycle()
     val hasMiniPlayer = showMiniPlayer && miniPlayerUiState.hasPlayer
@@ -125,6 +128,7 @@ fun ExpandingPlayerSheet(
     val showScrim by remember { derivedStateOf { fraction() > SCRIM_MIN_FRACTION } }
     val showFull by remember { derivedStateOf { fraction() > FULL_MIN_FRACTION } }
     val showMini by remember { derivedStateOf { fraction() < MINI_FADE_END } }
+    ReportPageCovered(pageCovered) { fraction() >= 1f }
 
     // Horizontal insets (display cutout + side nav bar) so the collapsed mini
     // player and the expanded sheet don't slide under a side-mounted gesture bar
