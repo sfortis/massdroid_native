@@ -34,6 +34,18 @@ class QueueTransferTest {
     }
 
     @Test
+    fun `a queue can move to every online player but its own, by name`() {
+        val all = listOf(
+            Player("kitchen", "kitchen"),
+            Player("bath", "Bathroom"),
+            Player("attic", "Attic", available = false),
+            Player("phone", "Phone"),
+        )
+
+        assertThat(all.transferTargets("phone").map { it.playerId }).containsExactly("bath", "kitchen").inOrder()
+    }
+
+    @Test
     fun `a move that the app can follow names the target`() = runTest {
         every { playerRepository.selectPlayer("pi") } returns true
 

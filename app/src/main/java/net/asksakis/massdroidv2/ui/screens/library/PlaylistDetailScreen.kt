@@ -1,7 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
+import net.asksakis.massdroidv2.ui.components.toActionSheetItem
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.components.MdIconButton
 import net.asksakis.massdroidv2.ui.components.MdTextButton
 
@@ -43,12 +43,10 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.collectLatest
-import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.Playlist
 import net.asksakis.massdroidv2.domain.model.PlaylistSortKey
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.blocksArtist
-import net.asksakis.massdroidv2.ui.components.ActionSheetItem
 import net.asksakis.massdroidv2.ui.components.MediaActionSheet
 import net.asksakis.massdroidv2.ui.components.MediaActionSheetExtraAction
 import net.asksakis.massdroidv2.ui.components.MediaItemRow
@@ -95,8 +93,8 @@ fun PlaylistDetailScreen(
             .firstOrNull { (index, track) -> track.uri == wanted && (track.position ?: index) == position }
             ?.value
     }
-    val actionSheetItem = playlistTrack(actionSheetUri, sheetPosition)?.toActionSheetItem(sheetPosition)
-    val pendingLibraryRemove = playlistTrack(pendingLibraryRemoveUri, sheetPosition)?.toActionSheetItem(sheetPosition)
+    val actionSheetItem = playlistTrack(actionSheetUri, sheetPosition)?.toActionSheetItem(position = sheetPosition)
+    val pendingLibraryRemove = playlistTrack(pendingLibraryRemoveUri, sheetPosition)?.toActionSheetItem(position = sheetPosition)
     val moveTrack = playlistTrack(moveTrackUri, moveFallbackPosition)
     val snackbarHostState = remember { SnackbarHostState() }
     // Offered only where there is a chip to write with.
@@ -403,20 +401,6 @@ private fun PlaylistPlaySheet(viewModel: PlaylistDetailViewModel, onDismiss: () 
         }
     }
 }
-
-private fun Track.toActionSheetItem(position: Int) = ActionSheetItem(
-    title = name,
-    subtitle = artistNames,
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.TRACK,
-    itemId = itemId,
-    inLibrary = uri.startsWith("library://"),
-    position = position,
-    primaryArtistUri = artistUri,
-    primaryArtistName = trackFirstArtistName(this).ifBlank { "Artist" }
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

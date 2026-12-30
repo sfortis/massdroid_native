@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.queue
 
+import net.asksakis.massdroidv2.ui.components.TransferQueueSheet
+import net.asksakis.massdroidv2.domain.player.transferTargets
 import net.asksakis.massdroidv2.ui.components.MdIconButton
 
 import androidx.compose.foundation.background
@@ -78,15 +80,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.flow.distinctUntilChanged
 import net.asksakis.massdroidv2.domain.model.displayName
-import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.PartyMark
 import net.asksakis.massdroidv2.domain.model.QueueItem
 import net.asksakis.massdroidv2.ui.components.MediaItemRow
-import net.asksakis.massdroidv2.ui.components.PlayerNameWithBadge
 import net.asksakis.massdroidv2.ui.components.SheetDefaults
-import net.asksakis.massdroidv2.ui.components.SoundWaveIcon
-import net.asksakis.massdroidv2.ui.screens.home.PlayerIcon
 import net.asksakis.massdroidv2.ui.util.formatPlaybackTime
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -528,60 +526,16 @@ fun QueueSheet(
         }
     }
 
-    // Transfer queue sheet
     if (showQueueMenu) {
-        val otherPlayers = players.filter { it.available && it.playerId != viewModel.selectedPlayerId }
-            .sortedBy { it.displayName.lowercase() }
-
-        ModalBottomSheet(
-            sheetMaxWidth = SheetDefaults.maxWidth(),
-            onDismissRequest = { showQueueMenu = false },
-            sheetState = SheetDefaults.sheetState(),
-            containerColor = SheetDefaults.containerColor()
-        ) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
-                Column {
-                    SheetDefaults.HeaderTitle(
-                        text = "Transfer queue to",
-                        modifier = Modifier.padding(
-                            horizontal = SheetDefaults.HeaderHorizontalPadding,
-                            vertical = SheetDefaults.HeaderVerticalPadding
-                        )
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
-                }
-                otherPlayers.forEach { target ->
-                    val isPlaying = target.state == PlaybackState.PLAYING
-                    val iconTint = if (isPlaying) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    ListItem(
-                        colors = SheetDefaults.listItemColors(),
-                        headlineContent = {
-                            PlayerNameWithBadge(
-                                name = target.displayName,
-                                isLocalPlayer = sendspinClientId != null && target.playerId == sendspinClientId
-                            )
-                        },
-                        leadingContent = {
-                            SoundWaveIcon(
-                                isPlaying = isPlaying,
-                                waveColor = iconTint
-                            ) {
-                                PlayerIcon(
-                                    player = target,
-                                    modifier = Modifier.size(32.dp),
-                                    tint = iconTint
-                                )
-                            }
-                        },
-                        modifier = Modifier.clickable {
-                            viewModel.transferQueue(target.playerId)
-                            showQueueMenu = false
-                        }
-                    )
-                }
-            }
-        }
+        TransferQueueSheet(
+            targets = players.transferTargets(viewModel.selectedPlayerId),
+            localPlayerId = sendspinClientId,
+            onTransfer = {
+                viewModel.transferQueue(it)
+                showQueueMenu = false
+            },
+            onDismiss = { showQueueMenu = false }
+        )
     }
 
     // Save queue to playlist dialog

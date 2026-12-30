@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.home
 
+import net.asksakis.massdroidv2.presentation.userMessage
+import net.asksakis.massdroidv2.domain.player.MediaPlaybackActions
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -30,8 +32,6 @@ import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.shortcut.ShortcutAction
 import net.asksakis.massdroidv2.domain.shortcut.ShortcutActionDispatcher
 import javax.inject.Inject
-import kotlinx.coroutines.CancellationException
-import net.asksakis.massdroidv2.data.websocket.MaApiException
 
 private const val TAG = "DiscoverVM"
 private const val CONNECTION_PING_SAMPLES = 3
@@ -62,6 +62,7 @@ data class ConnectionProbeState(
 class DiscoverViewModel @Inject constructor(
     private val savedCredentialsConnector: net.asksakis.massdroidv2.data.websocket.SavedCredentialsConnector,
     private val musicRepository: MusicRepository,
+    private val playback: MediaPlaybackActions,
     private val playerRepository: PlayerRepository,
     private val wsClient: MaWebSocketClient,
     private val feedStore: DiscoverFeedStore,
@@ -309,20 +310,10 @@ class DiscoverViewModel @Inject constructor(
     }
 
     /** Plays [uri] on the selected player; the server applies its default for the type. */
-    @Suppress("TooGenericExceptionCaught")
     fun play(uri: String) {
         val queueId = playerRepository.requireSelectedPlayerId() ?: return
         viewModelScope.launch {
-            try {
-                playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
-                musicRepository.playMedia(queueId, uri)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "play failed: ${e.message}")
-                // A play the server is still resolving can start after the timeout.
-                if (!(e is MaApiException && e.isTimeout)) _smartMixMessage.value = "Couldn't play that"
-            }
+            playback.play(queueId, uri).userMessage("Couldn't play that")?.let { _smartMixMessage.value = it }
         }
     }
 }

@@ -1,6 +1,8 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
-import net.asksakis.massdroidv2.ui.failureMessage
+import net.asksakis.massdroidv2.domain.player.MediaPlaybackActions
+import net.asksakis.massdroidv2.ui.launchPlayback
+import net.asksakis.massdroidv2.presentation.failureMessage
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -19,6 +21,7 @@ private const val TAG = "PodcastDetailVM"
 class PodcastDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val musicRepository: MusicRepository,
+    private val playback: MediaPlaybackActions,
     private val playerRepository: PlayerRepository
 ) : ViewModel() {
 
@@ -91,54 +94,17 @@ class PodcastDetailViewModel @Inject constructor(
 
     fun playEpisode(episode: PodcastEpisode) = playUri(episode.uri)
 
-    fun playUri(uri: String) {
-        val queueId = playerRepository.requireSelectedPlayerId() ?: return
-        viewModelScope.launch {
-            try {
-                playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
-                musicRepository.playMedia(queueId, uri, option = "replace")
-            } catch (e: Exception) {
-                Log.w(TAG, "play failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't start playback"))
-            }
-        }
-    }
+    fun playUri(uri: String) =
+        launchPlayback(playerRepository.requireSelectedPlayerId(), _error, "Couldn't start playback") { playback.play(it, uri, option = "replace") }
 
-    fun playOnPlayer(uri: String, playerId: String) {
-        viewModelScope.launch {
-            try {
-                playerRepository.setQueueFilterMode(playerId, PlayerRepository.QueueFilterMode.NORMAL)
-                musicRepository.playMedia(playerId, uri, option = "replace")
-            } catch (e: Exception) {
-                Log.w(TAG, "playOnPlayer failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't play that"))
-            }
-        }
-    }
+    fun playOnPlayer(uri: String, playerId: String) =
+        launchPlayback(playerId, _error, "Couldn't play that") { playback.play(it, uri, option = "replace") }
 
-    fun enqueue(uri: String) {
-        val queueId = playerRepository.requireSelectedPlayerId() ?: return
-        viewModelScope.launch {
-            try {
-                musicRepository.playMedia(queueId, uri, option = "add")
-            } catch (e: Exception) {
-                Log.w(TAG, "enqueue failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't add that to the queue"))
-            }
-        }
-    }
+    fun enqueue(uri: String) =
+        launchPlayback(playerRepository.requireSelectedPlayerId(), _error, "Couldn't add that to the queue") { playback.enqueue(it, uri) }
 
-    fun enqueueNext(uri: String) {
-        val queueId = playerRepository.requireSelectedPlayerId() ?: return
-        viewModelScope.launch {
-            try {
-                musicRepository.playMedia(queueId, uri, option = "next")
-            } catch (e: Exception) {
-                Log.w(TAG, "enqueueNext failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't play that next"))
-            }
-        }
-    }
+    fun enqueueNext(uri: String) =
+        launchPlayback(playerRepository.requireSelectedPlayerId(), _error, "Couldn't play that next") { playback.enqueueNext(it, uri) }
 
     fun togglePodcastFavorite() {
         val p = _podcast.value ?: return

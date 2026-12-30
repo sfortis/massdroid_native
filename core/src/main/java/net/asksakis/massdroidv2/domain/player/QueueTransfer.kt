@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.domain.player
 
+import net.asksakis.massdroidv2.domain.model.Player
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 
@@ -23,6 +24,10 @@ sealed interface QueueTransferOutcome {
     /** The server refused or the request failed; nothing changed. */
     data class Failed(override val targetName: String, val cause: Exception) : QueueTransferOutcome
 }
+
+/** The players a queue on [sourcePlayerId] can move to, by name. An offline player cannot take one. */
+fun List<Player>.transferTargets(sourcePlayerId: String?): List<Player> =
+    filter { it.available && it.playerId != sourcePlayerId }.sortedBy { it.displayName.lowercase() }
 
 /** The one line a screen shows for [this] outcome, identical on every screen. */
 fun QueueTransferOutcome.userMessage(): String = when (this) {

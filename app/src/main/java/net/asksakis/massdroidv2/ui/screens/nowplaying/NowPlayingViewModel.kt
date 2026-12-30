@@ -1,7 +1,10 @@
 package net.asksakis.massdroidv2.ui.screens.nowplaying
 
+import net.asksakis.massdroidv2.domain.model.indexAt
+import net.asksakis.massdroidv2.domain.player.MediaPlaybackActions
+import net.asksakis.massdroidv2.ui.launchPlayback
 import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
-import net.asksakis.massdroidv2.ui.failureMessage
+import net.asksakis.massdroidv2.presentation.failureMessage
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -200,6 +203,7 @@ internal fun Track.isSmartPlaylistSeed(): Boolean = mediaType == MediaType.TRACK
 
 @HiltViewModel
 class NowPlayingViewModel @Inject constructor(
+    private val playback: MediaPlaybackActions,
     private val playerRepository: PlayerRepository,
     private val musicRepository: MusicRepository,
     private val smartListeningRepository: SmartListeningRepository,
@@ -440,7 +444,7 @@ class NowPlayingViewModel @Inject constructor(
 
     /** Index into [chapters] of the chapter containing the current position, or -1. */
     val currentChapterIndex: StateFlow<Int> = combine(elapsedTime, chapters) { elapsed, chs ->
-        if (chs.isEmpty()) -1 else chs.indexOfLast { elapsed + 0.001 >= it.start }.coerceAtLeast(0)
+        chs.indexAt(elapsed)
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), -1)
 
     var cachedSendspinClientId: String? = null; private set
@@ -1491,17 +1495,8 @@ class NowPlayingViewModel @Inject constructor(
         }
     }
 
-    fun startSongRadio(trackUri: String) {
-        val queueId = playerRepository.requireSelectedPlayerId() ?: return
-        viewModelScope.launch {
-            try {
-                playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.RADIO_SMART)
-                musicRepository.playMedia(queueId, trackUri, radioMode = true)
-            } catch (e: Exception) {
-                Log.w(TAG, "startSongRadio failed: ${e.message}")
-            }
-        }
-    }
+    fun startSongRadio(trackUri: String) =
+        launchPlayback(playerRepository.requireSelectedPlayerId(), _error, "Couldn't start the radio") { playback.startRadio(it, trackUri) }
 
     /**
      * Turn Autoplay on or off for the playing queue. A dynamic queue is refilled by the

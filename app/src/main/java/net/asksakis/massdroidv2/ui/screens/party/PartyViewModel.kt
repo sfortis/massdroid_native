@@ -30,7 +30,7 @@ import net.asksakis.massdroidv2.domain.party.PartyTargetSnapshot
 import net.asksakis.massdroidv2.domain.repository.PartyRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
-import net.asksakis.massdroidv2.ui.failureMessage
+import net.asksakis.massdroidv2.presentation.failureMessage
 import javax.inject.Inject
 
 /** What the Party screen shows. */

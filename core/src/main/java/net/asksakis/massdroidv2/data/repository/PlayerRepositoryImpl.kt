@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.data.repository
 
+import net.asksakis.massdroidv2.domain.model.indexAt
 import kotlinx.coroutines.flow.filterNotNull
 import android.os.SystemClock
 import android.util.Log
@@ -109,9 +110,6 @@ class PlayerRepositoryImpl @Inject constructor(
         // the chapter start instead of jumping to the previous chapter (matches
         // the in-app NowPlaying behavior).
         private const val PREVIOUS_CHAPTER_RESTART_THRESHOLD_S = 3.0
-        // Tolerance so a position sampled exactly at a chapter boundary resolves
-        // to that chapter, not the one before it.
-        private const val CHAPTER_BOUNDARY_EPSILON_S = 0.001
         // A seek target counts as the base of the next external press for this long, or until
         // the reported position comes within PENDING_SEEK_CAUGHT_UP_S of it (#94).
         private const val PENDING_SEEK_TTL_MS = 3_000L
@@ -1983,7 +1981,7 @@ class PlayerRepositoryImpl @Inject constructor(
         val chapters = track.chapters
         if (chapters.isEmpty()) return true
         val elapsed = _elapsedTime.value
-        val current = chapters.indexOfLast { elapsed + CHAPTER_BOUNDARY_EPSILON_S >= it.start }.coerceAtLeast(0)
+        val current = chapters.indexAt(elapsed)
         val targetStart: Double? = if (forward) {
             chapters.getOrNull(current + 1)?.start
         } else {

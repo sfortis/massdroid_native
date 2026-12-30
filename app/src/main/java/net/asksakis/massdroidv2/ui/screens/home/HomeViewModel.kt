@@ -1,6 +1,8 @@
 package net.asksakis.massdroidv2.ui.screens.home
 
-import net.asksakis.massdroidv2.ui.failureMessage
+import net.asksakis.massdroidv2.domain.player.MediaPlaybackActions
+import net.asksakis.massdroidv2.ui.launchPlayback
+import net.asksakis.massdroidv2.presentation.failureMessage
 import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -46,6 +48,7 @@ private const val TAG = "HomeVM"
 class HomeViewModel @Inject constructor(
     private val savedCredentialsConnector: net.asksakis.massdroidv2.data.websocket.SavedCredentialsConnector,
     @ApplicationContext context: Context,
+    private val playback: MediaPlaybackActions,
     private val playerRepository: PlayerRepository,
     private val musicRepository: MusicRepository,
     private val settingsRepository: SettingsRepository,
@@ -393,16 +396,8 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun startSongRadio(playerId: String, trackUri: String) {
-        viewModelScope.launch {
-            try {
-                playerRepository.setQueueFilterMode(playerId, PlayerRepository.QueueFilterMode.RADIO_SMART)
-                musicRepository.playMedia(playerId, trackUri, radioMode = true)
-            } catch (e: Exception) {
-                Log.w(TAG, "startSongRadio failed: ${e.message}")
-            }
-        }
-    }
+    fun startSongRadio(playerId: String, trackUri: String) =
+        launchPlayback(playerId, _error, "Couldn't start the radio") { playback.startRadio(it, trackUri) }
 
     fun transferQueue(sourceId: String, targetId: String) {
         viewModelScope.launch {

@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.service
 
+import net.asksakis.massdroidv2.domain.model.indexAt
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -225,8 +226,7 @@ class RemoteControlPlayer(
     private fun activeChapterIndex(): Int {
         val chapters = playback.chapters
         if (chapters.isEmpty()) return playback.currentIndex
-        val posSec = positionMs / 1000.0
-        return chapters.indexOfLast { posSec + CHAPTER_EPSILON_S >= it.start }.coerceAtLeast(0)
+        return chapters.indexAt(positionMs / 1000.0)
     }
 
     override fun getState(): State {
@@ -596,8 +596,5 @@ class RemoteControlPlayer(
         // Queue (timeline) titles surfaced to the car as the playlist metadata title.
         private const val UP_NEXT_TITLE = "Up next"
         private const val CHAPTERS_TITLE = "Chapters"
-        // Tolerance so a position sampled at a chapter boundary resolves to that
-        // chapter, not the one before it.
-        private const val CHAPTER_EPSILON_S = 0.001
     }
 }

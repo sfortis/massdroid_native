@@ -1,4 +1,4 @@
-package net.asksakis.massdroidv2.ui
+package net.asksakis.massdroidv2.presentation
 
 import net.asksakis.massdroidv2.data.websocket.MaApiException
 import java.io.IOException

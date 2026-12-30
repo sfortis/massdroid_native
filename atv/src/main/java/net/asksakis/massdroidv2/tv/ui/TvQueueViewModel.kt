@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.tv.ui
 
+import net.asksakis.massdroidv2.domain.model.indexAt
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -79,7 +80,7 @@ class TvQueueViewModel @Inject constructor(
     /** Index of the chapter containing the current position, or -1. */
     val currentChapterIndex: StateFlow<Int> =
         combine(playerRepository.elapsedTime, chapters) { elapsed, chs ->
-            if (chs.isEmpty()) -1 else chs.indexOfLast { elapsed + 0.001 >= it.start }.coerceAtLeast(0)
+            chs.indexAt(elapsed)
         }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), -1)
 
     init {

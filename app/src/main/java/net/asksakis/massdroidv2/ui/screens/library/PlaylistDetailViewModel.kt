@@ -1,7 +1,10 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
-import net.asksakis.massdroidv2.ui.failureMessage
-import net.asksakis.massdroidv2.ui.isUnanswered
+import net.asksakis.massdroidv2.presentation.userMessage
+import net.asksakis.massdroidv2.domain.player.PlaybackOutcome
+import net.asksakis.massdroidv2.domain.player.MediaPlaybackActions
+import net.asksakis.massdroidv2.ui.launchPlayback
+import net.asksakis.massdroidv2.presentation.failureMessage
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -13,7 +16,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import net.asksakis.massdroidv2.domain.model.*
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
-import net.asksakis.massdroidv2.domain.repository.EverythingBlockedException
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
 import net.asksakis.massdroidv2.domain.repository.PlayerRepository
 import net.asksakis.massdroidv2.domain.repository.SettingsRepository
@@ -21,6 +23,7 @@ import net.asksakis.massdroidv2.domain.repository.SmartListeningRepository
 import javax.inject.Inject
 
 private const val TAG = "LibraryVM"
+private const val TRACK_BLOCKED = "That track is by an artist you blocked"
 
 /**
  * How long Play All stays busy when the queue never moves at all.
@@ -35,6 +38,7 @@ private const val QUEUE_CHANGE_TIMEOUT_MS = 120_000L
 class PlaylistDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val musicRepository: MusicRepository,
+    private val playback: MediaPlaybackActions,
     private val playerRepository: PlayerRepository,
     private val smartListeningRepository: SmartListeningRepository,
     private val settingsRepository: SettingsRepository
@@ -231,67 +235,20 @@ class PlaylistDetailViewModel @Inject constructor(
         }
     }
 
-    fun playUri(uri: String) {
-        val queueId = playerRepository.requireSelectedPlayerId() ?: return
-        viewModelScope.launch {
-            try {
-                playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
-                musicRepository.playMedia(queueId, uri)
-            } catch (e: Exception) {
-                Log.w(TAG, "play failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't start playback"))
-            }
-        }
-    }
+    fun playUri(uri: String) =
+        launchPlayback(playerRepository.requireSelectedPlayerId(), _error, "Couldn't start playback") { playback.play(it, uri) }
 
-    fun playOnPlayer(uri: String, playerId: String) {
-        viewModelScope.launch {
-            try {
-                playerRepository.setQueueFilterMode(playerId, PlayerRepository.QueueFilterMode.NORMAL)
-                musicRepository.playMedia(playerId, uri)
-            } catch (e: Exception) {
-                Log.w(TAG, "playOnPlayer failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't play that"))
-            }
-        }
-    }
+    fun playOnPlayer(uri: String, playerId: String) =
+        launchPlayback(playerId, _error, "Couldn't play that") { playback.play(it, uri) }
 
-    fun enqueue(uri: String) {
-        val queueId = playerRepository.requireSelectedPlayerId() ?: return
-        viewModelScope.launch {
-            try {
-                musicRepository.playMedia(queueId, uri, option = "add")
-            } catch (e: Exception) {
-                Log.w(TAG, "enqueue failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't add that to the queue"))
-            }
-        }
-    }
+    fun enqueue(uri: String) =
+        launchPlayback(playerRepository.requireSelectedPlayerId(), _error, "Couldn't add that to the queue") { playback.enqueue(it, uri) }
 
-    fun enqueueNext(uri: String) {
-        val queueId = playerRepository.requireSelectedPlayerId() ?: return
-        viewModelScope.launch {
-            try {
-                musicRepository.playMedia(queueId, uri, option = "next")
-            } catch (e: Exception) {
-                Log.w(TAG, "enqueueNext failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't play that next"))
-            }
-        }
-    }
+    fun enqueueNext(uri: String) =
+        launchPlayback(playerRepository.requireSelectedPlayerId(), _error, "Couldn't play that next") { playback.enqueueNext(it, uri) }
 
-    fun startRadio(uri: String) {
-        val queueId = playerRepository.requireSelectedPlayerId() ?: return
-        viewModelScope.launch {
-            try {
-                playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.RADIO_SMART)
-                musicRepository.playMedia(queueId, uri, radioMode = true)
-            } catch (e: Exception) {
-                Log.w(TAG, "startRadio failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't start the radio"))
-            }
-        }
-    }
+    fun startRadio(uri: String) =
+        launchPlayback(playerRepository.requireSelectedPlayerId(), _error, "Couldn't start the radio") { playback.startRadio(it, uri) }
 
     /**
      * Play a tapped track. In a dynamic playlist the track starts and the playlist's
@@ -315,19 +272,13 @@ class PlaylistDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _sending.value = true
             try {
-                playerRepository.setQueueFilterMode(queueId, PlayerRepository.QueueFilterMode.NORMAL)
-                if (dynamic) {
-                    musicRepository.playTrackThenFeed(queueId, track.uri, playlistUri)
+                val outcome = if (dynamic) {
+                    playback.playTrackThenFeed(queueId, track.uri, playlistUri)
                 } else {
-                    musicRepository.playTappedTrack(queueId, track.uri, container, order)
+                    playback.playTappedTrack(queueId, track.uri, container, order)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: EverythingBlockedException) {
-                _error.tryEmit("That track is by an artist you blocked")
-            } catch (e: Exception) {
-                Log.w(TAG, "playTrack failed (dynamic=$dynamic): ${e.message}")
-                if (!e.isUnanswered()) _error.tryEmit(e.failureMessage("Couldn't start playback"))
+                outcome.userMessage("Couldn't start playback", everythingBlocked = TRACK_BLOCKED)
+                    ?.let(_error::tryEmit)
             } finally {
                 _sending.value = false
             }
@@ -384,30 +335,18 @@ class PlaylistDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _sending.value = true
             try {
-                if (useContainer) {
+                val outcome = if (useContainer) {
                     Log.d(TAG, "$what: container $playlistUri sorted by $order")
                     // The sort order is what stops the container from playing in a different
                     // order than the screen shows; a dynamic playlist is drawn fresh by the
                     // server and has no order of ours to keep.
-                    musicRepository.playMedia(
-                        queueId,
-                        playlistUri,
-                        option = option,
-                        sortKey = if (isDynamic) null else order
-                    )
+                    playback.play(queueId, playlistUri, option, sortKey = if (isDynamic) null else order)
                 } else {
                     Log.d(TAG, "$what: ${uris.size} track URIs, $order is not a server order")
-                    musicRepository.playMedia(queueId, uris, option = option)
+                    playback.playAll(queueId, uris, option)
                 }
-                awaitQueueChange(queueBefore)
-            } catch (e: CancellationException) {
-                // The screen was left. Nothing failed, and there is no one to tell.
-                throw e
-            } catch (e: EverythingBlockedException) {
-                _error.tryEmit("Everything here is by an artist you blocked")
-            } catch (e: Exception) {
-                Log.w(TAG, "$what failed: ${e.message}")
-                _error.tryEmit(e.failureMessage("Couldn't play that playlist"))
+                if (outcome == PlaybackOutcome.Started) awaitQueueChange(queueBefore)
+                outcome.userMessage("Couldn't play that playlist")?.let(_error::tryEmit)
             } finally {
                 _sending.value = false
             }

@@ -1,6 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.search
 
-import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
+import net.asksakis.massdroidv2.ui.components.subtitle
+import net.asksakis.massdroidv2.ui.components.toActionSheetItem
 import net.asksakis.massdroidv2.ui.components.MdSearchField
 import net.asksakis.massdroidv2.ui.components.MdIconButton
 import net.asksakis.massdroidv2.ui.components.MdTextButton
@@ -1039,35 +1040,3 @@ private fun providerBadgeColors(providers: List<String>): Map<String, Pair<Color
     )
     return providers.mapIndexed { i, p -> p to palette[i % palette.size] }.toMap()
 }
-
-private fun Artist.toActionSheetItem() = ActionSheetItem(
-    title = name, subtitle = "", uri = uri, imageUrl = imageUrl,
-    favorite = favorite, mediaType = MediaType.ARTIST, itemId = itemId,
-    inLibrary = uri.startsWith("library://")
-)
-
-private fun Album.toActionSheetItem() = ActionSheetItem(
-    title = name, subtitle = artistNames, uri = uri, imageUrl = imageUrl,
-    favorite = favorite, mediaType = MediaType.ALBUM, itemId = itemId,
-    inLibrary = uri.startsWith("library://")
-)
-
-private fun Track.toActionSheetItem() = ActionSheetItem(
-    title = name, subtitle = artistNames, uri = uri, imageUrl = imageUrl,
-    favorite = favorite, mediaType = MediaType.TRACK, itemId = itemId,
-    inLibrary = uri.startsWith("library://"),
-    primaryArtistUri = artistUri,
-    primaryArtistName = trackFirstArtistName(this)
-)
-
-/**
- * The server's description of a genre, which it writes in lower case ("umbrella category of
- * music genres of metal branch, ..."), with its first letter raised to read as a subtitle.
- */
-private val Genre.subtitle: String
-    get() = description.orEmpty().replaceFirstChar { it.uppercase() }
-
-private fun Genre.toActionSheetItem() = ActionSheetItem(
-    title = name, subtitle = subtitle, uri = uri, imageUrl = imageUrl,
-    favorite = false, mediaType = MediaType.GENRE, itemId = itemId
-)

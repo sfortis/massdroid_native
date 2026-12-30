@@ -1,7 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
+import net.asksakis.massdroidv2.ui.components.toActionSheetItem
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.components.TABLET_DETAIL_ART_FRACTION
 import net.asksakis.massdroidv2.ui.components.TabletDetailArtMaxWidth
 import net.asksakis.massdroidv2.ui.components.isTablet
@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.domain.model.Album
 import net.asksakis.massdroidv2.domain.model.Artist
-import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.blocksArtist
 import net.asksakis.massdroidv2.ui.components.ActionSheetItem
@@ -88,9 +87,9 @@ fun ArtistDetailScreen(
     // Above the orientation branch and outside the lazy item that shows the button.
     var showPlaySheet by rememberSaveable { mutableStateOf(false) }
     fun sheetItem(uri: String?): ActionSheetItem? = uri?.let { wanted ->
-        tracks.firstOrNull { it.uri == wanted }?.toActionSheetItem(artist, artistName)
+        tracks.firstOrNull { it.uri == wanted }?.toActionSheetItem(artist)
             ?: (albums.firstOrNull { it.uri == wanted } ?: discographyAlbums.firstOrNull { it.uri == wanted })
-                ?.toActionSheetItem(artist, artistName)
+                ?.toActionSheetItem(artist)
     }
     val actionSheetItem = sheetItem(actionSheetUri)
     val pendingLibraryRemove = sheetItem(pendingLibraryRemoveUri)
@@ -438,7 +437,7 @@ private fun LazyListScope.ArtistContentItems(
                             modifier = Modifier
                                 .size(90.dp)
                                 .clip(CircleShape)
-                                .background(Color(0x1F888888), CircleShape),
+                                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
                             contentScale = ContentScale.Crop
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -476,12 +475,12 @@ private fun LazyListScope.ArtistContentItems(
                 favorite = track.favorite,
                 onMoreClick = {
                     onAction(
-                        track.toActionSheetItem(artist, artistName)
+                        track.toActionSheetItem(artist)
                     )
                 },
                 onLongClick = {
                     onAction(
-                        track.toActionSheetItem(artist, artistName)
+                        track.toActionSheetItem(artist)
                     )
                 }
             )
@@ -520,7 +519,7 @@ private fun LazyListScope.artistAlbumSection(
             inLibrary = album.uri.startsWith("library://"),
             onLongClick = {
                 onAction(
-                    album.toActionSheetItem(artist, artistName)
+                    album.toActionSheetItem(artist)
                 )
             },
             onPlayClick = { viewModel.quickPlay(album.uri) }
@@ -590,29 +589,3 @@ private fun ArtistTracksPlaySheet(viewModel: ArtistDetailViewModel, onDismiss: (
         }
     }
 }
-
-private fun Track.toActionSheetItem(artist: Artist?, artistName: String) = ActionSheetItem(
-    title = name,
-    subtitle = artistNames,
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.TRACK,
-    itemId = itemId,
-    inLibrary = uri.startsWith("library://"),
-    primaryArtistUri = artistUri ?: artist?.uri,
-    primaryArtistName = trackFirstArtistName(this).ifBlank { artistName }
-)
-
-private fun Album.toActionSheetItem(artist: Artist?, artistName: String) = ActionSheetItem(
-    title = name,
-    subtitle = "",
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.ALBUM,
-    itemId = itemId,
-    inLibrary = uri.startsWith("library://"),
-    primaryArtistUri = artists.firstOrNull()?.uri ?: artist?.uri,
-    primaryArtistName = artists.firstOrNull()?.name ?: artistName
-)

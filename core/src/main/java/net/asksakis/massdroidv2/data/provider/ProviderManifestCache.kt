@@ -1,5 +1,6 @@
 package net.asksakis.massdroidv2.data.provider
 
+import net.asksakis.massdroidv2.domain.model.LibraryTabKey
 import net.asksakis.massdroidv2.data.websocket.ServerInfo
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
@@ -181,17 +182,8 @@ class ProviderManifestCache @Inject constructor() {
      * no way to narrow the tab to one of them. The server reports `library_audiobooks` and
      * `library_podcasts` exactly as it reports the others.
      */
-    fun musicProvidersForTab(tab: Int): List<MusicProvider> {
-        val requiredFeature = when (tab) {
-            0 -> "library_artists"
-            1 -> "library_albums"
-            2 -> "library_tracks"
-            3 -> "library_playlists"
-            4 -> "library_radios"
-            5 -> "library_audiobooks"
-            6 -> "library_podcasts"
-            else -> return emptyList()
-        }
+    fun musicProvidersForTab(tab: LibraryTabKey?): List<MusicProvider> {
+        val requiredFeature = tab?.providerFeature ?: return emptyList()
         return musicProviders.filter { requiredFeature in it.features }
     }
 

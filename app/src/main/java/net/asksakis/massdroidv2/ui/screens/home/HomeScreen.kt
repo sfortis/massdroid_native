@@ -383,74 +383,39 @@ fun HomeScreen(
                         ) { _, section ->
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 when (section) {
-                                    is DiscoverSection.ArtistSection -> {
-                                        SectionHeader(section.title)
-                                        ArtistRow(
-                                            artists = section.artists,
-                                            onArtistClick = onArtistClick,
-                                            metrics = cardMetrics,
-                                            modifier = Modifier.height(rowHeights.artist)
-                                        )
+                                    is DiscoverSection.ArtistSection -> HomeRow(
+                                        section.title, section.artists, { it.uri }, rowHeights.artist
+                                    ) { ArtistCard(it, cardMetrics) { onArtistClick(it) } }
+                                    is DiscoverSection.AlbumSection -> HomeRow(
+                                        section.title, section.albums, { it.uri }, rowHeights.album
+                                    ) { AlbumCard(it, cardMetrics) { onAlbumClick(it) } }
+                                    is DiscoverSection.PlaylistSection -> HomeRow(
+                                        section.title, section.playlists, { it.uri }, rowHeights.playlist
+                                    ) { PlaylistCard(it, cardMetrics) { onPlaylistClick(it) } }
+                                    is DiscoverSection.TrackSection -> HomeRow(
+                                        section.title, section.tracks, { it.uri }, rowHeights.track
+                                    ) { TrackCard(it, cardMetrics) { viewModel.play(it.uri) } }
+                                    is DiscoverSection.GenreRadioSection -> HomeRow(
+                                        section.title, section.genres, { it.name }, rowHeights.genre
+                                    ) { genre ->
+                                        GenreChip(genre, cardMetrics) { guard { viewModel.startGenreRadio(genre.name) } }
                                     }
-                                    is DiscoverSection.AlbumSection -> {
-                                        SectionHeader(section.title)
-                                        AlbumRow(
-                                            albums = section.albums,
-                                            onAlbumClick = onAlbumClick,
-                                            metrics = cardMetrics,
-                                            modifier = Modifier.height(rowHeights.album)
-                                        )
-                                    }
-                                    is DiscoverSection.PlaylistSection -> {
-                                        SectionHeader(section.title)
-                                        PlaylistRow(
-                                            playlists = section.playlists,
-                                            onPlaylistClick = onPlaylistClick,
-                                            metrics = cardMetrics,
-                                            modifier = Modifier.height(rowHeights.playlist)
-                                        )
-                                    }
-                                    is DiscoverSection.TrackSection -> {
-                                        SectionHeader(section.title)
-                                        TrackRow(
-                                            tracks = section.tracks,
-                                            onTrackClick = { track -> viewModel.play(track.uri) },
-                                            metrics = cardMetrics,
-                                            modifier = Modifier.height(rowHeights.track)
-                                        )
-                                    }
-                                    is DiscoverSection.GenreRadioSection -> {
-                                        SectionHeader(section.title)
-                                        GenreRow(
-                                            genres = section.genres,
-                                            onGenreClick = { genre ->
-                                                guard { viewModel.startGenreRadio(genre.name) }
-                                            },
-                                            metrics = cardMetrics,
-                                            modifier = Modifier.height(rowHeights.genre)
-                                        )
-                                    }
-                                    is DiscoverSection.BrowseSection -> {
-                                        SectionHeader(section.title)
-                                        BrowseRow(
-                                            items = section.items,
-                                            onItemClick = { item ->
-                                                when (item.homeTap(PHONE_PAGE_TYPES)) {
-                                                    HomeItemTap.PLAY -> guard { viewModel.play(item.uri) }
-                                                    HomeItemTap.GENRE_RADIO ->
-                                                        guard { viewModel.startGenreRadio(item.name) }
-                                                    HomeItemTap.OPEN -> when (MediaType.fromApi(item.mediaType)) {
-                                                        MediaType.ARTIST -> onArtistClick(item.toArtist())
-                                                        MediaType.ALBUM -> onAlbumClick(item.toAlbum())
-                                                        MediaType.PLAYLIST -> onPlaylistClick(item.toPlaylist())
-                                                        MediaType.PODCAST -> onPodcastClick(item)
-                                                        else -> Unit
-                                                    }
+                                    is DiscoverSection.BrowseSection -> HomeRow(
+                                        section.title, section.items, { it.uri }, rowHeights.album
+                                    ) { item ->
+                                        BrowseCard(item, cardMetrics) {
+                                            when (item.homeTap(PHONE_PAGE_TYPES)) {
+                                                HomeItemTap.PLAY -> guard { viewModel.play(item.uri) }
+                                                HomeItemTap.GENRE_RADIO -> guard { viewModel.startGenreRadio(item.name) }
+                                                HomeItemTap.OPEN -> when (MediaType.fromApi(item.mediaType)) {
+                                                    MediaType.ARTIST -> onArtistClick(item.toArtist())
+                                                    MediaType.ALBUM -> onAlbumClick(item.toAlbum())
+                                                    MediaType.PLAYLIST -> onPlaylistClick(item.toPlaylist())
+                                                    MediaType.PODCAST -> onPodcastClick(item)
+                                                    else -> Unit
                                                 }
-                                            },
-                                            metrics = cardMetrics,
-                                            modifier = Modifier.height(rowHeights.album)
-                                        )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1178,6 +1143,25 @@ private fun sectionKey(section: DiscoverSection): String {
     return "${section::class.simpleName}:${section.title}"
 }
 
+/** One horizontal row of the Home screen: a title over cards that scroll sideways. */
+@Composable
+private fun <T> HomeRow(
+    title: String,
+    items: List<T>,
+    key: (T) -> String,
+    height: Dp,
+    card: @Composable (T) -> Unit
+) {
+    SectionHeader(title)
+    LazyRow(
+        modifier = Modifier.height(height),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(items, key = { key(it) }) { card(it) }
+    }
+}
+
 @Composable
 private fun rememberSizedImageModel(
     url: String?,
@@ -1192,24 +1176,6 @@ private fun rememberSizedImageModel(
             .size(widthPx, heightPx)
             .crossfade(false)
             .build()
-    }
-}
-
-@Composable
-private fun ArtistRow(
-    artists: List<Artist>,
-    onArtistClick: (Artist) -> Unit,
-    metrics: DiscoverCardMetrics,
-    modifier: Modifier = Modifier
-) {
-    LazyRow(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        items(artists, key = { it.uri }) { artist ->
-            ArtistCard(artist = artist, metrics = metrics, onClick = { onArtistClick(artist) })
-        }
     }
 }
 
@@ -1241,7 +1207,7 @@ private fun ArtistCard(
             modifier = Modifier
                 .size(metrics.artistImage)
                 .clip(CircleShape)
-                .background(Color(0x1F888888), CircleShape),
+                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
             contentScale = ContentScale.Crop
         )
         Spacer(modifier = Modifier.height(CardTextGap))
@@ -1257,102 +1223,22 @@ private fun ArtistCard(
 }
 
 @Composable
-private fun AlbumRow(
-    albums: List<Album>,
-    onAlbumClick: (Album) -> Unit,
-    metrics: DiscoverCardMetrics,
-    modifier: Modifier = Modifier
-) {
-    LazyRow(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        items(albums, key = { it.uri }) { album ->
-            AlbumCard(album = album, metrics = metrics, onClick = { onAlbumClick(album) })
-        }
-    }
-}
-
-@Composable
 private fun AlbumCard(
     album: Album,
     metrics: DiscoverCardMetrics,
     onClick: () -> Unit
 ) {
-    val density = LocalDensity.current
-    val interactionSource = remember { MutableInteractionSource() }
-    Column(
-        modifier = Modifier
-            .width(metrics.albumImage)
-            .semantics {
-                contentDescription = if (album.artistNames.isNotBlank()) {
-                    "${album.name}, ${album.artistNames}"
-                } else {
-                    album.name
-                }
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-    ) {
-        MediaArtwork(
-            model = rememberSizedImageModel(
-                album.imageUrl,
-                widthPx = with(density) { metrics.albumImage.roundToPx() }
-            ),
-            contentDescription = null,
-            fallbackIcon = Icons.Default.Album,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-        )
-        Spacer(modifier = Modifier.height(CardTextGap))
-        Text(
-            text = album.name,
-            style = metrics.title,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = formatAlbumTypeYear(album.albumType, album.year).ifBlank {
-                album.artistNames.ifBlank { "\u00A0" }
-            },
-            style = metrics.subtitle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun PlaylistRow(
-    playlists: List<Playlist>,
-    onPlaylistClick: (Playlist) -> Unit,
-    metrics: DiscoverCardMetrics,
-    modifier: Modifier = Modifier
-) {
-    LazyRow(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        items(playlists, key = { it.uri }) { playlist ->
-            // A playlist without art (MA's own system playlists among them) gets the app's
-            // placeholder rather than an empty square.
-            SquareCard(
-                title = playlist.name,
-                subtitle = null,
-                imageUrl = playlist.imageUrl,
-                fallbackIcon = Icons.AutoMirrored.Filled.QueueMusic,
-                metrics = metrics,
-                onClick = { onPlaylistClick(playlist) }
-            )
-        }
-    }
+    SquareCard(
+        title = album.name,
+        subtitle = formatAlbumTypeYear(album.albumType, album.year).ifBlank {
+            album.artistNames.ifBlank { "\u00A0" }
+        },
+        imageUrl = album.imageUrl,
+        fallbackIcon = Icons.Default.Album,
+        metrics = metrics,
+        onClick = onClick,
+        description = listOf(album.name, album.artistNames).filter { it.isNotBlank() }.joinToString(", ")
+    )
 }
 
 /** The pages the phone has for an item of a home row; every other type plays. */
@@ -1368,32 +1254,35 @@ private fun fallbackIconFor(item: BrowseItem): ImageVector = when (MediaType.fro
     else -> Icons.Default.MusicNote
 }
 
+/** A playlist without art, such as Music Assistant's own system playlists, shows the placeholder. */
 @Composable
-private fun BrowseRow(
-    items: List<BrowseItem>,
-    onItemClick: (BrowseItem) -> Unit,
-    metrics: DiscoverCardMetrics,
-    modifier: Modifier = Modifier
-) {
-    LazyRow(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        items(items, key = { it.uri }) { item ->
-            SquareCard(
-                title = item.name,
-                subtitle = item.typeLabel,
-                imageUrl = item.imageUrl,
-                fallbackIcon = fallbackIconFor(item),
-                metrics = metrics,
-                onClick = { onItemClick(item) }
-            )
-        }
-    }
+private fun PlaylistCard(playlist: Playlist, metrics: DiscoverCardMetrics, onClick: () -> Unit) {
+    SquareCard(
+        title = playlist.name,
+        subtitle = null,
+        imageUrl = playlist.imageUrl,
+        fallbackIcon = Icons.AutoMirrored.Filled.QueueMusic,
+        metrics = metrics,
+        onClick = onClick
+    )
 }
 
-/** A square cover with its name; the name takes two lines when there is no [subtitle]. */
+@Composable
+private fun BrowseCard(item: BrowseItem, metrics: DiscoverCardMetrics, onClick: () -> Unit) {
+    SquareCard(
+        title = item.name,
+        subtitle = item.typeLabel,
+        imageUrl = item.imageUrl,
+        fallbackIcon = fallbackIconFor(item),
+        metrics = metrics,
+        onClick = onClick
+    )
+}
+
+/**
+ * A square cover with its name; the name takes two lines when there is no [subtitle].
+ * [description] is what a screen reader says for the card.
+ */
 @Composable
 private fun SquareCard(
     title: String,
@@ -1401,14 +1290,15 @@ private fun SquareCard(
     imageUrl: String?,
     fallbackIcon: ImageVector,
     metrics: DiscoverCardMetrics,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    description: String = listOfNotNull(title, subtitle).joinToString(", ")
 ) {
     val density = LocalDensity.current
     val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(metrics.albumImage)
-            .semantics { contentDescription = listOfNotNull(title, subtitle).joinToString(", ") }
+            .semantics { contentDescription = description }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1441,24 +1331,6 @@ private fun SquareCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-private fun TrackRow(
-    tracks: List<Track>,
-    onTrackClick: (Track) -> Unit,
-    metrics: DiscoverCardMetrics,
-    modifier: Modifier = Modifier
-) {
-    LazyRow(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        items(tracks, key = { it.uri }) { track ->
-            TrackCard(track = track, metrics = metrics, onClick = { onTrackClick(track) })
         }
     }
 }
@@ -1497,7 +1369,7 @@ private fun TrackCard(
             modifier = Modifier
                 .size(metrics.trackImage)
                 .clip(MaterialTheme.shapes.small)
-                .background(Color(0x1F888888), MaterialTheme.shapes.small),
+                .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small),
             contentScale = ContentScale.Crop
         )
         Spacer(modifier = Modifier.width(8.dp))
@@ -1515,24 +1387,6 @@ private fun TrackCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-private fun GenreRow(
-    genres: List<GenreItem>,
-    onGenreClick: (GenreItem) -> Unit,
-    metrics: DiscoverCardMetrics,
-    modifier: Modifier = Modifier
-) {
-    LazyRow(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        items(genres, key = { it.name }) { genre ->
-            GenreChip(genre = genre, metrics = metrics, onClick = { onGenreClick(genre) })
         }
     }
 }

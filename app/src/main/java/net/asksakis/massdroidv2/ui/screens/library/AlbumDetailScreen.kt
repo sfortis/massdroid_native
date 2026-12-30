@@ -1,7 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
+import net.asksakis.massdroidv2.ui.components.toActionSheetItem
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.util.formatPlaybackTime
 import net.asksakis.massdroidv2.ui.components.TABLET_DETAIL_ART_FRACTION
 import net.asksakis.massdroidv2.ui.components.TabletDetailArtMaxWidth
@@ -94,7 +94,7 @@ fun AlbumDetailScreen(
     // Above the orientation branch, so the sheet survives the switch between layouts.
     var showPlaySheet by rememberSaveable { mutableStateOf(false) }
     fun trackSheetItem(uri: String?): ActionSheetItem? =
-        uri?.let { wanted -> tracks.firstOrNull { it.uri == wanted }?.toActionSheetItem(album) }
+        uri?.let { wanted -> tracks.firstOrNull { it.uri == wanted }?.toActionSheetItem(album?.artists?.firstOrNull()) }
     val actionSheetItem = trackSheetItem(actionSheetUri)
     val pendingLibraryRemove = trackSheetItem(pendingLibraryRemoveUri)
     // Offered only where there is a chip to write with.
@@ -636,7 +636,7 @@ private fun AlbumTrackItem(
                 MdIconButton(
                     onClick = {
                         onAction(
-                            track.toActionSheetItem(album)
+                            track.toActionSheetItem(album?.artists?.firstOrNull())
                         )
                     },
                     modifier = Modifier.size(32.dp)
@@ -655,23 +655,9 @@ private fun AlbumTrackItem(
                 onClick = onPlay,
                 onLongClick = {
                     onAction(
-                        track.toActionSheetItem(album)
+                        track.toActionSheetItem(album?.artists?.firstOrNull())
                     )
                 }
             )
     )
 }
-
-private fun Track.toActionSheetItem(album: Album?) = ActionSheetItem(
-    title = name,
-    subtitle = artistNames,
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.TRACK,
-    itemId = itemId,
-    inLibrary = uri.startsWith("library://"),
-    primaryArtistUri = artistUri ?: album?.artists?.firstOrNull()?.uri,
-    primaryArtistName = trackFirstArtistName(this)
-        .ifBlank { album?.artists?.firstOrNull()?.name ?: "Artist" }
-)

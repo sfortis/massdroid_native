@@ -84,8 +84,10 @@ enum class LibraryDisplayMode {
     LIST, GRID
 }
 
+/** The tabs of the Library, in the order they are shown. */
 enum class LibraryTabKey(
     val index: Int,
+    val label: String,
     val defaultDisplayMode: LibraryDisplayMode,
     /**
      * The server's own name for what this tab holds, so an event that names a media type can
@@ -93,14 +95,22 @@ enum class LibraryTabKey(
      */
     val mediaTypeName: String? = null
 ) {
-    ARTISTS(index = 0, defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "artist"),
-    ALBUMS(index = 1, defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "album"),
-    TRACKS(index = 2, defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "track"),
-    PLAYLISTS(index = 3, defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "playlist"),
-    RADIOS(index = 4, defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "radio"),
-    AUDIOBOOKS(index = 5, defaultDisplayMode = LibraryDisplayMode.LIST, mediaTypeName = "audiobook"),
-    PODCASTS(index = 6, defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "podcast"),
-    BROWSE(index = 7, defaultDisplayMode = LibraryDisplayMode.LIST);
+    ARTISTS(index = 0, label = "Artists", defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "artist"),
+    ALBUMS(index = 1, label = "Albums", defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "album"),
+    TRACKS(index = 2, label = "Tracks", defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "track"),
+    PLAYLISTS(index = 3, label = "Playlists", defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "playlist"),
+    RADIOS(index = 4, label = "Radios", defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "radio"),
+    AUDIOBOOKS(
+        index = 5,
+        label = "Audiobooks",
+        defaultDisplayMode = LibraryDisplayMode.LIST,
+        mediaTypeName = "audiobook"
+    ),
+    PODCASTS(index = 6, label = "Podcasts", defaultDisplayMode = LibraryDisplayMode.GRID, mediaTypeName = "podcast"),
+    BROWSE(index = 7, label = "Browse", defaultDisplayMode = LibraryDisplayMode.LIST);
+
+    /** The provider feature that puts items of this tab in the library, or null for Browse. */
+    val providerFeature: String? get() = mediaTypeName?.let { "library_${it}s" }
 
     companion object {
         fun fromIndex(index: Int): LibraryTabKey? = entries.firstOrNull { it.index == index }

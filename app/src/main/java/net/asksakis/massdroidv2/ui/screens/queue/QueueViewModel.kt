@@ -1,6 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.queue
 
-import net.asksakis.massdroidv2.ui.failureMessage
+import net.asksakis.massdroidv2.domain.model.indexAt
+import net.asksakis.massdroidv2.presentation.failureMessage
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -138,7 +139,7 @@ class QueueViewModel @Inject constructor(
     /** Index into [chapters] of the chapter containing the current position, or -1. */
     val currentChapterIndex: StateFlow<Int> =
         combine(playerRepository.elapsedTime, chapters) { elapsed, chs ->
-            if (chs.isEmpty()) -1 else chs.indexOfLast { elapsed + 0.001 >= it.start }.coerceAtLeast(0)
+            chs.indexAt(elapsed)
         }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), -1)
 
     val audiobookTitle: StateFlow<String?> = playerRepository.queueState

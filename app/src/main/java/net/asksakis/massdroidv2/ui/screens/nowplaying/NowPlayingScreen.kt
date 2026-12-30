@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.nowplaying
 
+import net.asksakis.massdroidv2.ui.components.TransferQueueSheet
+import net.asksakis.massdroidv2.domain.player.transferTargets
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.expandVertically
@@ -89,13 +91,11 @@ import androidx.compose.material.icons.filled.Bedtime
 import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.QueueSource
 import net.asksakis.massdroidv2.domain.model.Track
-import net.asksakis.massdroidv2.domain.model.PlaybackState
 import net.asksakis.massdroidv2.domain.model.AudioFormatInfo
 import net.asksakis.massdroidv2.domain.model.skipAvailability
 import net.asksakis.massdroidv2.domain.recommendation.MediaIdentity
 import net.asksakis.massdroidv2.ui.components.AddToPlaylistDialog
 import net.asksakis.massdroidv2.ui.components.AddToSmartPlaylistDialog
-import net.asksakis.massdroidv2.ui.components.SheetDefaults
 import net.asksakis.massdroidv2.domain.nfc.NfcTagAction
 import net.asksakis.massdroidv2.ui.nfc.NfcWriteChoice
 import net.asksakis.massdroidv2.ui.nfc.NfcWriteSheet
@@ -501,11 +501,10 @@ fun NowPlayingScreen(
     }
 
     if (showPlayerMenu) {
-        val otherPlayers = allPlayers.filter { it.available && it.playerId != player?.playerId }
         PlayerOptionsSheet(
             artistBlocked = artistBlocked,
             canToggleArtistBlock = canToggleArtistBlock,
-            hasOtherPlayers = otherPlayers.isNotEmpty(),
+            hasOtherPlayers = allPlayers.transferTargets(player?.playerId).isNotEmpty(),
             sleepTimerActive = sleepTimerActive,
             sleepTimerLabel = sleepTimerLabel,
             chapterCount = if (isAudiobook) chapters.size else 0,
@@ -567,48 +566,18 @@ fun NowPlayingScreen(
     }
 
     if (showTransferSheet) {
-        val otherPlayers = allPlayers.filter { it.available && it.playerId != player?.playerId }
-            .sortedBy { it.displayName.lowercase() }
-        ModalBottomSheet(
-            sheetMaxWidth = SheetDefaults.maxWidth(),
-            onDismissRequest = { showTransferSheet = false },
-            sheetState = SheetDefaults.sheetState(),
-            containerColor = SheetDefaults.containerColor()
-        ) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
-                Column {
-                    SheetDefaults.HeaderTitle(
-                        text = "Transfer queue to",
-                        modifier = Modifier.padding(
-                            horizontal = SheetDefaults.HeaderHorizontalPadding,
-                            vertical = SheetDefaults.HeaderVerticalPadding
-                        )
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
-                }
-                otherPlayers.forEach { target ->
-                    ListItem(
-                        colors = SheetDefaults.listItemColors(),
-                        headlineContent = { Text(target.displayName) },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Default.Speaker,
-                                contentDescription = null,
-                                tint = if (target.state == PlaybackState.PLAYING) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        },
-                        modifier = Modifier.clickable {
-                            viewModel.transferQueue(target.playerId)
-                            showTransferSheet = false
-                        }
-                    )
-                }
-            }
-        }
+        val localPlayerId by viewModel.sendspinClientId.collectAsStateWithLifecycle(
+            initialValue = viewModel.cachedSendspinClientId
+        )
+        TransferQueueSheet(
+            targets = allPlayers.transferTargets(player?.playerId),
+            localPlayerId = localPlayerId,
+            onTransfer = {
+                viewModel.transferQueue(it)
+                showTransferSheet = false
+            },
+            onDismiss = { showTransferSheet = false }
+        )
     }
 
     player?.let { currentPlayer ->

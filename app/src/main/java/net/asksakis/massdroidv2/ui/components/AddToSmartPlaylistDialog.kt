@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 import net.asksakis.massdroidv2.domain.model.SMART_PLAYLIST_MAX_SEEDS
 import net.asksakis.massdroidv2.domain.model.SmartPlaylistSummary
 import net.asksakis.massdroidv2.domain.playlist.SmartPlaylistSeedController
-import net.asksakis.massdroidv2.ui.failureMessage
+import net.asksakis.massdroidv2.presentation.failureMessage
 
 /** Picks a seed-based smart playlist to add a track or artist to, or names a new one. */
 @Composable

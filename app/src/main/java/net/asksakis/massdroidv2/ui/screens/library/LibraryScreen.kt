@@ -1,7 +1,8 @@
 package net.asksakis.massdroidv2.ui.screens.library
 
+import net.asksakis.massdroidv2.ui.components.toAudiobookSheetItem
+import net.asksakis.massdroidv2.ui.components.toActionSheetItem
 import net.asksakis.massdroidv2.domain.recommendation.MediaUri
-import net.asksakis.massdroidv2.domain.recommendation.trackFirstArtistName
 import net.asksakis.massdroidv2.ui.components.MdSearchField
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -77,21 +78,8 @@ import net.asksakis.massdroidv2.ui.components.MediaItemRow
 import net.asksakis.massdroidv2.ui.components.RemoveFromLibraryDialog
 import net.asksakis.massdroidv2.ui.components.SheetDefaults
 
-private const val TAB_ARTISTS = 0
-private const val TAB_ALBUMS = 1
-private const val TAB_TRACKS = 2
-private const val TAB_PLAYLISTS = 3
-private const val TAB_RADIOS = 4
-private const val TAB_AUDIOBOOKS = 5
-private const val TAB_PODCASTS = 6
-private const val TAB_BROWSE = 7
-
-/**
- * Sort options offered per tab. Which ones a tab can ask the server for is a property of the
- * media type rather than of this screen, so the list comes from the domain model.
- */
-private fun availableSortOptions(tab: Int): List<SortOption> =
-    sortOptionsFor(LibraryTabKey.fromIndex(tab) ?: LibraryTabKey.ARTISTS)
+private fun searchPlaceholder(tab: LibraryTabKey): String =
+    if (tab == LibraryTabKey.BROWSE) "Search..." else "Search ${tab.label.lowercase()}..."
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,7 +91,8 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
     val selectedTab by viewModel.currentTab.collectAsStateWithLifecycle()
-    val tabs = listOf("Artists", "Albums", "Tracks", "Playlists", "Radios", "Audiobooks", "Podcasts", "Browse")
+    val selectedTabKey = LibraryTabKey.fromIndex(selectedTab) ?: LibraryTabKey.ARTISTS
+    val tabs = LibraryTabKey.entries
 
     val artists by viewModel.artists.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
@@ -132,8 +121,8 @@ fun LibraryScreen(
     val selectedProviders by viewModel.selectedProviders.collectAsStateWithLifecycle()
     val providerCache = LocalProviderManifestCache.current
     val allMusicProviders by providerCache.musicProvidersFlow.collectAsStateWithLifecycle()
-    val musicProviders = remember(allMusicProviders, selectedTab) {
-        providerCache.musicProvidersForTab(selectedTab)
+    val musicProviders = remember(allMusicProviders, selectedTabKey) {
+        providerCache.musicProvidersForTab(selectedTabKey)
     }
 
     val settingsLoaded by viewModel.settingsLoaded.collectAsStateWithLifecycle()
@@ -145,7 +134,7 @@ fun LibraryScreen(
         viewModel.error.collect { snackbarHostState.showSnackbar(it) }
     }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val isBrowseTab = selectedTab == TAB_BROWSE
+    val isBrowseTab = selectedTabKey == LibraryTabKey.BROWSE
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var showControlsSheet by rememberSaveable { mutableStateOf(false) }
     var landscapeSearchExpanded by remember { mutableStateOf(false) }
@@ -188,7 +177,7 @@ fun LibraryScreen(
     // Action sheet state. Only the item's uri and the tab it was opened from are saved, so
     // the sheet and the dialogs it leads to survive rotation. The item is rebuilt from that
     // tab's list, and whatever is open closes if the item is no longer there.
-    var sheetTab by rememberSaveable { mutableIntStateOf(TAB_ARTISTS) }
+    var sheetTab by rememberSaveable { mutableStateOf(LibraryTabKey.ARTISTS) }
     var actionSheetUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingLibraryRemoveUri by rememberSaveable { mutableStateOf<String?>(null) }
     var showCreatePlaylistDialog by rememberSaveable { mutableStateOf(false) }
@@ -197,18 +186,17 @@ fun LibraryScreen(
     var nfcWriteUri by rememberSaveable { mutableStateOf<String?>(null) }
     fun sheetItem(uri: String?): ActionSheetItem? = uri?.let { wanted ->
         when (sheetTab) {
-            TAB_ARTISTS -> artists.firstOrNull { it.uri == wanted }?.toActionSheetItem()
-            TAB_ALBUMS -> albums.firstOrNull { it.uri == wanted }?.toActionSheetItem()
-            TAB_TRACKS -> tracks.firstOrNull { it.uri == wanted }?.toActionSheetItem()
-            TAB_PLAYLISTS -> playlists.firstOrNull { it.uri == wanted }?.toActionSheetItem()
-            TAB_RADIOS -> radios.firstOrNull { it.uri == wanted }?.toActionSheetItem()
-            TAB_AUDIOBOOKS -> audiobooks.firstOrNull { it.uri == wanted }?.toAudiobookSheetItem()
-            TAB_PODCASTS -> podcasts.firstOrNull { it.uri == wanted }?.toActionSheetItem()
-            TAB_BROWSE -> browseItems.firstOrNull { it.uri == wanted }?.toActionSheetItem()
-            else -> null
+            LibraryTabKey.ARTISTS -> artists.firstOrNull { it.uri == wanted }?.toActionSheetItem()
+            LibraryTabKey.ALBUMS -> albums.firstOrNull { it.uri == wanted }?.toActionSheetItem()
+            LibraryTabKey.TRACKS -> tracks.firstOrNull { it.uri == wanted }?.toActionSheetItem()
+            LibraryTabKey.PLAYLISTS -> playlists.firstOrNull { it.uri == wanted }?.toActionSheetItem()
+            LibraryTabKey.RADIOS -> radios.firstOrNull { it.uri == wanted }?.toActionSheetItem()
+            LibraryTabKey.AUDIOBOOKS -> audiobooks.firstOrNull { it.uri == wanted }?.toAudiobookSheetItem()
+            LibraryTabKey.PODCASTS -> podcasts.firstOrNull { it.uri == wanted }?.toActionSheetItem()
+            LibraryTabKey.BROWSE -> browseItems.firstOrNull { it.uri == wanted }?.toActionSheetItem()
         }
     }
-    fun openActionSheet(tab: Int, item: ActionSheetItem?) {
+    fun openActionSheet(tab: LibraryTabKey, item: ActionSheetItem?) {
         if (item == null) return
         sheetTab = tab
         actionSheetUri = item.uri
@@ -227,15 +215,15 @@ fun LibraryScreen(
     LaunchedEffect(selectedTab, settingsLoaded, initConnectionState) {
         if (!settingsLoaded) return@LaunchedEffect
         if (initConnectionState !is ConnectionState.Connected) return@LaunchedEffect
-        when (selectedTab) {
-            TAB_ARTISTS -> if (artists.isEmpty()) viewModel.loadArtists()
-            TAB_ALBUMS -> if (albums.isEmpty()) viewModel.loadAlbums()
-            TAB_TRACKS -> if (tracks.isEmpty()) viewModel.loadTracks()
-            TAB_PLAYLISTS -> if (playlists.isEmpty()) viewModel.loadPlaylists()
-            TAB_RADIOS -> if (radios.isEmpty()) viewModel.loadRadios()
-            TAB_AUDIOBOOKS -> if (audiobooks.isEmpty()) viewModel.loadAudiobooks()
-            TAB_PODCASTS -> if (podcasts.isEmpty()) viewModel.loadPodcasts()
-            TAB_BROWSE -> if (browseItems.isEmpty()) viewModel.loadBrowse()
+        when (selectedTabKey) {
+            LibraryTabKey.ARTISTS -> if (artists.isEmpty()) viewModel.loadArtists()
+            LibraryTabKey.ALBUMS -> if (albums.isEmpty()) viewModel.loadAlbums()
+            LibraryTabKey.TRACKS -> if (tracks.isEmpty()) viewModel.loadTracks()
+            LibraryTabKey.PLAYLISTS -> if (playlists.isEmpty()) viewModel.loadPlaylists()
+            LibraryTabKey.RADIOS -> if (radios.isEmpty()) viewModel.loadRadios()
+            LibraryTabKey.AUDIOBOOKS -> if (audiobooks.isEmpty()) viewModel.loadAudiobooks()
+            LibraryTabKey.PODCASTS -> if (podcasts.isEmpty()) viewModel.loadPodcasts()
+            LibraryTabKey.BROWSE -> if (browseItems.isEmpty()) viewModel.loadBrowse()
         }
         // Warm the neighbouring tabs so the next swipe shows content immediately.
         viewModel.preloadAdjacentTabs(selectedTab)
@@ -246,16 +234,7 @@ fun LibraryScreen(
             LibraryCompactHeader(
                 searchExpanded = landscapeSearchExpanded,
                 searchQuery = searchQuery,
-                searchPlaceholder = when (selectedTab) {
-                    TAB_ARTISTS -> "Search artists..."
-                    TAB_ALBUMS -> "Search albums..."
-                    TAB_TRACKS -> "Search tracks..."
-                    TAB_PLAYLISTS -> "Search playlists..."
-                    TAB_RADIOS -> "Search radios..."
-                    TAB_AUDIOBOOKS -> "Search audiobooks..."
-                    TAB_PODCASTS -> "Search podcasts..."
-                    else -> "Search..."
-                },
+                searchPlaceholder = searchPlaceholder(selectedTabKey),
                 onSearchChange = { viewModel.updateSearch(it) },
                 onClearSearch = {
                     viewModel.updateSearch("")
@@ -276,16 +255,7 @@ fun LibraryScreen(
                 MdSearchField(
                     value = searchQuery,
                     onValueChange = { viewModel.updateSearch(it) },
-                    placeholder = when (selectedTab) {
-                        TAB_ARTISTS -> "Search artists..."
-                        TAB_ALBUMS -> "Search albums..."
-                        TAB_TRACKS -> "Search tracks..."
-                        TAB_PLAYLISTS -> "Search playlists..."
-                        TAB_RADIOS -> "Search radios..."
-                        TAB_AUDIOBOOKS -> "Search audiobooks..."
-                        TAB_PODCASTS -> "Search podcasts..."
-                        else -> "Search..."
-                    },
+                    placeholder = searchPlaceholder(selectedTabKey),
                     onSearch = { focusManager.clearFocus() },
                     modifier = Modifier.weight(1f)
                 )
@@ -304,11 +274,11 @@ fun LibraryScreen(
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            itemsIndexed(tabs) { index, title ->
+            itemsIndexed(tabs) { index, tab ->
                 FilterChip(
                     selected = pagerState.currentPage == index,
                     onClick = { pagerScope.launch { pagerState.animateScrollToPage(index) } },
-                    label = { Text(title) }
+                    label = { Text(tab.label) }
                 )
             }
         }
@@ -337,16 +307,15 @@ fun LibraryScreen(
             }
             // Spinner shows only over the active tab while its list is still empty; the pager stays
             // mounted across tab changes so transitions slide smoothly instead of flashing a spinner.
-            val currentTabEmpty = when (selectedTab) {
-                TAB_ARTISTS -> artists.isEmpty()
-                TAB_ALBUMS -> albums.isEmpty()
-                TAB_TRACKS -> tracks.isEmpty()
-                TAB_PLAYLISTS -> playlists.isEmpty()
-                TAB_RADIOS -> radios.isEmpty()
-                TAB_AUDIOBOOKS -> audiobooks.isEmpty()
-                TAB_PODCASTS -> podcasts.isEmpty()
-                TAB_BROWSE -> browseItems.isEmpty()
-                else -> false
+            val currentTabEmpty = when (selectedTabKey) {
+                LibraryTabKey.ARTISTS -> artists.isEmpty()
+                LibraryTabKey.ALBUMS -> albums.isEmpty()
+                LibraryTabKey.TRACKS -> tracks.isEmpty()
+                LibraryTabKey.PLAYLISTS -> playlists.isEmpty()
+                LibraryTabKey.RADIOS -> radios.isEmpty()
+                LibraryTabKey.AUDIOBOOKS -> audiobooks.isEmpty()
+                LibraryTabKey.PODCASTS -> podcasts.isEmpty()
+                LibraryTabKey.BROWSE -> browseItems.isEmpty()
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             HorizontalPager(
@@ -357,9 +326,8 @@ fun LibraryScreen(
             ) { page ->
                 // Each page renders with its own display mode (defaults differ per tab), so the
                 // destination layout is correct mid-swipe and never flips after the page settles.
-                val pageMode = displayModesByTab[page]
-                    ?: LibraryTabKey.fromIndex(page)?.defaultDisplayMode
-                    ?: LibraryDisplayMode.LIST
+                val pageTab = tabs[page]
+                val pageMode = displayModesByTab[page] ?: pageTab.defaultDisplayMode
                 @OptIn(ExperimentalMaterial3Api::class)
                 val refreshState = rememberPullToRefreshState()
                 val refreshingHere = isRefreshing && page == selectedTab
@@ -369,8 +337,8 @@ fun LibraryScreen(
                     state = refreshState,
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    when (page) {
-                        TAB_ARTISTS -> MediaList(
+                    when (pageTab) {
+                        LibraryTabKey.ARTISTS -> MediaList(
                             items = artists,
                             displayMode = pageMode,
                             isLoadingMore = isLoadingMore && page == selectedTab,
@@ -381,12 +349,12 @@ fun LibraryScreen(
                             imageUrl = { it.imageUrl },
                             favorite = { it.favorite },
                             onClick = { onArtistClick(it) },
-                            onLongClick = { openActionSheet(page, it.toActionSheetItem()) },
+                            onLongClick = { openActionSheet(pageTab, it.toActionSheetItem()) },
                             onPlayClick = { if (!blockedArtistUris.blocksArtist(it.uri)) viewModel.quickPlay(it.uri) },
                             isBlocked = { blockedArtistUris.blocksArtist(it.uri) },
                             providerDomains = { it.providerDomains }
                         )
-                        TAB_ALBUMS -> MediaList(
+                        LibraryTabKey.ALBUMS -> MediaList(
                             items = albums,
                             displayMode = pageMode,
                             isLoadingMore = isLoadingMore && page == selectedTab,
@@ -399,14 +367,14 @@ fun LibraryScreen(
                             imageUrl = { it.imageUrl },
                             favorite = { it.favorite },
                             onClick = { onAlbumClick(it) },
-                            onLongClick = { openActionSheet(page, it.toActionSheetItem()) },
+                            onLongClick = { openActionSheet(pageTab, it.toActionSheetItem()) },
                             onPlayClick = { album ->
                                 val artistUri = album.artists.firstOrNull()?.uri
                                 if (!blockedArtistUris.blocksArtist(artistUri)) viewModel.quickPlay(album.uri)
                             },
                             providerDomains = { it.providerDomains }
                         )
-                        TAB_TRACKS -> MediaList(
+                        LibraryTabKey.TRACKS -> MediaList(
                             items = tracks,
                             displayMode = pageMode,
                             isLoadingMore = isLoadingMore && page == selectedTab,
@@ -425,11 +393,11 @@ fun LibraryScreen(
                                     viewModel.playTrack(track)
                                 }
                             },
-                            onLongClick = { openActionSheet(page, it.toActionSheetItem()) },
+                            onLongClick = { openActionSheet(pageTab, it.toActionSheetItem()) },
                             onPlayClick = { viewModel.quickPlay(it.uri) },
                             providerDomains = { it.providerDomains }
                         )
-                        TAB_PLAYLISTS -> Box(modifier = Modifier.fillMaxSize()) {
+                        LibraryTabKey.PLAYLISTS -> Box(modifier = Modifier.fillMaxSize()) {
                             // Pinned first, in their own group, then everything else in
                             // whatever order the tab is sorted by. A pin for a playlist
                             // that is not here (deleted elsewhere, provider down) simply
@@ -470,7 +438,7 @@ fun LibraryScreen(
                                 imageUrl = { it.imageUrl },
                                 favorite = { it.favorite },
                                 onClick = { onPlaylistClick(it) },
-                                onLongClick = { openActionSheet(page, it.toActionSheetItem()) },
+                                onLongClick = { openActionSheet(pageTab, it.toActionSheetItem()) },
                                 onPlayClick = { viewModel.quickPlay(it.uri) },
                                 providerDomains = { it.providerDomains }
                             )
@@ -484,7 +452,7 @@ fun LibraryScreen(
                                 Icon(Icons.Default.Add, contentDescription = "New Playlist")
                             }
                         }
-                        TAB_RADIOS -> MediaList(
+                        LibraryTabKey.RADIOS -> MediaList(
                             items = radios,
                             displayMode = pageMode,
                             isLoadingMore = isLoadingMore && page == selectedTab,
@@ -495,11 +463,11 @@ fun LibraryScreen(
                             imageUrl = { it.imageUrl },
                             favorite = { it.favorite },
                             onClick = { viewModel.quickPlay(it.uri) },
-                            onLongClick = { openActionSheet(page, it.toActionSheetItem()) },
+                            onLongClick = { openActionSheet(pageTab, it.toActionSheetItem()) },
                             onPlayClick = { viewModel.quickPlay(it.uri) },
                             providerDomains = { it.providerDomains }
                         )
-                        TAB_AUDIOBOOKS -> MediaList(
+                        LibraryTabKey.AUDIOBOOKS -> MediaList(
                             items = audiobooks,
                             displayMode = pageMode,
                             isLoadingMore = isLoadingMore && page == selectedTab,
@@ -510,11 +478,11 @@ fun LibraryScreen(
                             imageUrl = { it.imageUrl },
                             favorite = { it.favorite },
                             onClick = { viewModel.quickPlay(it.uri) },
-                            onLongClick = { openActionSheet(page, it.toAudiobookSheetItem()) },
+                            onLongClick = { openActionSheet(pageTab, it.toAudiobookSheetItem()) },
                             onPlayClick = { viewModel.quickPlay(it.uri) },
                             providerDomains = { it.providerDomains }
                         )
-                        TAB_PODCASTS -> MediaList(
+                        LibraryTabKey.PODCASTS -> MediaList(
                             items = podcasts,
                             displayMode = pageMode,
                             isLoadingMore = isLoadingMore && page == selectedTab,
@@ -525,11 +493,11 @@ fun LibraryScreen(
                             imageUrl = { it.imageUrl },
                             favorite = { it.favorite },
                             onClick = { onPodcastClick(it) },
-                            onLongClick = { openActionSheet(page, it.toActionSheetItem()) },
+                            onLongClick = { openActionSheet(pageTab, it.toActionSheetItem()) },
                             onPlayClick = { onPodcastClick(it) },
                             providerDomains = { it.providerDomains }
                         )
-                        TAB_BROWSE -> BrowseList(
+                        LibraryTabKey.BROWSE -> BrowseList(
                             items = browseItems,
                             isLoading = isLoading,
                             browsePath = browsePath,
@@ -553,7 +521,7 @@ fun LibraryScreen(
                             },
                             onPlayClick = { viewModel.quickPlay(it.uri) },
                             onPlayFolder = { viewModel.playBrowseFolder(it) },
-                            onLongClick = { openActionSheet(page, it.toActionSheetItem()) },
+                            onLongClick = { openActionSheet(pageTab, it.toActionSheetItem()) },
                             onBack = { viewModel.browseBack() }
                         )
                     }
@@ -582,8 +550,8 @@ fun LibraryScreen(
         // Library tracks and artists only; a seed must be an item the server can resolve.
         val seedKind = when {
             !smartPlaylistsAvailable -> null
-            sheetTab == TAB_TRACKS && target.mediaType == MediaType.TRACK -> SmartPlaylistSeedKind.TRACK
-            sheetTab == TAB_ARTISTS && target.mediaType == MediaType.ARTIST -> SmartPlaylistSeedKind.ARTIST
+            sheetTab == LibraryTabKey.TRACKS && target.mediaType == MediaType.TRACK -> SmartPlaylistSeedKind.TRACK
+            sheetTab == LibraryTabKey.ARTISTS && target.mediaType == MediaType.ARTIST -> SmartPlaylistSeedKind.ARTIST
             else -> null
         }
         val smartPlaylistActions = seedKind?.let { kind ->
@@ -852,7 +820,7 @@ fun LibraryScreen(
     if (showControlsSheet) {
         LibraryControlsSheet(
             isBrowseTab = isBrowseTab,
-            sortOptions = availableSortOptions(selectedTab),
+            sortOptions = sortOptionsFor(selectedTabKey),
             musicProviders = musicProviders,
             selectedProviders = selectedProviders,
             providerCache = providerCache,
@@ -861,12 +829,12 @@ fun LibraryScreen(
             favoritesOnly = favoritesOnly,
             displayMode = displayMode,
             // Only the Playlists tab has a type to filter by; null hides the whole group.
-            playlistTypeFilter = playlistTypeFilter.takeIf { selectedTab == TAB_PLAYLISTS },
+            playlistTypeFilter = playlistTypeFilter.takeIf { selectedTabKey == LibraryTabKey.PLAYLISTS },
             onPlaylistTypeSelect = { viewModel.setPlaylistTypeFilter(it) },
             // The album-artist filter belongs to Artists and the album types to Albums.
-            albumArtistsOnly = albumArtistsOnly.takeIf { selectedTab == TAB_ARTISTS },
+            albumArtistsOnly = albumArtistsOnly.takeIf { selectedTabKey == LibraryTabKey.ARTISTS },
             onToggleAlbumArtistsOnly = { viewModel.toggleAlbumArtistsOnly() },
-            albumTypes = albumTypes.takeIf { selectedTab == TAB_ALBUMS },
+            albumTypes = albumTypes.takeIf { selectedTabKey == LibraryTabKey.ALBUMS },
             onToggleAlbumType = { viewModel.toggleAlbumType(it) },
             onToggleProvider = { viewModel.toggleProviderFilter(it) },
             onClearProviders = { viewModel.clearProviderFilter() },
@@ -1493,93 +1461,3 @@ private fun BrowseList(
 /** How a long pressed library item is described on the NFC write sheet. */
 private fun nfcKindOf(mediaType: MediaType): String =
     if (mediaType == MediaType.PLAYLIST) "Playlist" else "Album"
-
-private fun Artist.toActionSheetItem() = ActionSheetItem(
-    title = name,
-    subtitle = "",
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.ARTIST,
-    itemId = itemId,
-    primaryArtistUri = uri,
-    primaryArtistName = name
-)
-
-private fun Album.toActionSheetItem() = ActionSheetItem(
-    title = name,
-    subtitle = artistNames,
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.ALBUM,
-    itemId = itemId,
-    primaryArtistUri = artists.firstOrNull()?.uri,
-    primaryArtistName = artists.firstOrNull()?.name
-)
-
-private fun Track.toActionSheetItem() = ActionSheetItem(
-    title = name,
-    subtitle = artistNames,
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.TRACK,
-    itemId = itemId,
-    primaryArtistUri = artistUri,
-    primaryArtistName = trackFirstArtistName(this)
-)
-
-private fun Track.toAudiobookSheetItem() = ActionSheetItem(
-    title = name,
-    subtitle = authors.joinToString(", "),
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.AUDIOBOOK,
-    itemId = itemId,
-    inLibrary = uri.startsWith("library://")
-)
-
-private fun Playlist.toActionSheetItem() = ActionSheetItem(
-    title = name,
-    subtitle = "",
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.PLAYLIST,
-    itemId = itemId
-)
-
-private fun Radio.toActionSheetItem() = ActionSheetItem(
-    title = name,
-    subtitle = "",
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.RADIO,
-    itemId = itemId,
-    inLibrary = inLibrary
-)
-
-private fun Podcast.toActionSheetItem() = ActionSheetItem(
-    title = name,
-    subtitle = publisher ?: "",
-    uri = uri,
-    imageUrl = imageUrl,
-    favorite = favorite,
-    mediaType = MediaType.PODCAST,
-    itemId = itemId,
-    inLibrary = uri.startsWith("library://")
-)
-
-private fun BrowseItem.toActionSheetItem(): ActionSheetItem? = MediaType.fromApi(mediaType)?.let { type ->
-    ActionSheetItem(
-        title = name,
-        uri = uri,
-        imageUrl = imageUrl,
-        favorite = false,
-        mediaType = type,
-        itemId = itemId
-    )
-}

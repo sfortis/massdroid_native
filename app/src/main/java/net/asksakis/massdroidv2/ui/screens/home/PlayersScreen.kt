@@ -1,5 +1,7 @@
 package net.asksakis.massdroidv2.ui.screens.home
 
+import net.asksakis.massdroidv2.ui.components.TransferQueueList
+import net.asksakis.massdroidv2.domain.player.transferTargets
 import net.asksakis.massdroidv2.ui.components.centeredMaxWidth
 import net.asksakis.massdroidv2.ui.components.contentMaxWidth
 import net.asksakis.massdroidv2.ui.components.MdButton
@@ -923,7 +925,7 @@ private fun PlayerQueueSheet(
     var showTransferList by rememberSaveable { mutableStateOf(false) }
     val sheetState = SheetDefaults.sheetState()
     val otherPlayers = remember(allPlayers, player.playerId) {
-        allPlayers.filter { it.playerId != player.playerId }.sortedBy { it.displayName.lowercase() }
+        allPlayers.transferTargets(player.playerId)
     }
 
     ModalBottomSheet(
@@ -1140,33 +1142,7 @@ private fun PlayerQueueSheet(
                         }
                     }
                 )
-                otherPlayers.forEach { target ->
-                    val isPlaying = target.state == PlaybackState.PLAYING
-                    val iconTint = if (isPlaying) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    ListItem(
-                        colors = SheetDefaults.listItemColors(),
-                        headlineContent = {
-                            PlayerNameWithBadge(
-                                name = target.displayName,
-                                isLocalPlayer = sendspinClientId != null && target.playerId == sendspinClientId
-                            )
-                        },
-                        leadingContent = {
-                            SoundWaveIcon(
-                                isPlaying = isPlaying,
-                                waveColor = iconTint
-                            ) {
-                                PlayerIcon(
-                                    player = target,
-                                    modifier = Modifier.size(32.dp),
-                                    tint = iconTint
-                                )
-                            }
-                        },
-                        modifier = Modifier.clickable { onTransferQueue(target.playerId) }
-                    )
-                }
+                TransferQueueList(otherPlayers, sendspinClientId, onTransferQueue)
             }
         }
     }
