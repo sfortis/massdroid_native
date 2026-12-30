@@ -1,7 +1,9 @@
 package net.asksakis.massdroidv2.service
 
 import net.asksakis.massdroidv2.playback.SleepTimerBridge
+import net.asksakis.massdroidv2.playback.SleepFade
 import net.asksakis.massdroidv2.playback.SleepTimerManager
+import net.asksakis.massdroidv2.util.tryOrElse
 import net.asksakis.massdroidv2.playback.SendspinCoordinator
 
 import android.app.Notification
@@ -68,7 +70,6 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var androidAutoBrowseController: AndroidAutoBrowseController
     private lateinit var carMixStarter: CarMixStarter
     private lateinit var sleepTimerManager: SleepTimerManager
-    private val sleepTimerOriginalVolumes = mutableMapOf<String, Int>()
 
     override fun onCreate() {
         super.onCreate()
@@ -220,42 +221,19 @@ class PlaybackService : MediaLibraryService() {
             scope = scope,
             bridge = sleepTimerBridge,
             notificationIcon = R.drawable.ic_notification,
-            onFadeFraction = { fraction, targetPlayerId ->
-                // Snapshot the target player's original volume on the
-                // first fade tick, restore it when fraction returns to
-                // 1.0 (cancel) or after stop completes. Scope strictly
-                // to the player the user chose — sibling speakers and
-                // group members the user didn't pick keep playing.
-                if (fraction < 1f && sleepTimerOriginalVolumes.isEmpty()) {
-                    val target = playerRepository.players.value
-                        .firstOrNull { it.playerId == targetPlayerId }
-                    if (target != null) {
-                        sleepTimerOriginalVolumes[target.playerId] = target.volumeLevel
+            fade = SleepFade(
+                playerRepository = playerRepository,
+                setVolume = { playerId, level ->
+                    if (playerId == sendspinCoordinator.playerId) {
+                        // The coordinator is the one place that sets this phone's volume, so that a
+                        // fade is not read back as a change of the system volume.
+                        sendspinVolumeCoordinator.onSleepTimerFade(playerId, level)
+                    } else {
+                        playerRepository.setVolume(playerId, level)
                     }
-                }
-                val originalVol = sleepTimerOriginalVolumes[targetPlayerId] ?: return@SleepTimerManager
-                val targetVol = (originalVol * fraction).toInt()
-                if (targetPlayerId == sendspinCoordinator.playerId) {
-                    // Sendspin path: route through the coordinator so the
-                    // single-source-of-truth sync logic applies (no direct
-                    // STREAM_MUSIC writes; MA push only).
-                    sendspinVolumeCoordinator.onSleepTimerFade(targetPlayerId, targetVol)
-                } else {
-                    scope.launch {
-                        try { playerRepository.setVolume(targetPlayerId, targetVol) } catch (_: Exception) {}
-                    }
-                }
-                if (fraction >= 1f) sleepTimerOriginalVolumes.clear()
-            },
-            onStop = { targetPlayerId ->
-                // Pause only the target player. If it's a Sendspin
-                // player, also tell the controller to release any
-                // local audio focus state.
-                try { playerRepository.pause(targetPlayerId) } catch (_: Exception) {}
-                if (targetPlayerId == sendspinCoordinator.playerId && sendspinCoordinator.isActive) {
-                    sendspinCoordinator.controller?.handlePause()
-                }
-            }
+                },
+                stop = ::stopForSleepTimer,
+            )
         )
 
         // Register cancel broadcast receiver
@@ -264,6 +242,14 @@ class PlaybackService : MediaLibraryService() {
             this, sleepTimerCancelReceiver, filter,
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
         )
+    }
+
+    private suspend fun stopForSleepTimer(playerId: String) {
+        tryOrElse({ Log.w(TAG, "Sleep timer pause failed: ${it.message}") }) { playerRepository.pause(playerId) }
+        // This phone's own player also gives up the audio focus.
+        if (playerId == sendspinCoordinator.playerId && sendspinCoordinator.isActive) {
+            sendspinCoordinator.controller?.handlePause()
+        }
     }
 
     private val sleepTimerCancelReceiver = object : android.content.BroadcastReceiver() {

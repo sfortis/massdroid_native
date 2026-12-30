@@ -24,14 +24,12 @@ class SleepTimerManager(
     // Notification icon is injected by the host app so this core manager stays
     // resource-agnostic (each app/atv provides its own R.drawable).
     @DrawableRes private val notificationIcon: Int,
-    private val onFadeFraction: (Float, String) -> Unit,
-    private val onStop: suspend (String) -> Unit,
+    private val fade: SleepFade,
 ) {
     companion object {
         private const val TAG = "SleepTimer"
         private const val CHANNEL_ID = "sleep_timer"
         private const val NOTIFICATION_ID = 9002
-        private const val FADE_DURATION_MS = 30_000L
         private const val NOTIFICATION_UPDATE_MS = 30_000L
         const val ACTION_CANCEL = "net.asksakis.massdroidv2.SLEEP_TIMER_CANCEL"
 
@@ -92,60 +90,36 @@ class SleepTimerManager(
         val durationMs = durationMinutes * 60_000L
         val endTime = System.currentTimeMillis() + durationMs
         setState(State.Running(endTime, playerId))
-        Log.d(TAG, "Started: ${durationMinutes}min for $playerId, fade at last ${FADE_DURATION_MS / 1000}s")
+        Log.d(TAG, "Started: ${durationMinutes}min for $playerId, fade at last ${SleepFade.DURATION_MS / 1000}s")
         updateNotification()
 
         timerJob = scope.launch {
             // Main countdown: wait until fade start
             while (isActive) {
                 val remaining = endTime - System.currentTimeMillis()
-                if (remaining <= FADE_DURATION_MS) break
-                val nextUpdate = NOTIFICATION_UPDATE_MS.coerceAtMost(remaining - FADE_DURATION_MS)
+                if (remaining <= SleepFade.DURATION_MS) break
+                val nextUpdate = NOTIFICATION_UPDATE_MS.coerceAtMost(remaining - SleepFade.DURATION_MS)
                 delay(nextUpdate)
                 updateNotification()
             }
 
             if (!isActive) return@launch
 
-            // Fade out over 30 seconds
             Log.d(TAG, "Fade out starting for $playerId")
             setState(State.FadingOut(endTime, playerId))
             updateNotification()
-            val fadeStart = System.currentTimeMillis()
-            while (isActive) {
-                val elapsed = System.currentTimeMillis() - fadeStart
-                if (elapsed >= FADE_DURATION_MS) break
-                val fraction = 1f - (elapsed.toFloat() / FADE_DURATION_MS)
-                onFadeFraction(fraction.coerceIn(0f, 1f), playerId)
-                delay(500)
-            }
-
-            if (!isActive) return@launch
-
-            // Stop playback on the target player only.
-            Log.d(TAG, "Timer expired, stopping playback for $playerId")
-            onFadeFraction(0f, playerId)
-            delay(500)
-            onStop(playerId)
-            delay(2000) // wait for playback to fully stop before restoring volume
-            onFadeFraction(1f, playerId) // restore original volume
+            fade.run(playerId)
+            Log.d(TAG, "Timer finished, $playerId stopped")
             setState(State.Idle)
             cancelNotification()
         }
     }
 
     fun cancel() {
-        val current = _state.value
         if (timerJob?.isActive == true) {
             Log.d(TAG, "Cancelled")
+            // A fade that is under way puts the volume back itself.
             timerJob?.cancel()
-            val pid = when (current) {
-                is State.FadingOut -> current.playerId
-                else -> null
-            }
-            if (pid != null) {
-                onFadeFraction(1f, pid) // restore original volume
-            }
         }
         timerJob = null
         setState(State.Idle)

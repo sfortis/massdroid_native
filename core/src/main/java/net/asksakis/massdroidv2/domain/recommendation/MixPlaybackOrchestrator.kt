@@ -43,6 +43,7 @@ import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixRun
 import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixSession
 import net.asksakis.massdroidv2.domain.recommendation.ai.AiMixStart
 import net.asksakis.massdroidv2.domain.recommendation.ai.sanitizeMixRequest
+import net.asksakis.massdroidv2.util.tryOrElse
 import net.asksakis.massdroidv2.domain.repository.ArtistScore
 import net.asksakis.massdroidv2.domain.repository.GenreScore
 import net.asksakis.massdroidv2.domain.repository.MusicRepository
@@ -801,7 +802,10 @@ class MixPlaybackOrchestrator @Inject constructor(
         val now = System.currentTimeMillis()
         if (now - anchorFamiliesAtMs < ANCHOR_FAMILIES_TTL_MS) return
         anchorFamiliesAtMs = now
-        anchorFamiliesCache = try {
+        anchorFamiliesCache = tryOrElse({ e ->
+            Log.w(TAG, "anchor families failed: ${e.message}")
+            emptySet()
+        }) {
             val families = anchorFamilies(
                 rows = playHistoryRepository.getGenrePlayRows(
                     now - ANCHOR_SHARE_WINDOW_DAYS * 86_400_000L
@@ -814,18 +818,13 @@ class MixPlaybackOrchestrator @Inject constructor(
             )
             Log.d(TAG, "anchor families: ${families.sorted()}")
             families
-        } catch (e: Exception) {
-            Log.w(TAG, "anchor families failed: ${e.message}")
-            emptySet()
         }
     }
 
     private suspend fun ensureBllArtistScoresLoaded() {
         if (bllArtistScoreMap.isNotEmpty()) return
-        val rows = try {
+        val rows = tryOrElse({ emptyList() }) {
             playHistoryRepository.getScoredArtists(days = 90, limit = BLL_ARTIST_SCORE_LIMIT)
-        } catch (_: Exception) {
-            emptyList()
         }
         bllArtistScoreMap = rows.toScoreMap()
         bllArtistNames = rows.associate { it.artistUri to it.artistName }
@@ -833,10 +832,8 @@ class MixPlaybackOrchestrator @Inject constructor(
 
     private suspend fun ensureArtistDecadesLoaded() {
         if (artistDominantDecades.isNotEmpty()) return
-        artistDominantDecades = try {
+        artistDominantDecades = tryOrElse({ emptyMap() }) {
             playHistoryRepository.getArtistDominantDecades(days = ARTIST_DECADE_LOOKBACK_DAYS)
-        } catch (_: Exception) {
-            emptyMap()
         }
     }
 
@@ -1090,7 +1087,7 @@ class MixPlaybackOrchestrator @Inject constructor(
     private suspend fun hydrateCooldowns() {
         if (cooldownHydrated) return
         cooldownHydrated = true
-        try {
+        tryOrElse({ e -> Log.w(TAG, "cooldown hydrate failed: ${e.message}") }) {
             if (recentSmartMixHistory.isEmpty()) {
                 settingsRepository.recentMixTrackUris.first()
                     .takeLast(SMART_MIX_HISTORY_DEPTH)
@@ -1112,25 +1109,21 @@ class MixPlaybackOrchestrator @Inject constructor(
                     "${recentSmartMixArtists.size} artist windows, " +
                     "${recentSmartMixGenres.size} genres"
             )
-        } catch (e: Exception) {
-            Log.w(TAG, "cooldown hydrate failed: ${e.message}")
         }
     }
 
     private suspend fun persistCooldowns() {
-        try {
+        tryOrElse({ e -> Log.w(TAG, "cooldown persist failed: ${e.message}") }) {
             settingsRepository.setRecentMixTrackUris(recentSmartMixHistory.toList())
             settingsRepository.setRecentMixArtistKeys(recentSmartMixArtists.toList())
             settingsRepository.setRecentMixGenres(recentSmartMixGenres.toList())
-        } catch (e: Exception) {
-            Log.w(TAG, "cooldown persist failed: ${e.message}")
         }
     }
 
     private suspend fun hydrateClusterRotation() {
         if (clusterRotationHydrated) return
         clusterRotationHydrated = true
-        try {
+        tryOrElse({ e -> Log.w(TAG, "cluster rotation hydrate failed: ${e.message}") }) {
             val stored = settingsRepository.recentSeedClusterGenres.first()
             if (stored.isEmpty()) return
             // Only fill what this process has not already recorded itself.
@@ -1139,16 +1132,12 @@ class MixPlaybackOrchestrator @Inject constructor(
                     .forEach { recentSeedClusterGenres.addLast(it) }
             }
             Log.d(TAG, "cluster rotation: hydrated ${recentSeedClusterGenres.size} recent clusters")
-        } catch (e: Exception) {
-            Log.w(TAG, "cluster rotation hydrate failed: ${e.message}")
         }
     }
 
     private suspend fun persistClusterRotation() {
-        try {
+        tryOrElse({ e -> Log.w(TAG, "cluster rotation persist failed: ${e.message}") }) {
             settingsRepository.setRecentSeedClusterGenres(recentSeedClusterGenres.toList())
-        } catch (e: Exception) {
-            Log.w(TAG, "cluster rotation persist failed: ${e.message}")
         }
     }
 
@@ -1214,10 +1203,8 @@ class MixPlaybackOrchestrator @Inject constructor(
         val recentMixTrackUris = recentSmartMixHistory.flatten().toSet()
         val mixExcludedTrackUris = excludedTrackUris + recentMixTrackUris
         val recentArtistWindows = recentSmartMixArtists.toList()
-        val rawArtistScores = try {
+        val rawArtistScores = tryOrElse({ emptyList() }) {
             playHistoryRepository.getScoredArtists(days = 120, limit = 40)
-        } catch (_: Exception) {
-            emptyList()
         }
         fun cooldownPenalty(uri: String, name: String?): Double {
             val keys = artistCooldownLookupKeys(null, uri, name) + uri
@@ -1238,36 +1225,26 @@ class MixPlaybackOrchestrator @Inject constructor(
             // and both scores that MixEngine receives get the same penalty.
             bllArtistScoreMap.mapValues { (uri, score) -> score - cooldownPenalty(uri, bllArtistNames[uri]) }
         }
-        val genreScores = try {
+        val genreScores = tryOrElse({ emptyList() }) {
             genreRepository.scoredGenres(days = 120, limit = 10)
-        } catch (_: Exception) {
-            emptyList()
         }
-        val recentArtistScores = try {
+        val recentArtistScores = tryOrElse({ emptyList() }) {
             playHistoryRepository.getScoredArtists(days = SMART_MIX_RECENT_LOOKBACK_DAYS, limit = 24)
-        } catch (_: Exception) {
-            emptyList()
         }
-        val recentGenreScores = try {
+        val recentGenreScores = tryOrElse({ emptyList() }) {
             genreRepository.scoredGenres(days = SMART_MIX_RECENT_LOOKBACK_DAYS, limit = 8)
-        } catch (_: Exception) {
-            emptyList()
         }
         if (artistScores.isEmpty() && genreScores.isEmpty()) return SmartMixResult(emptyList(), null)
-        val genreAdjacencyMap = try {
+        val genreAdjacencyMap = tryOrElse({ emptyMap() }) {
             genreRepository.adjacencyMap()
-        } catch (_: Exception) {
-            emptyMap()
         }
         val artistScoreMap = artistScores.toScoreMap()
         val recentArtistScoreMap = recentArtistScores.toScoreMap()
-        val daypartAffinity = try {
+        val daypartAffinity = tryOrElse({ emptyMap() }) {
             playHistoryRepository.getArtistDaypartAffinity(
                 targetHour = LocalTime.now().hour,
                 days = SMART_MIX_DAYPART_LOOKBACK_DAYS
             )
-        } catch (_: Exception) {
-            emptyMap()
         }
         val favoriteArtistUris = contentLoader.loadFavoriteArtistKeys(SMART_MIX_FAVORITES_QUERY_LIMIT)
         val favoriteAlbumUris = contentLoader.loadFavoriteAlbumKeys(SMART_MIX_FAVORITES_QUERY_LIMIT)
@@ -1616,17 +1593,13 @@ class MixPlaybackOrchestrator @Inject constructor(
      */
     private suspend fun artistGenres(name: String): List<String> {
         if (name.isBlank()) return emptyList()
-        val fromDb = try {
+        val fromDb = tryOrElse({ null }) {
             playHistoryRepository.resolveLibraryArtistUri(name)
                 ?.let { playHistoryRepository.getArtistGenreMap(listOf(it))[it] }
-        } catch (_: Exception) {
-            null
         }
         if (!fromDb.isNullOrEmpty()) return fromDb
-        return try {
+        return tryOrElse({ emptyList() }) {
             musicBrainzGenreResolver.cachedGenres(name).orEmpty()
-        } catch (_: Exception) {
-            emptyList()
         }
     }
 
@@ -1649,10 +1622,8 @@ class MixPlaybackOrchestrator @Inject constructor(
         val lists = coroutineScope {
             refs.map { (itemId, provider) ->
                 async {
-                    try {
+                    tryOrElse({ emptyList() }) {
                         musicRepository.getSimilarArtists(itemId, provider, SMART_MIX_SIMILARS_PER_SEED)
-                    } catch (_: Exception) {
-                        emptyList()
                     }
                 }
             }.awaitAll()
@@ -1678,7 +1649,7 @@ class MixPlaybackOrchestrator @Inject constructor(
     ) {
         if (expansionPrefetchJob?.isActive == true) return
         expansionPrefetchJob = scope.launch {
-            try {
+            tryOrElse({ e -> Log.w(TAG, "Expansion prefetch failed: ${e.message}") }) {
                 // No search budget to distinguish any more: the MA route never
                 // resolves names, so the prefetch is the same call as the inline
                 // one, just warming the track cache ahead of the next mix.
@@ -1690,8 +1661,6 @@ class MixPlaybackOrchestrator @Inject constructor(
                     fetchTracksByArtist(artists, concurrency = PREFETCH_CONCURRENCY) { _, tracks -> tracks }
                     Log.d(TAG, "Expansion prefetch: warmed ${artists.size} artists")
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Expansion prefetch failed: ${e.message}")
             }
         }
     }
@@ -1721,10 +1690,8 @@ class MixPlaybackOrchestrator @Inject constructor(
         val candidates = coroutineScope {
             refs.map { itemId ->
                 async {
-                    try {
+                    tryOrElse({ emptyList() }) {
                         musicRepository.getSimilarArtists(itemId, "library", SMART_MIX_SIMILARS_PER_SEED)
-                    } catch (_: Exception) {
-                        emptyList()
                     }
                 }
             }.awaitAll()
@@ -1821,14 +1788,12 @@ class MixPlaybackOrchestrator @Inject constructor(
         genre: String,
         candidateUris: List<String>
     ): Int? {
-        val topForGenre = try {
+        val topForGenre = tryOrElse({ emptyList() }) {
             genreRepository.decadesForGenre(
                 genre = genre,
                 days = GENRE_RADIO_DECADE_LOOKBACK_DAYS,
                 limit = 2
             )
-        } catch (_: Exception) {
-            emptyList()
         }
         if (topForGenre.isNotEmpty()) return topForGenre.first().decade
 
@@ -1931,7 +1896,7 @@ class MixPlaybackOrchestrator @Inject constructor(
 
     @Suppress("TooGenericExceptionCaught")
     private suspend fun sanitizeGenreRadioQueue(queueId: String, genre: String) {
-        try {
+        tryOrElse({ e -> Log.w(TAG, "sanitizeGenreRadioQueue failed: ${e.message}") }) {
             val items = musicRepository.getQueueItems(queueId)
             if (items.size < 2) return
 
@@ -1958,8 +1923,6 @@ class MixPlaybackOrchestrator @Inject constructor(
                 "sanitizeGenreRadioQueue[$genre]: removed ${removals.size} items, by reason " +
                     removals.groupingBy { it.reason }.eachCount()
             )
-        } catch (e: Exception) {
-            Log.w(TAG, "sanitizeGenreRadioQueue failed: ${e.message}")
         }
     }
 
@@ -1997,11 +1960,11 @@ class MixPlaybackOrchestrator @Inject constructor(
         val allResolved = trackGenresByArtist + resolved
         for ((nameLower, genres) in allResolved) {
             if (genres.isNotEmpty()) {
-                try {
-                    val originalName = artistNames.firstOrNull { it.lowercase() == nameLower }
-                        ?: continue
+                val originalName = artistNames.firstOrNull { it.lowercase() == nameLower }
+                    ?: continue
+                tryOrElse({ }) {
                     playHistoryRepository.enrichArtistGenres(originalName, genres)
-                } catch (_: Exception) { /* best-effort */ }
+                }
             }
         }
         return allResolved
@@ -2063,7 +2026,8 @@ class MixPlaybackOrchestrator @Inject constructor(
         }
         if (cacheOnly) return emptyList()
         for ((provider, itemId) in resolveArtistRefs(artistIdentity)) {
-            try {
+            // A failure: try next candidate ref.
+            tryOrElse({ }) {
                 val tracks = musicRepository.getArtistTracks(itemId, provider)
                 if (tracks.isNotEmpty()) {
                     val capped = sampleTracksForMix(tracks, cacheKey.hashCode().toLong())
@@ -2072,8 +2036,6 @@ class MixPlaybackOrchestrator @Inject constructor(
                     Log.d(TAG, "Artist track cache fill: $cacheKey (${enriched.size}/${tracks.size} tracks)")
                     return enriched
                 }
-            } catch (_: Exception) {
-                // Try next candidate ref.
             }
         }
         return emptyList()
@@ -2134,7 +2096,7 @@ class MixPlaybackOrchestrator @Inject constructor(
         awaitQueueItems: Boolean = false,
         origins: (Track) -> String? = { null }
     ) {
-        try {
+        tryOrElse({ e -> Log.w(TAG, "logQueueContents failed: ${e.message}") }) {
             val baselineTrackUri = playerRepository.queueState.value?.currentItem?.track?.uri
                 ?: playerRepository.selectedPlayer.value?.currentMedia?.uri
             val items = if (awaitQueueItems) {
@@ -2149,8 +2111,6 @@ class MixPlaybackOrchestrator @Inject constructor(
                 val origin = item.track?.let(origins)?.let { "  [$it]" }.orEmpty()
                 Log.d(TAG, "  #${i + 1}: $artist - $name$origin")
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "logQueueContents failed: ${e.message}")
         }
     }
 
