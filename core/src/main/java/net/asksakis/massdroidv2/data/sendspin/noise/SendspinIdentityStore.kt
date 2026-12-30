@@ -88,11 +88,12 @@ class SendspinIdentityStore(
             // Malformed content. Keep the bad file for inspection, but only the latest one: it may
             // still hold a private key and PSKs, and older copies serve no purpose.
             val aside = file.moveAsideAsCorrupt()
+            // The class only: a JSON error quotes the file, which holds the private key and the PSKs.
             Log.e(
                 TAG,
-                "Unreadable Sendspin identity, moved to ${aside.name}; creating a new one. " +
+                "Unreadable Sendspin identity (${decoded.exceptionOrNull()?.javaClass?.simpleName}), " +
+                    "moved to ${aside.name}; creating a new one. " +
                     "The phone gets a new player id and must pair again.",
-                decoded.exceptionOrNull(),
             )
         }
         val fresh = State(NoiseKeyPair.generate(random), emptyMap())

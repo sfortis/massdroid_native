@@ -23,7 +23,7 @@ class ProximityConfigStoreTest {
 
     private fun store() = ProximityConfigStore(
         mockk<Context> { every { filesDir } returns folder.root },
-        Json { ignoreUnknownKeys = true }
+        Json { ignoreUnknownKeys = true; coerceInputValues = true }
     )
 
     @Test
@@ -50,6 +50,19 @@ class ProximityConfigStoreTest {
 
         assertThat(aside.readText()).isEqualTo(half)
         assertThat(store().apply { load() }.config.value.enabled).isTrue()
+    }
+
+    @Test
+    fun `a config of another version is kept and the change is dropped`() = runTest {
+        // Valid JSON, but the room has no playerName, which this version requires.
+        val newer = """{"enabled":true,"rooms":[{"id":"office","name":"Office","playerIds":["p1"]}]}"""
+        file.writeText(newer)
+
+        val store = store()
+        store.update { it.copy(enabled = false) }
+
+        assertThat(file.readText()).isEqualTo(newer)
+        assertThat(aside.exists()).isFalse()
     }
 
     @Test

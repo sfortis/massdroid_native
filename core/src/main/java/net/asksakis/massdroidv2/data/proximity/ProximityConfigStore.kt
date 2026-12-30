@@ -37,7 +37,8 @@ class ProximityConfigStore @Inject constructor(
             try {
                 _config.value = readFile()
             } catch (e: Exception) {
-                Log.w(TAG, "Could not read the config: ${e.message}")
+                // The class only: a JSON error quotes the file, and the log can be shared.
+                Log.w(TAG, "Could not read the config: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -48,27 +49,32 @@ class ProximityConfigStore @Inject constructor(
      * The starting point is read from the file inside the lock, not taken from [config], which
      * may never have been loaded. Building on the empty default would drop every room.
      *
-     * A file whose content cannot be parsed is moved aside and the change starts from the
-     * defaults. A file that cannot be read at all may be fine, so it aborts the change.
+     * A file that is not JSON, such as one cut in the middle, is moved aside and the change
+     * starts from the defaults. A file that cannot be read, or JSON this version cannot decode,
+     * aborts the change and stays as it is: a version that understands it can still use it.
      */
     suspend fun update(transform: (ProximityConfig) -> ProximityConfig) {
         mutex.withLock {
             withContext(Dispatchers.IO) {
                 try {
-                    val current = try {
-                        readFile()
-                    } catch (e: SerializationException) {
-                        val aside = file.moveAsideAsCorrupt()
-                        Log.e(TAG, "Unreadable config moved to ${aside.name}, starting from defaults", e)
-                        ProximityConfig()
-                    }
-                    val updated = transform(current).normalized()
+                    moveAsideIfNotJson()
+                    val updated = transform(readFile()).normalized()
                     file.replaceTextAtomically(json.encodeToString(ProximityConfig.serializer(), updated))
                     _config.value = updated
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to save config: ${e.message}")
+                    Log.e(TAG, "Failed to save config: ${e.javaClass.simpleName}")
                 }
             }
+        }
+    }
+
+    private fun moveAsideIfNotJson() {
+        if (!file.exists()) return
+        try {
+            json.parseToJsonElement(file.readText())
+        } catch (e: SerializationException) {
+            val aside = file.moveAsideAsCorrupt()
+            Log.e(TAG, "The config is not JSON, moved to ${aside.name}, starting from defaults")
         }
     }
 

@@ -70,7 +70,8 @@ class NfcTagStore @Inject constructor(
             _tags.value = try {
                 readFile()
             } catch (e: Exception) {
-                Log.w(TAG, "Could not read the tag record: ${e.message}")
+                // The class only: a JSON error quotes the file, and the log can be shared.
+                Log.w(TAG, "Could not read the tag record: ${e.javaClass.simpleName}")
                 emptyList()
             }
         }
@@ -105,7 +106,7 @@ class NfcTagStore @Inject constructor(
                     )
                     _tags.value = updated
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to save tag record: ${e.message}")
+                    Log.e(TAG, "Failed to save tag record: ${e.javaClass.simpleName}")
                 }
             }
         }
