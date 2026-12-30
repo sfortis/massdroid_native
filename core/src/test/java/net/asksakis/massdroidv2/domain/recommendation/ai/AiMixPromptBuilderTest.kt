@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.Locale
 
@@ -257,5 +258,13 @@ class AiMixPromptBuilderTest {
         val lines = recentTracksBlock(long)!!.lines()
         assertEquals("the header and the newest hundred", 101, lines.size)
         assertEquals("- Act 0 - Song 0", lines[1])
+    }
+
+    @Test
+    fun `a set of the listener's own tracks is completed with others, unless only their own are wanted`() {
+        val rule = toolsRule(LocalDate.of(2026, 12, 30))
+        assertTrue(rule.contains("complete the set with other tracks that fit every part of the request"))
+        assertTrue(rule.contains("(\"only from my library\"), do not add any other track"))
+        assertFalse("a placeholder is left", rule.contains("{date}") || rule.contains("{max_per_artist}"))
     }
 }
