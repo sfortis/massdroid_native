@@ -67,13 +67,13 @@ class PlayOriginAttributionTest {
     }
 
     /** Starts [track] and returns once the repository has handled it. */
-    private suspend fun play(track: String) {
-        events.emit(queueUpdate(track))
+    private suspend fun play(track: String, mediaType: String = "track") {
+        events.emit(queueUpdate(track, mediaType))
         // The flow has no buffer, so the repository takes this one only after the update above.
         events.emit(ServerEvent(event = "ignored"))
     }
 
-    private fun queueUpdate(track: String) =
+    private fun queueUpdate(track: String, mediaType: String) =
         ServerEvent(
             event = EventType.QUEUE_UPDATED,
             objectId = QUEUE,
@@ -85,7 +85,8 @@ class PlayOriginAttributionTest {
                         put("item_id", track)
                         put("provider", "deezer")
                         put("name", track)
-                        put("uri", "deezer://track/$track")
+                        put("uri", "deezer://$mediaType/$track")
+                        put("media_type", mediaType)
                         // Known genres, so recording the play asks no server for them.
                         putJsonObject("metadata") { putJsonArray("genres") { add("synthwave") } }
                     }
@@ -111,6 +112,25 @@ class PlayOriginAttributionTest {
 
         val plays = withTimeout(TIMEOUT_MS) { listOf(recorded.receive(), recorded.receive()) }
         assertThat(plays).containsExactly("mix" to PlayOrigin.SMART_MIX, "album" to PlayOrigin.ORGANIC)
+    }
+
+    @Test
+    fun `only songs enter the history`() = runBlocking<Unit> {
+        val repository = repository()
+        var now = 1_000_000L
+        repository.clock = { now }
+        withTimeout(TIMEOUT_MS) { events.subscriptionCount.first { it > 0 } }
+
+        for (type in listOf("radio", "podcast_episode", "audiobook")) {
+            play("a $type", mediaType = type)
+            now += LISTENED_MS
+        }
+        play("song")
+        now += LISTENED_MS
+        play("next")
+
+        assertThat(withTimeout(TIMEOUT_MS) { recorded.receive() }.first).isEqualTo("song")
+        assertThat(recorded.tryReceive().isSuccess).isFalse()
     }
 
     private companion object {

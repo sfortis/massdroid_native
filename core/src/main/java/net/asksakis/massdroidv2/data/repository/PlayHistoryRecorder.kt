@@ -8,6 +8,7 @@ import kotlinx.coroutines.launch
 import net.asksakis.massdroidv2.data.image.ImageUrlResolver
 import net.asksakis.massdroidv2.data.websocket.ServerMediaItem
 import net.asksakis.massdroidv2.data.websocket.ServerQueue
+import net.asksakis.massdroidv2.domain.model.MediaType
 import net.asksakis.massdroidv2.domain.model.PlayOrigin
 import net.asksakis.massdroidv2.domain.model.Track
 import net.asksakis.massdroidv2.domain.recommendation.LIBRARY_URI_PREFIX
@@ -80,7 +81,7 @@ internal class PlayHistoryRecorder(
             val listenedMs = now - prev.startTime
             val wasManualSkip = manualSkips.remove(queueId) == prev.track.uri
             val wasQueueReplacement = replacements.remove(queueId) == prev.track.uri
-            if (shouldRecordPlay(listenedMs, wasManualSkip, wasQueueReplacement)) {
+            if (prev.track.isSong && shouldRecordPlay(listenedMs, wasManualSkip, wasQueueReplacement)) {
                 scope.launch {
                     try {
                         val enrichedTrack = genres.withGenres(prev.track, prev.artists)
@@ -178,6 +179,7 @@ internal class PlayHistoryRecorder(
         val current = tracking[queueId] ?: return
         if (!smartListeningEnabled()) return
         manualSkips[queueId] = current.track.uri
+        if (!current.track.isSong) return
         val listenedMs = System.currentTimeMillis() - current.startTime
         scope.launch {
             try {
@@ -203,6 +205,9 @@ internal class PlayHistoryRecorder(
         }
     }
 }
+
+/** The history and the taste it teaches hold songs: no radio station, podcast episode or audiobook. */
+private val Track.isSong: Boolean get() = mediaType == MediaType.TRACK
 
 /**
  * Whether a track the queue just moved off counts as listened to.

@@ -92,11 +92,13 @@ class LyricsProviderTest {
         settle()
         assertThat(seen).containsExactly(LyricsState.Ready(LyricsContent.Plain("own words")))
 
-        tracks.value = track("book", type = MediaType.AUDIOBOOK)
-        settle()
-
-        assertThat(seen.last()).isEqualTo(LyricsState.Unavailable)
+        for (type in listOf(MediaType.AUDIOBOOK, MediaType.RADIO, MediaType.PODCAST_EPISODE)) {
+            tracks.value = track(type.apiValue, type = type)
+            settle()
+            assertThat(seen.last()).isEqualTo(LyricsState.Unavailable)
+        }
         requests(0)
+        coVerify(exactly = 0) { ws.sendCommand(MaCommands.Music.TRACKS_GET, any(), any(), any()) }
     }
 
     @Test

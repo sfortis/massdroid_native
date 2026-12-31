@@ -64,8 +64,8 @@ class LyricsProvider @Inject constructor(
             }
 
     private fun withoutRequest(track: Track): LyricsState? {
-        // An audiobook is not a song, so nothing is asked for it.
-        if (track.mediaType == MediaType.AUDIOBOOK) return LyricsState.Unavailable
+        // An audiobook, a podcast episode or a radio station is not a song, so nothing is asked for it.
+        if (track.mediaType != MediaType.TRACK) return LyricsState.Unavailable
         normalizeLyricsResult(track.lyrics, track.lrcLyrics)?.let { return LyricsState.Ready(it) }
         val key = answerKey(track)
         return synchronized(answers) { if (key in answers) stateOf(answers[key]) else null }
