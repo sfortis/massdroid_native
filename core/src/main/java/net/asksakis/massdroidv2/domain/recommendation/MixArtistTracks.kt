@@ -100,11 +100,9 @@ class MixArtistTracks @Inject constructor(
             refs += cached.provider to cached.itemId
         }
 
-        MediaUri.parse(artistIdentity)?.let { refs += it.provider to it.itemId }
-
-        if (canonical.isNotBlank()) {
-            refs += "library" to canonical
-        }
+        // Music Assistant takes an id here, never a uri. An identity that is not a uri is a library id.
+        val own = MediaUri.parse(artistIdentity)?.let { it.provider to it.itemId }
+        if (own != null) refs += own else if (canonical.isNotBlank()) refs += "library" to canonical
 
         return refs.toList()
     }
