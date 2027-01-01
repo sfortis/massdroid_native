@@ -322,7 +322,6 @@
     <ID>ReturnCount:AiTrackResolver.kt$AiTrackResolver$suspend fun resolve( serverId: String?, artist: String, title: String, nowMs: Long, budgetMs: Long? = null, altTitle: String? = null, ): Track?</ID>
     <ID>ReturnCount:AlbumInfoResolver.kt$AlbumInfoResolver$private suspend fun describe(artistName: String, albumName: String, albumType: String?, year: Int?): Outcome</ID>
     <ID>ReturnCount:AlbumInfoResolver.kt$AlbumInfoResolver$suspend fun resolve(artistName: String, albumName: String, albumType: String?, year: Int?): String?</ID>
-    <ID>ReturnCount:AppUpdateChecker.kt$AppUpdateChecker$private fun isNewerVersion(current: String, latest: String): Boolean</ID>
     <ID>ReturnCount:ArtistBioResolver.kt$ArtistBioResolver$private suspend fun describe(mbid: String): Described</ID>
     <ID>ReturnCount:ArtistBioResolver.kt$ArtistBioResolver$suspend fun resolve(artistName: String, mbid: String? = null): String?</ID>
     <ID>ReturnCount:BlockedArtistFilter.kt$BlockedArtistFilter$fun skipIfFiltered( queueId: String, track: Track?, artistUris: List&lt;String&gt;, trigger: String )</ID>

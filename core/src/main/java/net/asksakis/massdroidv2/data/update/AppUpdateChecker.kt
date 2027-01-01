@@ -120,7 +120,7 @@ class AppUpdateChecker @Inject constructor(
                 val latestVersion = releaseJson.optString("tag_name").removePrefix("v")
                 val currentVersion = getCurrentVersion()
 
-                if (!isNewerVersion(currentVersion, latestVersion)) {
+                if (!AppVersion.isNewer(current = currentVersion, latest = latestVersion)) {
                     return@withContext CheckResult.UpToDate
                 }
 
@@ -215,19 +215,5 @@ class AppUpdateChecker @Inject constructor(
     private fun shouldCheck(): Boolean {
         val lastCheck = prefs.getLong(KEY_LAST_CHECK, 0L)
         return System.currentTimeMillis() - lastCheck > CHECK_INTERVAL_MS
-    }
-
-    private fun isNewerVersion(current: String, latest: String): Boolean {
-        val currentParts = current.split(".").map { it.toIntOrNull() ?: 0 }
-        val latestParts = latest.split(".").map { it.toIntOrNull() ?: 0 }
-        val max = maxOf(currentParts.size, latestParts.size)
-
-        repeat(max) { index ->
-            val currentPart = currentParts.getOrElse(index) { 0 }
-            val latestPart = latestParts.getOrElse(index) { 0 }
-            if (latestPart > currentPart) return true
-            if (latestPart < currentPart) return false
-        }
-        return false
     }
 }

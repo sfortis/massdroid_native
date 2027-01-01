@@ -69,8 +69,9 @@ jobs:
 
       - name: Execute APK build
         # app and atv have github/fdroid flavors; the dev channel ships the github
-        # flavor of both (keeps the in-app updater).
-        run: ./gradlew app:assembleGithubDebug atv:assembleGithubDebug -PmassdroidBuildRoot=${{ github.workspace }}/build-output --stacktrace
+        # flavor of both (keeps the in-app updater). The run number makes every dev build's
+        # version name its own: 2.46.0-dev.342.
+        run: ./gradlew app:assembleGithubDebug atv:assembleGithubDebug -PmassdroidDevBuild=${{ github.run_number }} -PmassdroidBuildRoot=${{ github.workspace }}/build-output --stacktrace
 
       - uses: actions/upload-artifact@v7
         with:
@@ -85,11 +86,8 @@ jobs:
         # rather than replace them: dev-latest had accumulated 33 APKs, about a
         # gigabyte, going back to March, and the newest was not obvious to anyone
         # opening the page. Anything that is not one of the two APKs just
-        # uploaded is now pruned. This also keeps AppUpdateChecker
-        # honest: it picks the FIRST asset whose name ends in .apk, so a pile of
-        # historic builds is a stale-APK trap if the beta channel ever starts
-        # resolving this release (today its "dev-latest" tag fails to parse as a
-        # version, so it does not get that far).
+        # uploaded is now pruned. The in-app updater never reads this release: it skips
+        # prereleases.
         run: |
           set -euo pipefail
           gh release create dev-latest --target dev --title "Dev Build (latest)" --notes "Automatically updated debug APKs (phone + Android TV) from the latest dev push." --prerelease 2>/dev/null || true

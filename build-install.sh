@@ -42,7 +42,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 VERSION=$(grep 'versionName' app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
-APK="$BUILD_ROOT/app/outputs/apk/github/debug/massdroid-${VERSION}-githubDebug.apk"
+APK="$BUILD_ROOT/app/outputs/apk/github/debug/massdroid-${VERSION}-dev-githubDebug.apk"
 
 declare -a ADB_CANDIDATES=()
 

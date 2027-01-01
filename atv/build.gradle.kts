@@ -29,7 +29,7 @@ android {
         targetSdk = 35
         // Versioned in lockstep with the phone app so the TV APK in a release matches the tag.
         versionCode = 52
-        versionName = "2.45.1"
+        versionName = "2.46.0"
 
         // Only the ABIs :core builds its native code for. Without this filter, AndroidX libraries
         // add a lib/x86 folder without our native libraries, so the app would install on an x86
@@ -58,6 +58,15 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // versionName above is the version this code is on the way to, so a debug build says
+            // that it is not that release yet: 2.46.0-dev, and 2.46.0-dev.342 for a build of CI,
+            // which passes its run number. AppVersion reads and orders these names.
+            versionNameSuffix = providers.gradleProperty("massdroidDevBuild")
+                .map { "-dev.$it" }
+                .getOrElse("-dev")
+            // No updater in any debug build, over the value of the flavor: a debug build has its
+            // own package, so a release APK would install beside it and not update it.
+            buildConfigField("boolean", "ENABLE_UPDATE_CHECK", "false")
         }
         release {
             // R8 drops the unused code (most of material-icons-extended, and the self-updater in
@@ -145,9 +154,7 @@ android {
 
     buildFeatures {
         compose = true
-        // BuildConfig.DEBUG keeps the GitHub updater off in debug builds, whose package
-        // (.tv.debug) the release APK would not update; ENABLE_UPDATE_CHECK keeps it off in
-        // the fdroid flavor.
+        // ENABLE_UPDATE_CHECK keeps the GitHub updater to the release build of the github flavor.
         buildConfig = true
     }
 }
