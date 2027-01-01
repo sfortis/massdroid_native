@@ -68,9 +68,8 @@ jobs:
           cp ./.ci/debug.keystore $HOME/.android/debug.keystore
 
       - name: Execute APK build
-        # app and atv have github/fdroid flavors; the dev channel ships the github
-        # flavor of both (keeps the in-app updater). The run number makes every dev build's
-        # version name its own: 2.46.0-dev.342.
+        # The dev channel ships the github flavor of app and atv. The run number makes every dev
+        # build's version name its own: 2.46.0-dev.342.
         run: ./gradlew app:assembleGithubDebug atv:assembleGithubDebug -PmassdroidDevBuild=${{ github.run_number }} -PmassdroidBuildRoot=${{ github.workspace }}/build-output --stacktrace
 
       - uses: actions/upload-artifact@v7
